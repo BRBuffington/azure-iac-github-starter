@@ -124,18 +124,114 @@ def test_whatif_guard_cli_allow_rg_create_still_blocks_vnet_delete() -> None:
         sample.unlink(missing_ok=True)
 
 
+def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -> None:
+    snapshot_path = STAMP_ROOT / "tests" / "cred-eus2-prd.snapshot.json"
+    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    resources = snapshot["predictedResources"]
+    by_type: dict[str, list[dict]] = {}
+    for res in resources:
+        by_type.setdefault(res["type"], []).append(res)
+
+    # 1. Dynamic naming derived `eus2` from `location = 'eastus2'` without duplicate param
+    uami = by_type["Microsoft.ManagedIdentity/userAssignedIdentities"][0]
+    assert uami["name"] == "id-coe-credentialing-prd-eus2"
+    assert uami["tags"]["Department Name"] == "AI-CoE"
+
+    app_names = sorted(a["name"] for a in by_type["Microsoft.App/containerApps"])
+    assert app_names == [
+        "ca-credentialing-api-prd-eus2",
+        "ca-credentialing-worker-prd-eus2",
+    ]
+    for app_name in app_names:
+        assert len(app_name) <= 32
+
+    # 2. PaaS publicNetworkAccess = Disabled & local auth disabled
+    kv = by_type["Microsoft.KeyVault/vaults"][0]
+    assert kv["properties"]["publicNetworkAccess"] == "Disabled"
+    assert kv["properties"]["enableRbacAuthorization"] is True
+    assert kv["properties"]["enablePurgeProtection"] is True
+    assert len(kv["name"]) <= 24
+
+    stg = by_type["Microsoft.Storage/storageAccounts"][0]
+    assert stg["properties"]["publicNetworkAccess"] == "Disabled"
+    assert stg["properties"]["allowSharedKeyAccess"] is False
+    assert stg["sku"]["name"] == "Standard_ZRS"
+    assert len(stg["name"]) == 24 and not stg["name"].endswith("eus")
+
+    foundry = by_type["Microsoft.CognitiveServices/accounts"][0]
+    assert foundry["properties"]["publicNetworkAccess"] == "Disabled"
+    assert foundry["properties"]["disableLocalAuth"] is True
+    assert foundry["properties"]["allowProjectManagement"] is True
+
+    pg = by_type["Microsoft.DBforPostgreSQL/flexibleServers"][0]
+    assert pg["properties"]["network"]["publicNetworkAccess"] == "Disabled"
+    assert pg["properties"]["authConfig"]["activeDirectoryAuth"] == "Enabled"
+    assert pg["properties"]["authConfig"]["passwordAuth"] == "Disabled"
+
+    role_defs = {
+        ra["properties"]["roleDefinitionId"].rsplit("/", 1)[-1]
+        for ra in by_type["Microsoft.Authorization/roleAssignments"]
+    }
+    assert "7f951dda-4ed3-4680-a7ca-43fe172d538d" in role_defs  # AcrPull on Shared ACR
+    assert "3913510d-42f4-4e42-8a64-420c390055eb" in role_defs  # Monitoring Metrics Publisher
+
+    # 3. Private Endpoints land in the Workload RG (`rg-coe-credentialing-prd-eus2`), NOT Network RG
+    pes = by_type["Microsoft.Network/privateEndpoints"]
+    assert len(pes) >= 3
+    for pe in pes:
+        assert "/resourceGroups/rg-coe-credentialing-prd-eus2/" in pe["id"], pe["id"]
+
+    # 4. Stateful locks on data stores, zero locks on stateless Container Apps, Single revision mode & KV secretRefs
+    locks = by_type.get("Microsoft.Authorization/locks", [])
+    assert len(locks) >= 3
+    for lock in locks:
+        assert "Microsoft.App/containerApps" not in lock["id"], lock["id"]
+
+    container_apps = by_type["Microsoft.App/containerApps"]
+    assert len(container_apps) == 2
+    for app in container_apps:
+        cfg = app["properties"]["configuration"]
+        assert cfg["activeRevisionsMode"] == "Single"
+        for secret in cfg.get("secrets", []):
+            assert "keyVaultUrl" in secret and "value" not in secret, secret
+        env_names = {e["name"] for e in app["properties"]["template"]["containers"][0]["env"]}
+        assert "APPLICATIONINSIGHTS_AUTHENTICATION_STRING" in env_names
+
+
 def test_foundation_layout_and_sanitization() -> None:
     expected_files = (
         STAMP_ROOT / "bicepconfig.json",
+        STAMP_ROOT / "main.bicep",
+        STAMP_ROOT / "resources.bicep",
         STAMP_ROOT / "types.bicep",
         STAMP_ROOT / "functions.bicep",
         STAMP_ROOT / "modules" / "spoke-subnets.bicep",
         STAMP_ROOT / "modules" / "acr-pull-role.bicep",
-        STAMP_ROOT / "resources.bicep",
+        STAMP_ROOT / "configs" / "common.bicepparam",
+        STAMP_ROOT / "configs" / "cred-eus2-dev.bicepparam",
+        STAMP_ROOT / "configs" / "cred-eus2-uat.bicepparam",
+        STAMP_ROOT / "configs" / "cred-eus2-prd.bicepparam",
+        STAMP_ROOT / "configs" / "cred-eus2-prd.sub.bicepparam",
         STAMP_ROOT / "scripts" / "guard_whatif.py",
+        STAMP_ROOT / "scripts" / "deploy-stack.sh",
     )
     for expected in expected_files:
-        assert expected.is_file(), f"Missing foundation Bicep stamp file: {expected}"
+        assert expected.is_file(), f"Missing idiomatic Bicep stamp file: {expected}"
+
+    root_bicep_names = {p.name for p in STAMP_ROOT.glob("*.bicep")}
+    assert root_bicep_names == {
+        "main.bicep",
+        "resources.bicep",
+        "types.bicep",
+        "functions.bicep",
+    }, f"Unexpected root .bicep files: {sorted(root_bicep_names)}"
+
+    rg_prd = (STAMP_ROOT / "configs" / "cred-eus2-prd.bicepparam").read_text(encoding="utf-8")
+    sub_prd = (STAMP_ROOT / "configs" / "cred-eus2-prd.sub.bicepparam").read_text(encoding="utf-8")
+    for required_app in ("api:", "worker:"):
+        assert required_app in rg_prd and required_app in sub_prd, (
+            f"Expected both {required_app} in RG and Sub production configs"
+        )
 
     tracked_files = [
         p
@@ -203,8 +299,9 @@ def main() -> None:
     test_whatif_guard_fails_closed_on_malformed_or_failed_envelopes()
     test_whatif_guard_blocks_rg_and_vnet_lifecycle_while_allowing_child_subnets()
     test_whatif_guard_cli_allow_rg_create_still_blocks_vnet_delete()
+    test_production_snapshot_enforces_security_naming_and_split_rg_contracts()
     test_foundation_layout_and_sanitization()
-    print("Bicep AI workload stamp foundation contracts passed")
+    print("Bicep AI workload stamp contracts passed")
 
 
 if __name__ == "__main__":

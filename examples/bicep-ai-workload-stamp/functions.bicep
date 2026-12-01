@@ -1,0 +1,101 @@
+// ============================================================================
+// functions.bicep — Exported CAF Region Map & Naming Functions
+// ============================================================================
+// Shared naming and resource-ID helpers imported by both `.bicep` templates
+// and `configs/*.bicepparam` parameter files.
+// ============================================================================
+
+@export()
+@description('Canonical Azure region -> CAF short-code lookup map. Set `location` once; never repeat `-eus2` across configs.')
+var cafRegionShortMap = {
+  eastus: 'eus'
+  eastus2: 'eus2'
+  centralus: 'cus'
+  northcentralus: 'ncus'
+  southcentralus: 'scus'
+  westus: 'wus'
+  westus2: 'wus2'
+  westus3: 'wus3'
+}
+
+@export()
+@description('Resolves an Azure region (e.g. `eastus2`) to its CAF short token (`eus2`), with an optional explicit override.')
+func resolveRegionShort(location string, overrideShort string) string =>
+  !empty(overrideShort)
+    ? toLower(overrideShort)
+    : (cafRegionShortMap[?toLower(location)] ?? toLower(location))
+
+@export()
+@description('Composes a standard CAF hyphenated name: `<resourceAbbr>-<org>-<workload>-<env>-<regionShort>`.')
+func cafResourceName(
+  resourceAbbr string,
+  orgPrefix string,
+  workloadName string,
+  environmentName string,
+  regionShort string
+) string => toLower('${resourceAbbr}-${orgPrefix}-${workloadName}-${environmentName}-${regionShort}')
+
+@export()
+@description('Composes a compact alphanumeric name (Storage / Key Vault) capped at `maxLen` with a deterministic ARM hash suffix.')
+func cafCompactUniqueName(
+  prefix string,
+  orgPrefix string,
+  workloadName string,
+  environmentName string,
+  regionShort string,
+  uniqueSeed string,
+  maxLen int
+) string =>
+  take(
+    toLower('${prefix}${replace(orgPrefix, '-', '')}${replace(workloadName, '-', '')}${environmentName}${regionShort}${substring(uniqueString(uniqueSeed), 0, 5)}'),
+    maxLen
+  )
+
+@export()
+@description('Derives the 6 standard Hub Private Link DNS Zone resource IDs from 2 inputs (`hubSubId` + `hubDnsRg`), eliminating 6x copy-pasted ARM ID strings in `.bicepparam`.')
+func buildHubPrivateDnsZones(hubSubscriptionId string, hubDnsResourceGroup string) {
+  keyVault: string
+  blob: string
+  cognitiveServices: string
+  openAi: string
+  aiServices: string
+  postgres: string
+} => {
+  keyVault: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net'
+  blob: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net'
+  cognitiveServices: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.cognitiveservices.azure.com'
+  openAi: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com'
+  aiServices: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.services.ai.azure.com'
+  postgres: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com'
+}
+
+@export()
+@description('Derives convention-based Spoke Network (RG #1) and Shared AI Platform (RG #2) IDs from `spokeSubId` + `orgPrefix` + `env` + `location` so `.bicepparam` files stay DRY.')
+func buildConventionPlatformIds(
+  spokeSubscriptionId string,
+  orgPrefix string,
+  environmentName string,
+  location string
+) {
+  networkRg: string
+  spokeVnetName: string
+  peSubnetId: string
+  acaSubnetId: string
+  postgresSubnetId: string
+  platformRg: string
+  logAnalyticsWorkspaceId: string
+  sharedAcaEnvId: string
+  containerRegistryLoginServer: string
+  sharedAiGatewayUrl: string
+} => {
+  networkRg: 'rg-${orgPrefix}-network-${environmentName}-${resolveRegionShort(location, '')}'
+  spokeVnetName: 'vnet-${orgPrefix}-spoke-${environmentName}-${resolveRegionShort(location, '')}'
+  peSubnetId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-network-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.Network/virtualNetworks/vnet-${orgPrefix}-spoke-${environmentName}-${resolveRegionShort(location, '')}/subnets/snet-pe-${environmentName}'
+  acaSubnetId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-network-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.Network/virtualNetworks/vnet-${orgPrefix}-spoke-${environmentName}-${resolveRegionShort(location, '')}/subnets/snet-aca-${environmentName}'
+  postgresSubnetId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-network-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.Network/virtualNetworks/vnet-${orgPrefix}-spoke-${environmentName}-${resolveRegionShort(location, '')}/subnets/snet-psql-${environmentName}'
+  platformRg: 'rg-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}'
+  logAnalyticsWorkspaceId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.OperationalInsights/workspaces/log-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}'
+  sharedAcaEnvId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.App/managedEnvironments/cae-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}'
+  containerRegistryLoginServer: toLower('cr${replace(orgPrefix, '-', '')}platform${environmentName}${resolveRegionShort(location, '')}.azurecr.io')
+  sharedAiGatewayUrl: toLower('https://apim-${orgPrefix}-ai-gateway-${environmentName}-${resolveRegionShort(location, '')}.azure-api.net')
+}

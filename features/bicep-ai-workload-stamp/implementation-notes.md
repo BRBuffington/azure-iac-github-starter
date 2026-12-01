@@ -1,0 +1,35 @@
+# Implementation Notes — Bicep AI Workload Stamp
+
+## 2026-12-01 — Architectural & Bicep `v0.46.1` Decisions
+
+- **Idiomatic Microsoft Bicep File Layout (`main.bicep` + `resources.bicep` + `modules/`):**
+  Follows AVM `BCPNFR23` and `azd` / Foundry CLI conventions: `main.bicep`
+  (`targetScope = 'subscription'`), `resources.bicep` (`targetScope = 'resourceGroup'`),
+  `types.bicep`, `functions.bicep`, and `modules/spoke-subnets.bicep` (for the
+  cross-RG child subnet escape hatch), replacing the custom budget helper with
+  pinned `br/public:avm/res/consumption/budget/rg-scope:0.1.0`. Teams blocked by
+  central-IT manual RG tickets deploy `resources.bicep` via `az stack group create`
+  on Day 1 and promote to `main.bicep` (`az stack sub create`) with zero workload
+  refactor once subscription-scoped OIDC RG RBAC is granted.
+- **Explicit `resourceGroupResourceId: resourceGroup().id` on AVM Private Endpoints:**
+  Verified against `avm-common-types:0.6.1` (`privateEndpointSingleServiceType`):
+  omitting `resourceGroupResourceId` defaults Private Endpoint creation to the
+  **subnet's** Resource Group (`RG #1` Network RG), which fails `AuthorizationFailed`
+  under least-privilege CAF split-RG RBAC. Setting `resourceGroupResourceId: resourceGroup().id`
+  places the PE and NIC inside the Workload RG (`RG #3`) while joining the Network
+  RG's PE subnet.
+- **Live Container Image Preservation via `@nullIfNotFound()`:** Because Bicep has
+  no HCL `lifecycle { ignore_changes = [image] }`, `resources.bicep` declares
+  `@nullIfNotFound() resource existingApiApp ... existing` and resolves
+  `existingApiApp.?properties.template.containers[0].image ?? app.bootstrapImage`,
+  preventing infrastructure redeploys from rolling back CI/CD-promoted container tags.
+- **Pinned MCR AVM Versions (verified live on `mcr.microsoft.com` 2026-12-01):**
+  - `br/public:avm/res/consumption/budget/rg-scope:0.1.0`
+  - `br/public:avm/res/managed-identity/user-assigned-identity:0.6.0`
+  - `br/public:avm/res/insights/component:0.8.0`
+  - `br/public:avm/res/key-vault/vault:0.15.0`
+  - `br/public:avm/res/storage/storage-account:0.33.3`
+  - `br/public:avm/res/cognitive-services/account:0.19.3`
+  - `br/public:avm/res/db-for-postgre-sql/flexible-server:0.16.2`
+  - `br/public:avm/res/app/managed-environment:0.17.1`
+  - `br/public:avm/res/app/container-app:0.23.1`

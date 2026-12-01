@@ -12,8 +12,10 @@ on:
       - "examples/cross-tenant-private-link-dns/**"
       - "examples/foundry-agent-teams/**"
       - "examples/azure-ai-infrastructure/**"
+      - "examples/bicep-ai-workload-stamp/**"
       - ".github/scripts/test_foundry_agent_teams_options.py"
       - ".github/scripts/test_private_dns_option_separation.py"
+      - ".github/scripts/test_bicep_ai_workload_stamp.py"
       - "policy/**"
       - ".github/workflows/terraform-*.yml"
       - ".github/workflows/foundry-agent-data-plane.yml"
@@ -346,3 +348,32 @@ jobs:
             }
           }
           if ($failed) { exit 1 }
+
+  validate-bicep-ai-workload-stamp:
+    name: validate-bicep-ai-workload-stamp
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Bicep CLI
+        shell: bash
+        run: az bicep install --version v0.46.1
+
+      - name: Lint and compile Bicep workload stamp foundation
+        shell: bash
+        working-directory: examples/bicep-ai-workload-stamp
+        env:
+          AZURE_BICEP_CHECK_VERSION: "false"
+        run: |
+          set -euo pipefail
+          for f in types.bicep functions.bicep modules/spoke-subnets.bicep; do
+            az bicep lint --file "$f"
+            az bicep build --file "$f" --stdout >/dev/null
+          done
+
+      - name: Test Bicep workload stamp contracts and what-if guard
+        run: python3 .github/scripts/test_bicep_ai_workload_stamp.py

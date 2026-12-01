@@ -143,6 +143,12 @@ type SharedPlatformRefs = {
   @description('Shared Azure Container Registry login server (e.g. crplatformeus2.azurecr.io), pulled via UAMI AcrPull.')
   containerRegistryLoginServer: string
 
+  @description('Optional ARM resource ID of the shared Azure Container Registry in RG #2 (`/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.ContainerRegistry/registries/<name>`). When set, the stamp grants `AcrPull` to the workload identity before deploying Container Apps.')
+  containerRegistryResourceId: string?
+
+  @description('Set true only when `AcrPull` on the shared registry is managed externally (e.g., platform Entra group or ABAC) and the workload deployment identity lacks `roleAssignments/write` on RG #2.')
+  acrPullManagedExternally: bool?
+
   @description('Optional Shared Container Apps Environment resource ID in RG #2. When null/empty, the stamp creates a workload ACA Environment.')
   sharedContainerAppsEnvironmentResourceId: string?
 
@@ -199,7 +205,9 @@ type PlainEnvVar = {
 @sealed()
 @description('Declarative Container App specification keyed by logical service name.')
 type ContainerWorkloadSpec = {
-  @description('Short role suffix -> ca-<workload>-<role>-<env>-<region> (e.g. api, mcp, worker).')
+  @description('Short lowercase alphanumeric/hyphen role suffix -> ca-<workload>-<role>-<env>-<region> (e.g. api, mcp, worker).')
+  @minLength(1)
+  @maxLength(16)
   roleSuffix: string
 
   @description('Initial bootstrap image used ONLY on first creation; live CI/CD tags are preserved on redeploy.')

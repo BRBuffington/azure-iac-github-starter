@@ -88,6 +88,7 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
      --stack-name stack-credentialing-prd \
      --parameters configs/cred-eus2-prd.sub.bicepparam \
      --action-on-unmanage deleteResources \
+     --allow-delete \
      --deny-mode denyWriteAndDelete \
      --excluded-principals "<github-oidc-spn-object-id>,<app-release-spn-object-id>" \
      --apply

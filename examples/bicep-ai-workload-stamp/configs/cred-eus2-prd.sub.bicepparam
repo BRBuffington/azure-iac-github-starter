@@ -95,4 +95,19 @@ param containerApps = {
       }
     ]
   }
+  worker: {
+    roleSuffix: 'worker'
+    bootstrapImage: 'mcr.microsoft.com/k8se/quickstart:latest'
+    cpu: '1.0'
+    memory: '2Gi'
+    minReplicas: 1
+    maxReplicas: 4
+    secretBindings: [
+      {
+        appSecretName: 'vendor-psv-credentials'
+        keyVaultSecretName: 'credentialing-vendor-connect-b64'
+        envVarName: 'VENDOR_PSV_CONNECT_B64'
+      }
+    ]
+  }
 }

@@ -58,6 +58,11 @@ if [[ "$SCOPE" == "rg" && -z "$RESOURCE_GROUP" ]]; then
   exit 2
 fi
 
+if [[ "$ACTION_ON_UNMANAGE" != "detachAll" && "$ALLOW_DELETE" != "true" ]]; then
+  echo "--allow-delete is required when --action-on-unmanage=${ACTION_ON_UNMANAGE} (ARM deployment what-if does not preview Deployment Stack unmanage deletions)" >&2
+  exit 2
+fi
+
 PYTHON_BIN="$(command -v python3 || command -v python)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"

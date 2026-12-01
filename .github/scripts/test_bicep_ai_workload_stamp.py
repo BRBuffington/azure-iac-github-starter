@@ -226,6 +226,13 @@ def test_foundation_layout_and_sanitization() -> None:
         "functions.bicep",
     }, f"Unexpected root .bicep files: {sorted(root_bicep_names)}"
 
+    rg_prd = (STAMP_ROOT / "configs" / "cred-eus2-prd.bicepparam").read_text(encoding="utf-8")
+    sub_prd = (STAMP_ROOT / "configs" / "cred-eus2-prd.sub.bicepparam").read_text(encoding="utf-8")
+    for required_app in ("api:", "worker:"):
+        assert required_app in rg_prd and required_app in sub_prd, (
+            f"Expected both {required_app} in RG and Sub production configs"
+        )
+
     tracked_files = [
         p
         for root in (STAMP_ROOT, SPEC_ROOT)

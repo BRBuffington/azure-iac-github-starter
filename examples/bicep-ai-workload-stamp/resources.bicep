@@ -205,7 +205,13 @@ var effectivePostgresSubnetId = !empty(network.?postgresDelegatedSubnetResourceI
           carveSpec!.vnetName,
           'snet-psql-${workloadName}-${environmentName}'
         )
-      : '')
+      : (postgres != null
+          ? fail('Enabling postgres requires network.postgresDelegatedSubnetResourceId or network.carveSubnetsEscapeHatch.postgresSubnetPrefix.')
+          : ''))
+
+var effectivePostgresDnsZoneId = (postgres != null && empty(network.?postgresPrivateDnsZoneResourceId))
+  ? fail('Enabling postgres requires network.postgresPrivateDnsZoneResourceId so PostgreSQL Flexible Server remains private-only.')
+  : (network.?postgresPrivateDnsZoneResourceId ?? '')
 
 // ============================================================================
 // 1. Workload User-Assigned Managed Identity (keyless auth across KV, ACR, AI, Storage)
@@ -468,8 +474,9 @@ module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16
     storageSizeGB: postgres.?storageSizeGB ?? 128
     availabilityZone: postgres.?availabilityZone ?? -1
     highAvailability: postgres.?highAvailability ?? 'Disabled'
+    publicNetworkAccess: 'Disabled'
     delegatedSubnetResourceId: !empty(effectivePostgresSubnetId) ? effectivePostgresSubnetId : null
-    privateDnsZoneArmResourceId: network.?postgresPrivateDnsZoneResourceId
+    privateDnsZoneArmResourceId: !empty(effectivePostgresDnsZoneId) ? effectivePostgresDnsZoneId : null
     authConfig: {
       activeDirectoryAuth: 'Enabled'
       passwordAuth: 'Disabled'

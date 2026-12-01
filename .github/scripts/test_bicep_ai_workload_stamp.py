@@ -130,6 +130,7 @@ def test_foundation_layout_and_sanitization() -> None:
         STAMP_ROOT / "types.bicep",
         STAMP_ROOT / "functions.bicep",
         STAMP_ROOT / "modules" / "spoke-subnets.bicep",
+        STAMP_ROOT / "resources.bicep",
         STAMP_ROOT / "scripts" / "guard_whatif.py",
     )
     for expected in expected_files:
@@ -149,7 +150,14 @@ def test_foundation_layout_and_sanitization() -> None:
     assert tracked_files, "Expected stamp files to exist"
 
     combined = "\n".join(p.read_text(encoding="utf-8") for p in tracked_files)
-    for marker in ("[WORKAROUND #3", "[WORKAROUND #4"):
+    for marker in (
+        "[WORKAROUND #1",
+        "[WORKAROUND #2",
+        "[WORKAROUND #3",
+        "[WORKAROUND #4",
+        "[WORKAROUND #5",
+        "[WORKAROUND #6",
+    ):
         assert marker in combined, f"Missing required inline documentation note: {marker}"
 
     lowered = combined.casefold()

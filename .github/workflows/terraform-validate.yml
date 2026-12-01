@@ -370,7 +370,7 @@ jobs:
           AZURE_BICEP_CHECK_VERSION: "false"
         run: |
           set -euo pipefail
-          for f in types.bicep functions.bicep modules/spoke-subnets.bicep; do
+          for f in types.bicep functions.bicep modules/spoke-subnets.bicep resources.bicep; do
             az bicep lint --file "$f"
             az bicep build --file "$f" --stdout >/dev/null
           done

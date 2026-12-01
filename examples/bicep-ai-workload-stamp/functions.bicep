@@ -36,7 +36,7 @@ func cafResourceName(
 ) string => toLower('${resourceAbbr}-${orgPrefix}-${workloadName}-${environmentName}-${regionShort}')
 
 @export()
-@description('Composes a compact alphanumeric name (Storage / Key Vault) capped at `maxLen` with a deterministic ARM hash suffix.')
+@description('Composes a compact alphanumeric name (Storage / Key Vault) capped at `maxLen` while always preserving the 5-character deterministic ARM hash suffix.')
 func cafCompactUniqueName(
   prefix string,
   orgPrefix string,
@@ -46,10 +46,7 @@ func cafCompactUniqueName(
   uniqueSeed string,
   maxLen int
 ) string =>
-  take(
-    toLower('${prefix}${replace(orgPrefix, '-', '')}${replace(workloadName, '-', '')}${environmentName}${regionShort}${substring(uniqueString(uniqueSeed), 0, 5)}'),
-    maxLen
-  )
+  '${take(toLower('${prefix}${replace(orgPrefix, '-', '')}${replace(workloadName, '-', '')}${environmentName}${regionShort}'), max(maxLen - 5, 3))}${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
 
 @export()
 @description('Derives the 6 standard Hub Private Link DNS Zone resource IDs from 2 inputs (`hubSubId` + `hubDnsRg`), eliminating 6x copy-pasted ARM ID strings in `.bicepparam`.')

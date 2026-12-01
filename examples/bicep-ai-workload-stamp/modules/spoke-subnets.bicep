@@ -24,6 +24,16 @@ resource carvedSubnets 'Microsoft.Network/virtualNetworks/subnets@2025-05-01' = 
       addressPrefix: item.prefix
       privateEndpointNetworkPolicies: 'Disabled'
       privateLinkServiceNetworkPolicies: 'Disabled'
+      networkSecurityGroup: !empty(item.?networkSecurityGroupResourceId)
+        ? {
+            id: item.networkSecurityGroupResourceId!
+          }
+        : null
+      routeTable: !empty(item.?routeTableResourceId)
+        ? {
+            id: item.routeTableResourceId!
+          }
+        : null
       delegations: empty(item.delegation)
         ? []
         : [

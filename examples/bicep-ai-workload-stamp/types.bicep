@@ -57,6 +57,12 @@ type CarvedSubnetItem = {
 
   @description('Optional ARM delegation service name (empty string for non-delegated subnets).')
   delegation: string
+
+  @description('Optional Network Security Group resource ID to preserve or attach on the subnet.')
+  networkSecurityGroupResourceId: string?
+
+  @description('Optional Route Table (UDR) resource ID to preserve or attach on the subnet.')
+  routeTableResourceId: string?
 }
 
 @export()
@@ -77,6 +83,12 @@ type CarveSubnetsSpec = {
 
   @description('Optional CIDR for a PostgreSQL Flexible Server subnet (delegated to Microsoft.DBforPostgreSQL/flexibleServers).')
   postgresSubnetPrefix: string?
+
+  @description('Optional Network Security Group resource ID attached to carved workload subnets.')
+  networkSecurityGroupResourceId: string?
+
+  @description('Optional Route Table (UDR) resource ID attached to carved workload subnets.')
+  routeTableResourceId: string?
 }
 
 @export()

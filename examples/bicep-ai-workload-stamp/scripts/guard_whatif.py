@@ -2,7 +2,8 @@
 """Fail-closed ARM what-if safety & drift classifier for Bicep Deployment Stacks.
 
 Generalizes two battle-tested operator controls into one stdlib-only gate:
-1. Central-IT Network/RG Boundary Guard (`--forbid-rg-vnet-mutations`):
+1. Network/RG Boundary Guard (always enforced; `--allow-rg-create` permits RG
+   creation only for subscription-scoped `main.bicep`):
    Aborts if `az deployment group/sub what-if --no-pretty-print` proposes
    `Create` or `Delete` on `Microsoft.Resources/resourceGroups` or
    `Microsoft.Network/virtualNetworks` (while permitting child `subnets` writes).
@@ -90,11 +91,19 @@ def evaluate_whatif(
     material_changes: list[dict[str, Any]] = []
     cosmetic_count = 0
 
-    for change in payload["changes"]:
+    for idx, change in enumerate(payload["changes"]):
         if not isinstance(change, dict):
-            continue
-        change_type = str(change.get("changeType") or "")
-        resource_id = str(change.get("resourceId") or "")
+            return {
+                "error": "unexpected_whatif_change_entry",
+                "detail": f"changes[{idx}] must be an object.",
+            }
+        change_type = str(change.get("changeType") or "").strip()
+        resource_id = str(change.get("resourceId") or "").strip()
+        if not change_type or not resource_id:
+            return {
+                "error": "unexpected_whatif_change_entry",
+                "detail": f"changes[{idx}] is missing non-empty changeType or resourceId.",
+            }
         arm_type = extract_resource_type(resource_id)
         deltas = change.get("delta") if isinstance(change.get("delta"), list) else []
 

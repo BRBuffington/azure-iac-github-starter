@@ -31,6 +31,8 @@ def test_whatif_guard_fails_closed_on_malformed_or_failed_envelopes() -> None:
         ("{}", "unexpected_whatif_envelope"),
         ('{"changes": "not-a-list"}', "unexpected_whatif_envelope"),
         ('{"status": "Failed", "changes": []}', "whatif_operation_failed"),
+        ('{"status": "Succeeded", "changes": ["bad"]}', "unexpected_whatif_change_entry"),
+        ('{"status": "Succeeded", "changes": [{"changeType": "Delete"}]}', "unexpected_whatif_change_entry"),
     ):
         res = guard.evaluate_whatif(bad_input)
         assert "error" in res and "ok" not in res, res

@@ -41,8 +41,11 @@ explicitly documenting and solving six real-world enterprise central-IT constrai
 
 ## Constraints
 
-- Strictly client-agnostic: zero customer names, tenant IDs, real subscription
-  GUIDs, internal hostnames, or employee email addresses.
+- Strictly client-agnostic, un-applied reference example for `BRBuffington/azure-iac-github-starter`
+  (recorded in `DECISIONS.md`; does not deploy, swap, or retire any live Azure
+  infrastructure, authentication boundary, or `MSX_LLM` `regressions/`/`leverages/`/`infra-inventory/`
+  inventory): zero customer names, tenant IDs, real subscription GUIDs, internal
+  hostnames, or employee email addresses.
 - Every enterprise workaround in `resources.bicep`, `main.bicep`, `types.bicep`,
   `configs/common.bicepparam`, and `scripts/` must carry an inline
   `WORKAROUND vs. NORMAL CAF STANDARD` engineering note explaining *why* the

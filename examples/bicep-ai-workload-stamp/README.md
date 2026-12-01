@@ -1,0 +1,121 @@
+# Regulated AI Workload Stamp — Modern Bicep + Deployment Stacks Reference
+
+## Question & Verdict
+
+- **Question:** How does an AI engineering team stamp out repeatable, private-endpoint-only workload environments (`dev`, `uat`, `prd`) in **Bicep** — with dynamic DRY naming, Azure Verified Modules (AVM), managed-resource lifecycle tracking, offline refactor snapshots, and out-of-band drift protection — **including Day-1 compatibility when Resource Group creation is centrally managed**?
+- **Verdict:** Define **100% of workload resources** in [`resources.bicep`](./resources.bicep), driven by extendable `configs/<scope>-<region>-<env>.bicepparam` files and `@export() func` naming helpers in [`functions.bicep`](./functions.bicep). Deploy [`resources.bicep`](./resources.bicep) (`az stack group create`) on Day 1 into pre-provisioned Resource Groups, and switch the pipeline entrypoint to [`main.bicep`](./main.bicep) (`az stack sub create`) with **zero workload resource changes** when subscription-scoped `rg-<org>-*` creation is delegated under Management Group Azure Policies.
+
+---
+
+## In This Article
+
+1. [Architecture & CAF 4-RG Alignment](#1-architecture--caf-4-rg-alignment)
+2. [Dynamic Naming & DRY Multi-Environment Configs (`functions.bicep` + `extends`)](#2-dynamic-naming--dry-multi-environment-configs-functionsbicep--extends)
+3. [Day-1 Enterprise Constraints vs. Target CAF Standard](#3-day-1-enterprise-constraints-vs-target-caf-standard)
+4. [Deployment Stacks, Snapshots & Drift Protection](#4-deployment-stacks-snapshots--drift-protection)
+5. [Directory Layout & Validation Commands](#5-directory-layout--validation-commands)
+
+---
+
+## 1. Architecture & CAF 4-RG Alignment
+
+Rather than co-locating networking, shared platform services, multiple AI applications, and databases inside a single shared Resource Group, this stamp implements **RG #3 (Per-Workload Stamp)** of the 4-RG CAF Landing Zone pattern:
+
+| RG Tier | Owner | Example Name | Relationship to This Stamp |
+|---|---|---|---|
+| **Central Connectivity Hub** | Enterprise Network / IS | `rg-connectivity-hub-eus2` | **Consumed by ID** — ExpressRoute, firewall, and centralized `privatelink.*` Private DNS zones. |
+| **RG #1 · Spoke Network** | Platform Network | `rg-coe-network-<env>-eus2` | **Consumed by ID** — Spoke VNet, `snet-pe-<env>`, `snet-aca-<env>`, `snet-psql-<env>`, NSGs, and UDRs. |
+| **RG #2 · Shared AI Platform** | AI Platform Team | `rg-coe-ai-platform-<env>-eus2` | **Consumed by ID** — `1` Log Analytics workspace, `1` shared ACR (`AcrPull` via UAMI), optional shared ACA Environment & APIM AI Gateway. |
+| **RG #3 · AI Workload Stamp** *(this folder)* | Application Team CI/CD | `rg-coe-credentialing-<env>-eus2` | **Owned here** — Workload UAMI, App Insights (`->` shared LAW), RBAC Key Vault + PE, keyless ZRS Storage + PE, Foundry AIServices + Project (`DataZoneStandard`) + PE, optional PG18 Flexible Server (Entra-only) + `CanNotDelete` data locks, and map-keyed Container Apps (`Single` revision mode). |
+
+---
+
+## 2. Dynamic Naming & DRY Multi-Environment Configs (`functions.bicep` + `extends`)
+
+Modern Bicep (`v0.44.1+`) combines **`extends`** parameter inheritance with **`@export() func` user-defined functions** in [`functions.bicep`](./functions.bicep) that can be imported into **both `.bicep` templates and `.bicepparam` files**:
+
+- **Set `location = 'eastus2'` once in [`configs/common.bicepparam`](./configs/common.bicepparam):** `resolveRegionShort()` maps `eastus2 -> eus2` automatically, and `resources.bicep` defaults `param location string = resourceGroup().location`.
+- **Deterministic ARM resource naming:** `cafCompactUniqueName()` uses ARM's native `uniqueString(subscription().subscriptionId, resourceGroup().name, workloadName)` so Key Vault (`kv-...`), Storage (`st...`), and Foundry (`aif-...`) names remain globally unique and deterministic across redeployments.
+- **Zero duplicated ARM resource ID strings:** `buildHubPrivateDnsZones(hubSubId, hubDnsRg)` and `buildConventionPlatformIds(spokeSubId, orgPrefix, env, region)` derive all 6 Hub Private DNS Zone IDs and Spoke/Platform resource IDs dynamically, while allowing single-field overrides for brownfield exceptions (shown in [`configs/cred-eus2-dev.bicepparam`](./configs/cred-eus2-dev.bicepparam)).
+
+---
+
+## 3. Day-1 Enterprise Constraints vs. Target CAF Standard
+
+Every Day-1 enterprise accommodation is explicitly documented in code alongside the target Cloud Adoption Framework posture:
+
+| Code Tag | Day-1 Enterprise Constraint | Day-1 Pattern in This Stamp | Target CAF Standard |
+|---|---|---|---|
+| **`[WORKAROUND #1]`** (`resources.bicep` vs. `main.bicep`) | `resourceGroups/write` is centrally provisioned rather than delegated to workload pipelines. | Deploy `resources.bicep` (`targetScope = 'resourceGroup'`) into the pre-provisioned RG via `az stack group create`. | Delegate `rg-<org>-*` creation to the OIDC pipeline under MG Azure Policies and switch to `main.bicep` (`az stack sub create`). |
+| **`[WORKAROUND #2]`** (`modules/spoke-subnets.bicep`) | Existing spoke VNet is delivered without pre-provisioned workload subnets. | Optional `carveSubnetsEscapeHatch` adds child subnets sequentially (`@batchSize(1)`) without modifying the parent VNet lifecycle. | Pre-provision spoke subnets in `RG #1` (`rg-coe-network-<env>-eus2`) and omit `carveSubnetsEscapeHatch`. |
+| **`[WORKAROUND #3]`** (`types.bicep` + `cred-eus2-dev.bicepparam`) | Split Private DNS (`privatelink.vaultcore.azure.net` hosted in spoke while other zones live in hub). | Each `privatelink.*` zone ID is independently overridable per environment; AVM PEs set `resourceGroupResourceId: resourceGroup().id` so PEs land in `RG #3`, not `RG #1`. | Register all `privatelink.*` zones centrally in the Connectivity Hub via Azure Policy `DeployIfNotExists`. |
+| **`[WORKAROUND #4]`** (`GovernanceTags` in `types.bicep`) | Root-MG Deny policy requires exact space-key tag `'Department Name'`, including on ACA `ME_*` managed RGs. | `@sealed() type GovernanceTags` requires `'Department Name'` at compile time and stamps `allTags` onto the ACA Environment and every resource. | Retain required tags, supplemented by MG `Inherit a tag from the resource group` policies. |
+| **`[WORKAROUND #5]`** (`existingContainerApps` in `resources.bicep`) | Re-running infrastructure Bicep must not roll back CI/CD-promoted container image tags. | `@nullIfNotFound() existing` reads each live Container App's active image (`existingContainerApps[idx].?properties...image ?? bootstrapImage`). | Infrastructure redeploys preserve live app tags automatically across `dev`, `uat`, and `prd`. |
+| **`[WORKAROUND #6]`** (`keyVaultUrl` + `deploy-stack.sh`) | Out-of-band portal edits and inline `@secure()` parameters cause UAT/PROD configuration drift. | Zero inline app secret values in Bicep (`keyVaultUrl` + UAMI), `activeRevisionsMode: 'Single'`, and Deployment Stack `denyWriteAndDelete` excluding only OIDC principals. | Full declarative parity across `dev`, `uat`, and `prd` with out-of-band edits prevented by ARM Deny Assignments. |
+
+---
+
+## 4. Deployment Stacks, Snapshots & Drift Protection
+
+1. **Offline PR Snapshot Gate (`0` Azure credentials):**
+   ```bash
+   az bicep snapshot \
+     --file configs/cred-eus2-prd.bicepparam \
+     --mode Validate \
+     --subscription-id 00000000-0000-0000-0000-000000000103 \
+     --resource-group rg-coe-credentialing-prd-eus2 \
+     --location eastus2 \
+     --tenant-id 00000000-0000-0000-0000-000000000001
+   ```
+   Fails PR CI in seconds if a module or naming refactor unintentionally alters any predicted ARM resource ID, SKU, identity, lock, or tag in [`tests/cred-eus2-prd.snapshot.json`](./tests/cred-eus2-prd.snapshot.json).
+
+2. **Safe Dry-Run (`what-if` + Fail-Closed Boundary Guard):**
+   ```bash
+   ./scripts/deploy-stack.sh \
+     --scope rg \
+     --subscription <sub-id> \
+     --resource-group rg-coe-credentialing-dev-eus2 \
+     --stack-name stack-credentialing-dev \
+     --parameters configs/cred-eus2-dev.bicepparam
+   ```
+
+3. **Gated Deployment Stack Apply (with Out-of-Band Drift Protection in UAT/PRD):**
+   ```bash
+   ./scripts/deploy-stack.sh \
+     --scope sub \
+     --subscription <prd-sub-id> \
+     --location eastus2 \
+     --stack-name stack-credentialing-prd \
+     --parameters configs/cred-eus2-prd.sub.bicepparam \
+     --action-on-unmanage deleteResources \
+     --deny-mode denyWriteAndDelete \
+     --excluded-principals "<github-oidc-spn-object-id>,<app-release-spn-object-id>" \
+     --apply
+   ```
+
+---
+
+## 5. Directory Layout & Validation Commands
+
+```text
+examples/bicep-ai-workload-stamp/
+├── bicepconfig.json                      # Compile-time linter rules (errors on untyped objects/unused params)
+├── main.bicep                            # Subscription-scoped CAF entrypoint (creates RG + AVM Budget + resources.bicep)
+├── resources.bicep                       # Day-1 RG-scoped workload stamp (AVM modules + @nullIfNotFound)
+├── types.bicep                           # @export() @sealed() User-Defined Types
+├── functions.bicep                       # @export() CAF region map & DRY naming/ID builder functions
+├── modules/
+│   ├── acr-pull-role.bicep               # Cross-RG AcrPull roleAssignment on the shared ACR
+│   └── spoke-subnets.bicep               # @batchSize(1) cross-RG serialized subnet escape-hatch module
+├── configs/
+│   ├── common.bicepparam                 # Shared base parameters (location, orgPrefix, DataZone models)
+│   ├── cred-eus2-dev.bicepparam          # Day-1 DEV config (carveSubnetsEscapeHatch + spoke KV DNS override)
+│   ├── cred-eus2-uat.bicepparam          # UAT config (4-RG clean references + Burstable PG18)
+│   ├── cred-eus2-prd.bicepparam          # PRD RG-scoped config (ZoneRedundant PG18 + ZRS + stateful locks)
+│   └── cred-eus2-prd.sub.bicepparam      # PRD subscription-scoped config (`main.bicep`)
+├── tests/
+│   └── cred-eus2-prd.snapshot.json       # Committed `az bicep snapshot` baseline fixture
+└── scripts/
+    ├── guard_whatif.py                   # Fail-closed what-if RG/VNet/delete guard & cosmetic noise filter
+    └── deploy-stack.sh                   # Lint -> build-params -> what-if guard -> az stack create runner
+```

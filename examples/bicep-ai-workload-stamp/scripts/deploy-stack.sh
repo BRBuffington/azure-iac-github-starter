@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# ============================================================================
+# deploy-stack.sh — Safe Bicep Deployment Stack Runner (Dry-Run by Default)
+# ============================================================================
+# Standard gated workflow for RG-scoped or subscription-scoped Bicep stamps:
+#   1. Mandatory `--subscription` pin (never relies on ambient `az account show`).
+#   2. `az bicep lint` + `az bicep build-params` compile check.
+#   3. Live `what-if` piped through `guard_whatif.py` (aborts on unauthorized
+#      RG/VNet lifecycle mutations or unexpected deletes).
+#   4. Native `az stack group|sub create` when `--apply` is explicitly passed,
+#      tracking managed resources in ARM Deployment Stacks and optionally
+#      applying `denyDelete` / `denyWriteAndDelete` deny assignments to prevent
+#      out-of-band portal drift while excluding authorized CI/CD principals.
+# ============================================================================
+set -euo pipefail
+
+SCOPE="rg"
+SUBSCRIPTION=""
+RESOURCE_GROUP=""
+LOCATION="eastus2"
+STACK_NAME=""
+PARAM_FILE=""
+DENY_MODE="none"
+ACTION_ON_UNMANAGE="detachAll"
+EXCLUDED_PRINCIPALS=""
+ALLOW_DELETE="false"
+APPLY="false"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --scope) SCOPE="$2"; shift 2 ;;
+    --subscription) SUBSCRIPTION="$2"; shift 2 ;;
+    --resource-group) RESOURCE_GROUP="$2"; shift 2 ;;
+    --location) LOCATION="$2"; shift 2 ;;
+    --stack-name) STACK_NAME="$2"; shift 2 ;;
+    --parameters) PARAM_FILE="$2"; shift 2 ;;
+    --deny-mode) DENY_MODE="$2"; shift 2 ;;
+    --action-on-unmanage) ACTION_ON_UNMANAGE="$2"; shift 2 ;;
+    --excluded-principals) EXCLUDED_PRINCIPALS="$2"; shift 2 ;;
+    --allow-delete) ALLOW_DELETE="true"; shift ;;
+    --apply) APPLY="true"; shift ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [[ -z "$SUBSCRIPTION" || -z "$PARAM_FILE" || -z "$STACK_NAME" ]]; then
+  echo "Usage: $0 --subscription <sub-id> --stack-name <name> --parameters <file.bicepparam> [--scope rg|sub] [--resource-group <rg>] [--apply]" >&2
+  exit 2
+fi
+
+if [[ "$SCOPE" != "rg" && "$SCOPE" != "sub" ]]; then
+  echo "--scope must be 'rg' or 'sub' (got: ${SCOPE})" >&2
+  exit 2
+fi
+
+if [[ "$SCOPE" == "rg" && -z "$RESOURCE_GROUP" ]]; then
+  echo "--resource-group is required when --scope=rg" >&2
+  exit 2
+fi
+
+PYTHON_BIN="$(command -v python3 || command -v python)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+TEMPLATE_FILE="${ROOT_DIR}/resources.bicep"
+GUARD_FLAGS=()
+
+if [[ "$SCOPE" == "sub" ]]; then
+  TEMPLATE_FILE="${ROOT_DIR}/main.bicep"
+  GUARD_FLAGS+=("--allow-rg-create")
+fi
+if [[ "$ALLOW_DELETE" != "true" ]]; then
+  GUARD_FLAGS+=("--fail-on-delete")
+fi
+
+echo "==> [1/4] Compiling & linting Bicep (${TEMPLATE_FILE} + ${PARAM_FILE})"
+az bicep lint --file "$TEMPLATE_FILE"
+az bicep build-params --file "$PARAM_FILE" --stdout >/dev/null
+
+echo "==> [2/4] Running ARM what-if preview against subscription ${SUBSCRIPTION}"
+WHATIF_JSON="$(mktemp)"
+trap 'rm -f "$WHATIF_JSON"' EXIT
+
+if [[ "$SCOPE" == "rg" ]]; then
+  az deployment group what-if \
+    --subscription "$SUBSCRIPTION" \
+    --resource-group "$RESOURCE_GROUP" \
+    --template-file "$TEMPLATE_FILE" \
+    --parameters "$PARAM_FILE" \
+    --no-pretty-print >"$WHATIF_JSON"
+else
+  az deployment sub what-if \
+    --subscription "$SUBSCRIPTION" \
+    --location "$LOCATION" \
+    --template-file "$TEMPLATE_FILE" \
+    --parameters "$PARAM_FILE" \
+    --no-pretty-print >"$WHATIF_JSON"
+fi
+
+echo "==> [3/4] Evaluating fail-closed boundary & delete guards"
+"$PYTHON_BIN" "${SCRIPT_DIR}/guard_whatif.py" --input "$WHATIF_JSON" "${GUARD_FLAGS[@]}"
+
+if [[ "$APPLY" != "true" ]]; then
+  echo "==> [4/4] Dry-run complete (--apply not set; zero Azure mutations performed)."
+  exit 0
+fi
+
+echo "==> [4/4] Applying Azure Deployment Stack '${STACK_NAME}' (scope=${SCOPE}, deny=${DENY_MODE}, unmanage=${ACTION_ON_UNMANAGE})"
+EXTRA_STACK_ARGS=()
+if [[ "$DENY_MODE" != "none" ]]; then
+  EXTRA_STACK_ARGS+=("--deny-settings-apply-to-child-scopes")
+fi
+if [[ -n "$EXCLUDED_PRINCIPALS" && "$DENY_MODE" != "none" ]]; then
+  # shellcheck disable=SC2206
+  IFS=',' read -r -a PRINCIPAL_LIST <<<"$EXCLUDED_PRINCIPALS"
+  EXTRA_STACK_ARGS+=("--deny-settings-excluded-principals" "${PRINCIPAL_LIST[@]}")
+fi
+
+if [[ "$SCOPE" == "rg" ]]; then
+  az stack group create \
+    --subscription "$SUBSCRIPTION" \
+    --resource-group "$RESOURCE_GROUP" \
+    --name "$STACK_NAME" \
+    --template-file "$TEMPLATE_FILE" \
+    --parameters "$PARAM_FILE" \
+    --action-on-unmanage "$ACTION_ON_UNMANAGE" \
+    --deny-settings-mode "$DENY_MODE" \
+    --yes \
+    "${EXTRA_STACK_ARGS[@]}"
+else
+  az stack sub create \
+    --subscription "$SUBSCRIPTION" \
+    --location "$LOCATION" \
+    --name "$STACK_NAME" \
+    --template-file "$TEMPLATE_FILE" \
+    --parameters "$PARAM_FILE" \
+    --action-on-unmanage "$ACTION_ON_UNMANAGE" \
+    --deny-settings-mode "$DENY_MODE" \
+    --yes \
+    "${EXTRA_STACK_ARGS[@]}"
+fi

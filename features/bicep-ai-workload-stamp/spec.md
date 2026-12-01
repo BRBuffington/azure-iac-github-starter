@@ -1,6 +1,6 @@
 # Regulated AI Workload Stamp (Idiomatic Bicep + Deployment Stacks + Central-IT Escape Hatch)
 
-**Status:** IN PROGRESS — Slice 2 of 3 (`resources.bicep` workload RG stamp added; Slice 3 lands `main.bicep`, `configs/*.bicepparam`, snapshot baseline, and stack runner)
+**Status:** IMPLEMENTED
 
 ## Goal
 

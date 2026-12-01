@@ -1,7 +1,12 @@
 # Implementation Notes — Bicep AI Workload Stamp
 
-## 2026-12-01 — Architectural & Bicep `v0.46.1` Decisions
+## 2026-12-01 — Architectural & Bicep `v0.46.1` Decisions (Staged Across Slices 1–3)
 
+- **Slice Rollout (`<= 800` prod LOC per PR):** Slice 1 ships `bicepconfig.json`,
+  `types.bicep`, `functions.bicep`, `modules/spoke-subnets.bicep`, and
+  `scripts/guard_whatif.py`; Slice 2 adds `resources.bicep`; Slice 3 adds
+  `main.bicep`, `configs/*.bicepparam`, `tests/cred-eus2-prd.snapshot.json`,
+  `scripts/deploy-stack.sh`, and `az bicep snapshot --mode Validate` in PR CI.
 - **Idiomatic Microsoft Bicep File Layout (`main.bicep` + `resources.bicep` + `modules/`):**
   Follows AVM `BCPNFR23` and `azd` / Foundry CLI conventions: `main.bicep`
   (`targetScope = 'subscription'`), `resources.bicep` (`targetScope = 'resourceGroup'`),

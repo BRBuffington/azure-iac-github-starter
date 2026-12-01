@@ -140,7 +140,10 @@ def test_foundation_layout_and_sanitization() -> None:
         for root in (STAMP_ROOT, SPEC_ROOT)
         for p in sorted(root.rglob("*"))
         if p.is_file()
-        and not any(part.startswith(".") or part == "__pycache__" for part in p.parts)
+        and not any(
+            part.startswith(".") or part == "__pycache__"
+            for part in p.relative_to(root).parts
+        )
         and p.suffix != ".pyc"
     ]
     assert tracked_files, "Expected stamp files to exist"
@@ -167,7 +170,10 @@ def test_foundation_layout_and_sanitization() -> None:
         p.read_text(encoding="utf-8")
         for p in sorted(STAMP_ROOT.rglob("*"))
         if p.is_file()
-        and not any(part.startswith(".") or part == "__pycache__" for part in p.parts)
+        and not any(
+            part.startswith(".") or part == "__pycache__"
+            for part in p.relative_to(STAMP_ROOT).parts
+        )
         and p.suffix != ".pyc"
     ).casefold()
     for internal_jargon in (

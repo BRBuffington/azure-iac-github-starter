@@ -36,7 +36,7 @@ func cafResourceName(
 ) string => toLower('${resourceAbbr}-${orgPrefix}-${workloadName}-${environmentName}-${regionShort}')
 
 @export()
-@description('Composes a compact alphanumeric name (Storage / Key Vault) capped at `maxLen` while always preserving the 5-character deterministic ARM hash suffix.')
+@description('Composes a compact alphanumeric name (Storage / Key Vault) capped at `maxLen` (for `maxLen >= 6`, reserves 5 characters for the deterministic ARM hash suffix).')
 func cafCompactUniqueName(
   prefix string,
   orgPrefix string,
@@ -46,8 +46,13 @@ func cafCompactUniqueName(
   uniqueSeed string,
   maxLen int
 ) string =>
-  '${take(toLower('${prefix}${replace(orgPrefix, '-', '')}${replace(workloadName, '-', '')}${environmentName}${regionShort}'), max(maxLen - 5, 3))}${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
+  maxLen <= 5
+    ? take(toLower(substring(uniqueString(uniqueSeed), 0, 5)), max(maxLen, 1))
+    : '${take(toLower('${prefix}${replace(orgPrefix, '-', '')}${replace(workloadName, '-', '')}${environmentName}${regionShort}'), maxLen - 5)}${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
 
+// Canonical Azure Commercial Private Link DNS zone names & platform suffixes for `.bicepparam` defaults
+// (`.bicepparam` files evaluate offline without `environment()`, so Sovereign-cloud adopters override in `.bicepparam`).
+#disable-diagnostics no-hardcoded-env-urls
 @export()
 @description('Derives the 6 standard Hub Private Link DNS Zone resource IDs from 2 inputs (`hubSubId` + `hubDnsRg`), eliminating 6x copy-pasted ARM ID strings in `.bicepparam`.')
 func buildHubPrivateDnsZones(hubSubscriptionId string, hubDnsResourceGroup string) {
@@ -96,3 +101,4 @@ func buildConventionPlatformIds(
   containerRegistryLoginServer: toLower('cr${replace(orgPrefix, '-', '')}platform${environmentName}${resolveRegionShort(location, '')}.azurecr.io')
   sharedAiGatewayUrl: toLower('https://apim-${orgPrefix}-ai-gateway-${environmentName}-${resolveRegionShort(location, '')}.azure-api.net')
 }
+#restore-diagnostics no-hardcoded-env-urls

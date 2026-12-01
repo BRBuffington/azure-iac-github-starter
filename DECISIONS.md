@@ -15,6 +15,20 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-01 — Dual-scope Bicep AI workload stamp reference example (un-applied starter catalog, 3 PR slices)
+Adding `examples/bicep-ai-workload-stamp/` across three `<= 800` prod LOC PR slices (Slice 1:
+foundation types, naming functions, spoke-subnets helper, and fail-closed `what-if` guard;
+Slice 2: `resources.bicep` workload RG stamp; Slice 3: `main.bicep` subscription wrapper,
+`configs/*.bicepparam`, stack runner, and `az bicep snapshot --mode Validate` PR CI gate) as a
+client-agnostic, un-applied reference example in this starter catalog (no live Azure
+infrastructure, authentication model, or external inventory is deployed or retired). Exported
+`@export() func` helpers in `functions.bicep` and extendable `configs/*.bicepparam` files
+(`extends './common.bicepparam'`) derive CAF region tokens, deterministic names, and platform
+resource IDs from `location` and `env` once, while keeping `resources.bicep`
+(`targetScope = 'resourceGroup'`) wrapped inside `main.bicep` (`targetScope = 'subscription'`)
+so teams with centralized RG provisioning can deploy via Azure Deployment Stacks on Day 1 and
+promote to subscription-scoped stamps with zero workload refactoring.
+
 ### 2026-09-20 - Validate composed storage names and attribute scan diagnostics
 The infrastructure AI root rejects invalid composed storage names at its existing
 input boundary without truncating or normalizing names; the Terraform 1.12 minimum

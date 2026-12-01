@@ -1,0 +1,261 @@
+// ============================================================================
+// types.bicep — Exported User-Defined Types
+// ============================================================================
+// Enforces compile-time schema and field validation (@sealed()) across all
+// `configs/*.bicepparam` environment parameter files.
+// ============================================================================
+
+@export()
+@sealed()
+@description('CAF + enterprise root-MG governance tag contract stamped uniformly across every taggable resource.')
+type GovernanceTags = {
+  // [WORKAROUND #4 — ROOT-MG SPACE-KEY TAG POLICY ON ACA MANAGED RGs]
+  // Many healthcare/enterprise root Management Groups enforce a Deny policy
+  // requiring exact space-delimited keys such as `'Department Name'`. Azure
+  // Container Apps copies environment tags onto its platform-managed `ME_*`
+  // resource group; omitting this exact key blocks internal load-balancer creation.
+  @description('Required root-MG policy tag (quoted because of the space).')
+  'Department Name': string
+
+  @description('Chargeback cost center code.')
+  CostCenter: string
+
+  @description('Canonical workload/repository identifier.')
+  ApplicationName: string
+
+  @description('Lifecycle tier.')
+  Environment: ('Dev' | 'Uat' | 'Prod')
+
+  @description('Accountable business owner email (use email, never display name).')
+  Owner: string
+
+  @description('Technical maintainer email.')
+  Maintainer: string
+
+  @description('Initial provisioning operator or pipeline identity email (immutable after creation).')
+  CreatedBy: string
+
+  @description('ISO-8601 creation date YYYY-MM-DD (immutable after first deploy).')
+  DateCreated: string
+
+  @description('Data sensitivity classification placeholder; replace only after governance sign-off.')
+  DataClassification: string
+
+  @description('Source repository provenance tag.')
+  DeployedByRepo: string
+}
+
+@export()
+@sealed()
+@description('Single child subnet definition for `modules/spoke-subnets.bicep`.')
+type CarvedSubnetItem = {
+  @description('Child subnet name.')
+  name: string
+
+  @description('IPv4 CIDR block.')
+  prefix: string
+
+  @description('Optional ARM delegation service name (empty string for non-delegated subnets).')
+  delegation: string
+
+  @description('Optional Network Security Group resource ID to preserve or attach on the subnet.')
+  networkSecurityGroupResourceId: string?
+
+  @description('Optional Route Table (UDR) resource ID to preserve or attach on the subnet.')
+  routeTableResourceId: string?
+}
+
+@export()
+@sealed()
+@description('Optional Day-1 configuration when an existing spoke VNet is provisioned without pre-allocated workload subnets.')
+type CarveSubnetsSpec = {
+  @description('Resource Group hosting the existing spoke VNet.')
+  vnetResourceGroupName: string
+
+  @description('Name of the existing central-IT spoke VNet (never created or deleted by workload IaC).')
+  vnetName: string
+
+  @description('CIDR for the Private Endpoint subnet (privateEndpointNetworkPolicies=Disabled).')
+  privateEndpointSubnetPrefix: string
+
+  @description('Optional CIDR for a workload-dedicated ACA subnet (delegated to Microsoft.App/environments).')
+  acaSubnetPrefix: string?
+
+  @description('Optional CIDR for a PostgreSQL Flexible Server subnet (delegated to Microsoft.DBforPostgreSQL/flexibleServers).')
+  postgresSubnetPrefix: string?
+
+  @description('Optional Network Security Group resource ID attached to carved workload subnets.')
+  networkSecurityGroupResourceId: string?
+
+  @description('Optional Route Table (UDR) resource ID attached to carved workload subnets.')
+  routeTableResourceId: string?
+}
+
+@export()
+@sealed()
+@description('Network & Private Link DNS resource IDs owned by Platform Connectivity (RG #1 / Central Hub).')
+type NetworkFoundationRefs = {
+  @description('Pre-provisioned Private Endpoint subnet resource ID in RG #1 (leave empty only when using carveSubnetsEscapeHatch).')
+  privateEndpointSubnetResourceId: string
+
+  @description('Optional delegated Microsoft.App/environments subnet ID when deploying a workload-scoped ACA Environment.')
+  acaInfrastructureSubnetResourceId: string?
+
+  @description('Optional delegated PostgreSQL subnet ID when deploying a workload PostgreSQL Flexible Server.')
+  postgresDelegatedSubnetResourceId: string?
+
+  // [WORKAROUND #3 — SPLIT-HORIZON / HUB vs. SPOKE PRIVATE DNS ZONES]
+  // Normal CAF: all `privatelink.*` zones live once in the Connectivity Hub sub
+  // and register via Azure Policy DeployIfNotExists (or cross-sub zone IDs).
+  // Real-world workaround: when central IT has not linked every zone (e.g.
+  // `privatelink.vaultcore.azure.net`) to the hub DNS resolver yet, each zone ID
+  // is parameterized independently so hub-hosted zones (blob/postgres/foundry)
+  // and temporary spoke-hosted zones can coexist without creating duplicate zones.
+  @description('Private DNS Zone ID for privatelink.vaultcore.azure.net.')
+  keyVaultPrivateDnsZoneResourceId: string
+
+  @description('Private DNS Zone ID for privatelink.blob.core.windows.net.')
+  blobPrivateDnsZoneResourceId: string
+
+  @description('Private DNS Zone ID for privatelink.cognitiveservices.azure.com.')
+  cognitiveServicesPrivateDnsZoneResourceId: string
+
+  @description('Private DNS Zone ID for privatelink.openai.azure.com.')
+  openAiPrivateDnsZoneResourceId: string
+
+  @description('Private DNS Zone ID for privatelink.services.ai.azure.com.')
+  aiServicesPrivateDnsZoneResourceId: string
+
+  @description('Optional Private DNS Zone ID for privatelink.postgres.database.azure.com.')
+  postgresPrivateDnsZoneResourceId: string?
+
+  @description('Day-1 escape hatch: carve child subnets serially inside an existing VNet when RG #1 subnets do not exist yet.')
+  carveSubnetsEscapeHatch: CarveSubnetsSpec?
+}
+
+@export()
+@sealed()
+@description('Multi-consumer platform services owned by Shared AI Platform (RG #2).')
+type SharedPlatformRefs = {
+  @description('Shared environment Log Analytics workspace resource ID.')
+  logAnalyticsWorkspaceResourceId: string
+
+  @description('Shared Azure Container Registry login server (e.g. crplatformeus2.azurecr.io), pulled via UAMI AcrPull.')
+  containerRegistryLoginServer: string
+
+  @description('Optional Shared Container Apps Environment resource ID in RG #2. When null/empty, the stamp creates a workload ACA Environment.')
+  sharedContainerAppsEnvironmentResourceId: string?
+
+  @description('Optional Shared APIM AI Gateway base URL in RG #2 (passed as a plain config env var, never a hardcoded key).')
+  sharedAiGatewayUrl: string?
+}
+
+@export()
+@sealed()
+@description('Model deployment on the workload Foundry AIServices account.')
+type FoundryModelDeploymentSpec = {
+  @description('Deployment name.')
+  name: string
+
+  @description('Model name (e.g. gpt-4.1, gpt-4.1-mini, text-embedding-3-small).')
+  modelName: string
+
+  @description('Model version.')
+  modelVersion: string
+
+  @description('Model format (default OpenAI).')
+  modelFormat: string?
+
+  @description('Deployment SKU — default DataZoneStandard so regulated/PHI traffic stays inside US Data Zone boundaries.')
+  skuName: ('DataZoneStandard' | 'GlobalStandard' | 'ProvisionedManaged')
+
+  @description('Quota capacity (TPM in thousands).')
+  capacity: int
+}
+
+@export()
+@sealed()
+@description('Maps a Key Vault secret name (populated out-of-band) to a Container App secretRef + env var.')
+type KeyVaultSecretBinding = {
+  @description('Container App internal secret identifier (kebab-case).')
+  appSecretName: string
+
+  @description('Key Vault secret name inside the workload Key Vault (secret values are never stored in Git or Bicep parameters).')
+  keyVaultSecretName: string
+
+  @description('Environment variable name injected into the container.')
+  envVarName: string
+}
+
+@export()
+@sealed()
+@description('Plain non-secret environment variable injected into a Container App.')
+type PlainEnvVar = {
+  name: string
+  value: string
+}
+
+@export()
+@sealed()
+@description('Declarative Container App specification keyed by logical service name.')
+type ContainerWorkloadSpec = {
+  @description('Short role suffix -> ca-<workload>-<role>-<env>-<region> (e.g. api, mcp, worker).')
+  roleSuffix: string
+
+  @description('Initial bootstrap image used ONLY on first creation; live CI/CD tags are preserved on redeploy.')
+  bootstrapImage: string
+
+  @description('CPU cores string (e.g. 0.5, 1.0).')
+  cpu: string
+
+  @description('Memory string (e.g. 1Gi, 2Gi).')
+  memory: string
+
+  @description('Minimum replicas.')
+  @minValue(0)
+  @maxValue(30)
+  minReplicas: int
+
+  @description('Maximum replicas.')
+  @minValue(1)
+  @maxValue(30)
+  maxReplicas: int
+
+  @description('Target container HTTP port when ingress is enabled; omit/null for background workers.')
+  targetPort: int?
+
+  @description('Additional non-secret environment variables.')
+  envVars: PlainEnvVar[]?
+
+  @description('Key Vault secret bindings resolved via the workload User-Assigned Managed Identity.')
+  secretBindings: KeyVaultSecretBinding[]?
+}
+
+@export()
+@sealed()
+@description('Optional workload-owned PostgreSQL 18 Flexible Server (Entra-only auth + Private Link/delegated subnet).')
+type PostgresWorkloadSpec = {
+  @description('Compute SKU name (e.g. Standard_B2ms for Dev/Uat, Standard_D4ds_v5 for Prod).')
+  skuName: string
+
+  @description('Compute tier.')
+  tier: ('Burstable' | 'GeneralPurpose' | 'MemoryOptimized')
+
+  @description('Storage size in GiB.')
+  storageSizeGB: int
+
+  @description('Availability zone (-1 for no preference, or 1/2/3).')
+  availabilityZone: int
+
+  @description('Zone-redundant HA mode (Disabled in Dev/Uat, ZoneRedundant in Prod).')
+  highAvailability: ('Disabled' | 'SameZone' | 'ZoneRedundant')
+
+  @description('Entra admin principal object ID (Entra auth enabled, password auth disabled).')
+  entraAdminObjectId: string
+
+  @description('Entra admin principal display/UPN name.')
+  entraAdminPrincipalName: string
+
+  @description('Entra admin principal type.')
+  entraAdminPrincipalType: ('Group' | 'ServicePrincipal' | 'User')
+}

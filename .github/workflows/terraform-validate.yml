@@ -388,4 +388,4 @@ jobs:
             --tenant-id 00000000-0000-0000-0000-000000000001
 
       - name: Test Bicep workload stamp contracts and what-if guard
-        run: python3 .github/scripts/test_bicep_ai_workload_stamp.py
+        run: python3 "${GITHUB_WORKSPACE}/.github/scripts/test_bicep_ai_workload_stamp.py"

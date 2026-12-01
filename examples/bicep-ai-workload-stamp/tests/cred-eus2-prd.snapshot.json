@@ -910,10 +910,6 @@
                 {
                   "name": "APP_ENV",
                   "value": "prd"
-                },
-                {
-                  "name": "VENDOR_PSV_CONNECT_B64",
-                  "secretRef": "vendor-psv-credentials"
                 }
               ]
             }
@@ -956,13 +952,7 @@
               "identity": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2"
             }
           ],
-          "secrets": [
-            {
-              "name": "vendor-psv-credentials",
-              "identity": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2",
-              "keyVaultUrl": "[format('{0}secrets/{1}', if(endsWith(reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.KeyVault/vaults/kv-coecredentialing7asfb', '2026-02-01').vaultUri, '/'), reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.Resources/deployments/avm-kv-coe-credentialing-prd-eus2', '2025-04-01').outputs.uri.value, format('{0}/', reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.Resources/deployments/avm-kv-coe-credentialing-prd-eus2', '2025-04-01').outputs.uri.value)), 'credentialing-vendor-connect-b64')]"
-            }
-          ],
+          "secrets": [],
           "runtime": null
         }
       }
@@ -1030,10 +1020,6 @@
                 {
                   "name": "AI_GATEWAY_BASE_URL",
                   "value": "https://apim-coe-ai-gateway-prd-eus2.azure-api.net"
-                },
-                {
-                  "name": "VENDOR_PSV_CONNECT_B64",
-                  "secretRef": "vendor-psv-credentials"
                 }
               ]
             }
@@ -1061,13 +1047,7 @@
               "identity": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2"
             }
           ],
-          "secrets": [
-            {
-              "name": "vendor-psv-credentials",
-              "identity": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2",
-              "keyVaultUrl": "[format('{0}secrets/{1}', if(endsWith(reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.KeyVault/vaults/kv-coecredentialing7asfb', '2026-02-01').vaultUri, '/'), reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.Resources/deployments/avm-kv-coe-credentialing-prd-eus2', '2025-04-01').outputs.uri.value, format('{0}/', reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.Resources/deployments/avm-kv-coe-credentialing-prd-eus2', '2025-04-01').outputs.uri.value)), 'credentialing-vendor-connect-b64')]"
-            }
-          ],
+          "secrets": [],
           "runtime": null
         }
       }
@@ -1075,14 +1055,14 @@
   ],
   "diagnostics": [],
   "outputs": {
-    "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-prd-eus2",
-    "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2', '2024-11-30').clientId]",
-    "workloadIdentityPrincipalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2', '2024-11-30').principalId]",
     "storageAccountName": "stcoecredentialingp7asfb",
-    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2",
-    "foundryAccountName": "aif-coe-credentialing-prd-eus2-7asfb",
+    "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2', '2024-11-30').clientId]",
     "keyVaultUri": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.KeyVault/vaults/kv-coecredentialing7asfb', '2026-02-01').vaultUri]",
+    "foundryProjectResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-credentialing-prd-eus2-7asfb/projects/credentialing-psv",
     "keyVaultName": "kv-coecredentialing7asfb",
-    "foundryProjectResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-credentialing-prd-eus2-7asfb/projects/credentialing-psv"
+    "foundryAccountName": "aif-coe-credentialing-prd-eus2-7asfb",
+    "workloadIdentityPrincipalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2', '2024-11-30').principalId]",
+    "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-prd-eus2",
+    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2"
   }
 }

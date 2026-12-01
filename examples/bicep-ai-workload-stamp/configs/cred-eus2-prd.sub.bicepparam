@@ -87,13 +87,10 @@ param containerApps = {
         value: 'prd'
       }
     ]
-    secretBindings: [
-      {
-        appSecretName: 'vendor-psv-credentials'
-        keyVaultSecretName: 'credentialing-vendor-connect-b64'
-        envVarName: 'VENDOR_PSV_CONNECT_B64'
-      }
-    ]
+    // Initial greenfield stamp leaves secretBindings empty until the Key Vault secret
+    // is seeded out-of-band over Private Link (avoids Day-1 SecretNotFound on ACA create):
+    // secretBindings: [{ appSecretName: 'vendor-psv-credentials', keyVaultSecretName: 'credentialing-vendor-connect-b64', envVarName: 'VENDOR_PSV_CONNECT_B64' }]
+    secretBindings: []
   }
   worker: {
     roleSuffix: 'worker'
@@ -102,12 +99,6 @@ param containerApps = {
     memory: '2Gi'
     minReplicas: 1
     maxReplicas: 4
-    secretBindings: [
-      {
-        appSecretName: 'vendor-psv-credentials'
-        keyVaultSecretName: 'credentialing-vendor-connect-b64'
-        envVarName: 'VENDOR_PSV_CONNECT_B64'
-      }
-    ]
+    secretBindings: []
   }
 }

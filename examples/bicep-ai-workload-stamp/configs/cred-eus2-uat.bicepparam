@@ -77,12 +77,7 @@ param containerApps = {
         value: 'uat'
       }
     ]
-    secretBindings: [
-      {
-        appSecretName: 'vendor-psv-credentials'
-        keyVaultSecretName: 'credentialing-vendor-connect-b64'
-        envVarName: 'VENDOR_PSV_CONNECT_B64'
-      }
-    ]
+    // Populate Key Vault secrets out-of-band after initial vault creation, then bind by name:
+    secretBindings: []
   }
 }

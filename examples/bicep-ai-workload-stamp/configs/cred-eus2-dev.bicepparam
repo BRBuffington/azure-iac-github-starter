@@ -78,13 +78,9 @@ param containerApps = {
         value: 'dev'
       }
     ]
-    secretBindings: [
-      {
-        appSecretName: 'vendor-psv-credentials'
-        keyVaultSecretName: 'credentialing-vendor-connect-b64'
-        envVarName: 'VENDOR_PSV_CONNECT_B64'
-      }
-    ]
+    // Populate Key Vault secrets out-of-band after initial vault creation, then bind by name:
+    // secretBindings: [{ appSecretName: 'vendor-psv-credentials', keyVaultSecretName: 'credentialing-vendor-connect-b64', envVarName: 'VENDOR_PSV_CONNECT_B64' }]
+    secretBindings: []
   }
   worker: {
     roleSuffix: 'worker'
@@ -93,12 +89,6 @@ param containerApps = {
     memory: '1Gi'
     minReplicas: 0
     maxReplicas: 2
-    secretBindings: [
-      {
-        appSecretName: 'vendor-psv-credentials'
-        keyVaultSecretName: 'credentialing-vendor-connect-b64'
-        envVarName: 'VENDOR_PSV_CONNECT_B64'
-      }
-    ]
+    secretBindings: []
   }
 }

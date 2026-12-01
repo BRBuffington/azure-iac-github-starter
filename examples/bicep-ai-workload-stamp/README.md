@@ -94,6 +94,10 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
      --apply
    ```
 
+4. **Two-Step Key Vault Secret Seeding (Day-1 Bootstrap):**
+   - **Step 1 (Initial Stamp):** `configs/*.bicepparam` default `secretBindings: []` so the first Deployment Stack run provisions the private Key Vault, Private Endpoint, and UAMI `Key Vault Secrets User` RBAC without failing Container App creation on a not-yet-seeded secret.
+   - **Step 2 (Out-of-Band Secret Seed + Bind):** Seed application secrets over Private Link (`az keyvault secret set --vault-name <kv-name> --name <secret-name> --file ...`), then add the `{ appSecretName, keyVaultSecretName, envVarName }` entry under `secretBindings` and re-run `./scripts/deploy-stack.sh --apply`.
+
 ---
 
 ## 5. Directory Layout & Validation Commands

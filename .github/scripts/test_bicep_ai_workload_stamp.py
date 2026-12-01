@@ -130,6 +130,7 @@ def test_foundation_layout_and_sanitization() -> None:
         STAMP_ROOT / "types.bicep",
         STAMP_ROOT / "functions.bicep",
         STAMP_ROOT / "modules" / "spoke-subnets.bicep",
+        STAMP_ROOT / "modules" / "acr-pull-role.bicep",
         STAMP_ROOT / "resources.bicep",
         STAMP_ROOT / "scripts" / "guard_whatif.py",
     )

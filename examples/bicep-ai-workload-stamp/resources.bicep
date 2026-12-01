@@ -29,6 +29,7 @@ import {
   resolveRegionShort
   cafResourceName
   cafCompactUniqueName
+  cafContainerAppName
 } from './functions.bicep'
 
 @description('Azure region for all regional resources. Defaults dynamically to the target Resource Group location.')
@@ -538,11 +539,38 @@ var effectiveAcaEnvironmentId = !createWorkloadAcaEnv
 // ============================================================================
 var containerAppEntries = items(containerApps)
 
-// Azure Container Apps enforces <= 32 lowercase alphanumeric/hyphen characters (`^[a-z]([-a-z0-9]{0,30}[a-z0-9])?$`).
+// Validate Shared ACR pull RBAC contract before deploying Container Apps:
+var rawAcrId = sharedPlatform.?containerRegistryResourceId ?? ''
+var hasAcrResourceId = !empty(rawAcrId)
+var acrSegments = split(rawAcrId, '/')
+var validAcrResourceId = !hasAcrResourceId || (length(acrSegments) == 9 && toLower(acrSegments[1]) == 'subscriptions' && toLower(acrSegments[3]) == 'resourcegroups' && toLower(acrSegments[5]) == 'providers' && toLower('${acrSegments[6]}/${acrSegments[7]}') == 'microsoft.containerregistry/registries')
+var acrContractVerified = !validAcrResourceId
+  ? fail('sharedPlatform.containerRegistryResourceId must be a full Microsoft.ContainerRegistry/registries ARM resource ID.')
+  : ((!empty(sharedPlatform.containerRegistryLoginServer) && !hasAcrResourceId && !(sharedPlatform.?acrPullManagedExternally ?? false))
+      ? fail('Setting sharedPlatform.containerRegistryLoginServer requires either sharedPlatform.containerRegistryResourceId (to grant AcrPull before Container Apps start) or sharedPlatform.acrPullManagedExternally = true.')
+      : true)
+
+module sharedAcrPull './modules/acr-pull-role.bicep' = if (acrContractVerified && hasAcrResourceId) {
+  name: 'acrpull-${nameStem}'
+  scope: resourceGroup(
+    hasAcrResourceId ? acrSegments[2] : subscription().subscriptionId,
+    hasAcrResourceId ? acrSegments[4] : resourceGroup().name
+  )
+  params: {
+    registryName: hasAcrResourceId ? acrSegments[8] : 'unused-acr'
+    workloadIdentityResourceId: resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', names.uami)
+    principalId: workloadIdentity.outputs.principalId
+  }
+}
+
 var containerAppNames = [
-  for entry in containerAppEntries: length(toLower('ca-${workloadName}-${entry.value.roleSuffix}-${environmentName}-${locationShort}')) <= 32
-    ? toLower('ca-${workloadName}-${entry.value.roleSuffix}-${environmentName}-${locationShort}')
-    : '${take(replace(toLower('ca-${workloadName}-${entry.value.roleSuffix}'), '--', '-'), 26)}-${toLower(substring(uniqueString('${uniqueSeed}/${entry.key}'), 0, 5))}'
+  for entry in containerAppEntries: cafContainerAppName(
+    workloadName,
+    entry.value.roleSuffix,
+    environmentName,
+    locationShort,
+    '${uniqueSeed}/${entry.key}'
+  )
 ]
 
 var keyVaultBaseUri = endsWith(keyVault.outputs.uri, '/')
@@ -559,6 +587,9 @@ resource existingContainerApps 'Microsoft.App/containerApps@2025-07-01' existing
 module apps 'br/public:avm/res/app/container-app:0.23.1' = [
   for (entry, idx) in containerAppEntries: {
     name: take('avm-ca-${workloadName}-${entry.key}-${environmentName}', 64)
+    dependsOn: [
+      sharedAcrPull
+    ]
     params: {
       name: containerAppNames[idx]
       location: location
@@ -572,12 +603,14 @@ module apps 'br/public:avm/res/app/container-app:0.23.1' = [
           workloadIdentity.outputs.resourceId
         ]
       }
-      registries: [
-        {
-          server: sharedPlatform.containerRegistryLoginServer
-          identity: workloadIdentity.outputs.resourceId
-        }
-      ]
+      registries: !empty(sharedPlatform.containerRegistryLoginServer)
+        ? [
+            {
+              server: sharedPlatform.containerRegistryLoginServer
+              identity: workloadIdentity.outputs.resourceId
+            }
+          ]
+        : []
       secrets: [
         for sb in (entry.value.?secretBindings ?? []): {
           name: sb.appSecretName

@@ -50,6 +50,19 @@ func cafCompactUniqueName(
     ? take(toLower(substring(uniqueString(uniqueSeed), 0, 5)), max(maxLen, 1))
     : '${take(toLower('${prefix}${replace(orgPrefix, '-', '')}${replace(workloadName, '-', '')}${environmentName}${regionShort}'), maxLen - 5)}${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
 
+@export()
+@description('Composes an Azure Container App name (`<= 32` lowercase alphanumeric/hyphen characters, never containing `--` or trailing `-`).')
+func cafContainerAppName(
+  workloadName string,
+  roleSuffix string,
+  environmentName string,
+  regionShort string,
+  uniqueSeed string
+) string =>
+  length(toLower('ca-${workloadName}-${roleSuffix}-${environmentName}-${regionShort}')) <= 32
+    ? toLower('ca-${workloadName}-${roleSuffix}-${environmentName}-${regionShort}')
+    : '${endsWith(take(replace(toLower('ca-${workloadName}-${roleSuffix}'), '--', '-'), 26), '-') ? substring(take(replace(toLower('ca-${workloadName}-${roleSuffix}'), '--', '-'), 26), 0, 25) : take(replace(toLower('ca-${workloadName}-${roleSuffix}'), '--', '-'), 26)}-${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
+
 // Canonical Azure Commercial Private Link DNS zone names & platform suffixes for `.bicepparam` defaults
 // (`.bicepparam` files evaluate offline without `environment()`, so Sovereign-cloud adopters override in `.bicepparam`).
 #disable-diagnostics no-hardcoded-env-urls
@@ -87,6 +100,7 @@ func buildConventionPlatformIds(
   platformRg: string
   logAnalyticsWorkspaceId: string
   sharedAcaEnvId: string
+  containerRegistryResourceId: string
   containerRegistryLoginServer: string
   sharedAiGatewayUrl: string
 } => {
@@ -98,6 +112,7 @@ func buildConventionPlatformIds(
   platformRg: 'rg-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}'
   logAnalyticsWorkspaceId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.OperationalInsights/workspaces/log-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}'
   sharedAcaEnvId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.App/managedEnvironments/cae-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}'
+  containerRegistryResourceId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.ContainerRegistry/registries/${toLower('cr${replace(orgPrefix, '-', '')}platform${environmentName}${resolveRegionShort(location, '')}')}'
   containerRegistryLoginServer: toLower('cr${replace(orgPrefix, '-', '')}platform${environmentName}${resolveRegionShort(location, '')}.azurecr.io')
   sharedAiGatewayUrl: toLower('https://apim-${orgPrefix}-ai-gateway-${environmentName}-${resolveRegionShort(location, '')}.azure-api.net')
 }

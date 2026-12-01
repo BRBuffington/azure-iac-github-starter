@@ -221,6 +221,8 @@ module workloadIdentity 'br/public:avm/res/managed-identity/user-assigned-identi
 
 // ============================================================================
 // 2. Workspace-Based Application Insights -> Shared Log Analytics Workspace (RG #2)
+//    Local auth disabled; grants Monitoring Metrics Publisher to workloadIdentity
+//    and wires APPLICATIONINSIGHTS_AUTHENTICATION_STRING for Entra telemetry ingestion.
 // ============================================================================
 module appInsights 'br/public:avm/res/insights/component:0.8.0' = {
   name: 'avm-appi-${nameStem}'
@@ -229,6 +231,13 @@ module appInsights 'br/public:avm/res/insights/component:0.8.0' = {
     location: location
     workspaceResourceId: sharedPlatform.logAnalyticsWorkspaceResourceId
     disableLocalAuth: true
+    roleAssignments: [
+      {
+        principalId: workloadIdentity.outputs.principalId
+        principalType: 'ServicePrincipal'
+        roleDefinitionIdOrName: 'Monitoring Metrics Publisher'
+      }
+    ]
     tags: allTags
   }
 }
@@ -634,6 +643,10 @@ module apps 'br/public:avm/res/app/container-app:0.23.1' = [
             {
               name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
               value: appInsights.outputs.connectionString
+            }
+            {
+              name: 'APPLICATIONINSIGHTS_AUTHENTICATION_STRING'
+              value: 'Authorization=AAD;ClientId=${workloadIdentity.outputs.clientId}'
             }
             {
               name: 'AZURE_CLIENT_ID'

@@ -205,7 +205,9 @@ type PlainEnvVar = {
 @sealed()
 @description('Declarative Container App specification keyed by logical service name.')
 type ContainerWorkloadSpec = {
-  @description('Short role suffix -> ca-<workload>-<role>-<env>-<region> (e.g. api, mcp, worker).')
+  @description('Short lowercase alphanumeric/hyphen role suffix -> ca-<workload>-<role>-<env>-<region> (e.g. api, mcp, worker).')
+  @minLength(1)
+  @maxLength(16)
   roleSuffix: string
 
   @description('Initial bootstrap image used ONLY on first creation; live CI/CD tags are preserved on redeploy.')

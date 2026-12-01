@@ -51,7 +51,7 @@ func cafCompactUniqueName(
     : '${take(toLower('${prefix}${replace(orgPrefix, '-', '')}${replace(workloadName, '-', '')}${environmentName}${regionShort}'), maxLen - 5)}${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
 
 @export()
-@description('Composes an Azure Container App name (`<= 32` lowercase alphanumeric/hyphen characters, never containing `--` or trailing `-`).')
+@description('Composes a <= 32-character Azure Container App name from alphanumeric/hyphen tokens (`workloadName` + `roleSuffix`), reserving a 5-character deterministic hash suffix without trailing hyphens when truncated.')
 func cafContainerAppName(
   workloadName string,
   roleSuffix string,
@@ -59,9 +59,9 @@ func cafContainerAppName(
   regionShort string,
   uniqueSeed string
 ) string =>
-  length(toLower('ca-${workloadName}-${roleSuffix}-${environmentName}-${regionShort}')) <= 32
-    ? toLower('ca-${workloadName}-${roleSuffix}-${environmentName}-${regionShort}')
-    : '${endsWith(take(replace(toLower('ca-${workloadName}-${roleSuffix}'), '--', '-'), 26), '-') ? substring(take(replace(toLower('ca-${workloadName}-${roleSuffix}'), '--', '-'), 26), 0, 25) : take(replace(toLower('ca-${workloadName}-${roleSuffix}'), '--', '-'), 26)}-${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
+  length(replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}-${environmentName}-${regionShort}'), '--', '-')) <= 32
+    ? replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}-${environmentName}-${regionShort}'), '--', '-')
+    : '${endsWith(take(replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}'), '--', '-'), 26), '-') ? substring(take(replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}'), '--', '-'), 26), 0, 25) : take(replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}'), '--', '-'), 26)}-${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
 
 // Canonical Azure Commercial Private Link DNS zone names & platform suffixes for `.bicepparam` defaults
 // (`.bicepparam` files evaluate offline without `environment()`, so Sovereign-cloud adopters override in `.bicepparam`).

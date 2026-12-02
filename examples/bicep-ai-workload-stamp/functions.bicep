@@ -1,13 +1,10 @@
-// ============================================================================
 // functions.bicep — Exported CAF Region Map & Naming Functions
-// ============================================================================
 // Shared naming and resource-ID helpers imported by both `.bicep` templates
 // and `configs/*.bicepparam` parameter files.
-// ============================================================================
 
 @export()
 @description('Canonical Azure region -> CAF short-code lookup map. Set `location` once; never repeat `-eus2` across configs.')
-var cafRegionShortMap = {
+var cafRegionShortMap { *: string } = {
   eastus: 'eus'
   eastus2: 'eus2'
   centralus: 'cus'
@@ -21,9 +18,7 @@ var cafRegionShortMap = {
 @export()
 @description('Resolves an Azure region (e.g. `eastus2`) to its CAF short token (`eus2`), with an optional explicit override.')
 func resolveRegionShort(location string, overrideShort string) string =>
-  !empty(overrideShort)
-    ? toLower(overrideShort)
-    : (cafRegionShortMap[?toLower(location)] ?? toLower(location))
+  !empty(overrideShort) ? toLower(overrideShort) : (cafRegionShortMap[?toLower(location)] ?? toLower(location))
 
 @export()
 @description('Composes a standard CAF hyphenated name: `<resourceAbbr>-<org>-<workload>-<env>-<regionShort>`.')
@@ -50,6 +45,12 @@ func cafCompactUniqueName(
     ? take(toLower(substring(uniqueString(uniqueSeed), 0, 5)), max(maxLen, 1))
     : '${take(toLower('${prefix}${replace(orgPrefix, '-', '')}${replace(workloadName, '-', '')}${environmentName}${regionShort}'), maxLen - 5)}${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
 
+func normalizeAcaToken(workloadName string, roleSuffix string) string =>
+  replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}'), '--', '-')
+
+func trimTrailingHyphen(value string) string =>
+  endsWith(value, '-') ? substring(value, 0, max(length(value) - 1, 0)) : value
+
 @export()
 @description('Composes a <= 32-character Azure Container App name from alphanumeric/hyphen tokens (`workloadName` + `roleSuffix`), reserving a 5-character deterministic hash suffix without trailing hyphens when truncated.')
 func cafContainerAppName(
@@ -59,9 +60,17 @@ func cafContainerAppName(
   regionShort string,
   uniqueSeed string
 ) string =>
-  length(replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}-${environmentName}-${regionShort}'), '--', '-')) <= 32
-    ? replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}-${environmentName}-${regionShort}'), '--', '-')
-    : '${endsWith(take(replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}'), '--', '-'), 26), '-') ? substring(take(replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}'), '--', '-'), 26), 0, 25) : take(replace(toLower('ca-${replace(workloadName, '_', '-')}-${replace(roleSuffix, '_', '-')}'), '--', '-'), 26)}-${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
+  length(replace(
+      '${normalizeAcaToken(workloadName, roleSuffix)}-${toLower(environmentName)}-${toLower(regionShort)}',
+      '--',
+      '-'
+    )) <= 32
+    ? replace(
+        '${normalizeAcaToken(workloadName, roleSuffix)}-${toLower(environmentName)}-${toLower(regionShort)}',
+        '--',
+        '-'
+      )
+    : '${trimTrailingHyphen(take(normalizeAcaToken(workloadName, roleSuffix), 26))}-${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
 
 // Canonical Azure Commercial Private Link DNS zone names & platform suffixes for `.bicepparam` defaults
 // (`.bicepparam` files evaluate offline without `environment()`, so Sovereign-cloud adopters override in `.bicepparam`).
@@ -86,12 +95,7 @@ func buildHubPrivateDnsZones(hubSubscriptionId string, hubDnsResourceGroup strin
 
 @export()
 @description('Derives convention-based Spoke Network (RG #1) and Shared AI Platform (RG #2) IDs from `spokeSubId` + `orgPrefix` + `env` + `location` so `.bicepparam` files stay DRY.')
-func buildConventionPlatformIds(
-  spokeSubscriptionId string,
-  orgPrefix string,
-  environmentName string,
-  location string
-) {
+func buildConventionPlatformIds(spokeSubscriptionId string, orgPrefix string, environmentName string, location string) {
   networkRg: string
   spokeVnetName: string
   peSubnetId: string

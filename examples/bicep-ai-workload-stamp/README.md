@@ -62,6 +62,7 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
    az bicep snapshot \
      --file configs/cred-eus2-prd.bicepparam \
      --mode Validate \
+     --deployment-name cred-eus2-prd \
      --subscription-id 00000000-0000-0000-0000-000000000103 \
      --resource-group rg-coe-credentialing-prd-eus2 \
      --location eastus2 \
@@ -110,7 +111,6 @@ examples/bicep-ai-workload-stamp/
 ├── types.bicep                           # @export() @sealed() User-Defined Types
 ├── functions.bicep                       # @export() CAF region map & DRY naming/ID builder functions
 ├── modules/
-│   ├── acr-pull-role.bicep               # Cross-RG AcrPull roleAssignment on the shared ACR
 │   └── spoke-subnets.bicep               # @batchSize(1) cross-RG serialized subnet escape-hatch module
 ├── configs/
 │   ├── common.bicepparam                 # Shared base parameters (location, orgPrefix, DataZone models)

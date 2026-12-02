@@ -1,10 +1,7 @@
-// ============================================================================
 // cred-eus2-prd.sub.bicepparam — Normal CAF Subscription-Scoped Production Config
-// ============================================================================
 // Identical workload configuration to `cred-eus2-prd.bicepparam`, targeting
 // `main.bicep` (`az stack sub create`) once central IT delegates `rg-coe-*`
 // creation to the workload GitHub Actions OIDC identity.
-// ============================================================================
 
 using '../main.bicep'
 extends './common.bicepparam'

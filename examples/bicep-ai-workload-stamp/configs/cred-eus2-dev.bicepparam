@@ -1,11 +1,8 @@
-// ============================================================================
 // cred-eus2-dev.bicepparam — Day-1 RG-Scoped DEV Config
-// ============================================================================
 // Demonstrates Day-1 deployment into a pre-provisioned Resource Group with
 // `carveSubnetsEscapeHatch` enabled (when the spoke VNet does not yet include
 // dedicated workload subnets) and per-zone Private DNS overrides (central hub
 // zones for Blob/Foundry alongside a spoke-hosted Key Vault zone).
-// ============================================================================
 
 using '../resources.bicep'
 extends './common.bicepparam'

@@ -1,6 +1,4 @@
-// ============================================================================
 // modules/spoke-subnets.bicep — Serialized Child Subnets on an Existing Spoke VNet
-// ============================================================================
 targetScope = 'resourceGroup'
 
 import { CarvedSubnetItem } from '../types.bicep'
@@ -26,12 +24,12 @@ resource carvedSubnets 'Microsoft.Network/virtualNetworks/subnets@2025-05-01' = 
       privateLinkServiceNetworkPolicies: 'Disabled'
       networkSecurityGroup: !empty(item.?networkSecurityGroupResourceId)
         ? {
-            id: item.networkSecurityGroupResourceId!
+            id: item.?networkSecurityGroupResourceId ?? ''
           }
         : null
       routeTable: !empty(item.?routeTableResourceId)
         ? {
-            id: item.routeTableResourceId!
+            id: item.?routeTableResourceId ?? ''
           }
         : null
       delegations: empty(item.delegation)

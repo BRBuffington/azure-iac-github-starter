@@ -1,6 +1,4 @@
-// ============================================================================
 // cred-eus2-uat.bicepparam — UAT Workload Config (Clean 4-RG References)
-// ============================================================================
 
 using '../resources.bicep'
 extends './common.bicepparam'

@@ -1,9 +1,6 @@
-// ============================================================================
 // types.bicep — Exported User-Defined Types
-// ============================================================================
 // Enforces compile-time schema and field validation (@sealed()) across all
 // `configs/*.bicepparam` environment parameter files.
-// ============================================================================
 
 @export()
 @sealed()

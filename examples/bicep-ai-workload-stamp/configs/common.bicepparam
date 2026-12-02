@@ -1,10 +1,7 @@
-// ============================================================================
 // common.bicepparam — Shared Base Parameters
-// ============================================================================
 // Inherited by each `configs/<scope>-<region>-<env>.bicepparam` file via
 // `extends './common.bicepparam'` (Bicep CLI >= 0.44.1), replacing external
 // JSON token-replacement scripts with native compile-time parameter inheritance.
-// ============================================================================
 
 using none
 

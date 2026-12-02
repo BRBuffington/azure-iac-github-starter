@@ -7,8 +7,10 @@
         "no-hardcoded-env-urls": { "level": "error" },
         "no-unused-params": { "level": "error" },
         "no-unused-vars": { "level": "error" },
+        "prefer-unquoted-property-names": { "level": "warning" },
         "secure-secrets-in-params": { "level": "error" },
         "use-recent-api-versions": { "level": "warning" },
+        "use-safe-access": { "level": "error" },
         "use-user-defined-types": { "level": "error" }
       }
     }

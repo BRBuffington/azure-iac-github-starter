@@ -1,6 +1,4 @@
-// ============================================================================
 // resources.bicep — AI Workload Resource Group Stamp (`RG #3` in the 4-RG CAF Pattern)
-// ============================================================================
 // [WORKAROUND #1 — CENTRALIZED RESOURCE GROUP PROVISIONING]
 //   * NORMAL CAF STANDARD (`main.bicep`): The workload OIDC pipeline runs at
 //     `targetScope = 'subscription'` (`az stack sub create`), declaratively
@@ -12,7 +10,6 @@
 //     (`az stack group create`) isolates each workload in its dedicated
 //     Resource Group today and promotes to `main.bicep` without resource changes
 //     if subscription-scoped RBAC is later enabled.
-// ============================================================================
 
 targetScope = 'resourceGroup'
 
@@ -86,7 +83,7 @@ param postgres PostgresWorkloadSpec?
 @description('Map-keyed Container Apps specification (keyed by logical service name so services can be added or removed without array-index shifts).')
 param containerApps { *: ContainerWorkloadSpec }
 
-// ---- Dynamic Naming & Tag Composition ---
+// Dynamic naming & tag composition
 var locationShort = resolveRegionShort(location, locationShortOverride)
 var nameStem = toLower('${orgPrefix}-${workloadName}-${environmentName}-${locationShort}')
 var uniqueSeed = '${subscription().subscriptionId}/${resourceGroup().name}/${workloadName}'
@@ -113,7 +110,6 @@ var statefulLock = enableStatefulDeleteLocks
     }
   : null
 
-// ============================================================================
 // [WORKAROUND #2 — EXISTING SPOKE VNET & SERIALIZED SUBNET PROVISIONING]
 //   * NORMAL CAF STANDARD: Subnets live in `RG #1` (`rg-<org>-network-<env>-eus2`)
 //     and are passed via `network.privateEndpointSubnetResourceId`.
@@ -121,38 +117,46 @@ var statefulLock = enableStatefulDeleteLocks
 //     pre-allocated workload subnets, `carveSubnetsEscapeHatch` creates child
 //     subnets serially (`@batchSize(1)`) to avoid ARM's concurrent VNet write
 //     conflict while leaving the parent VNet lifecycle untouched.
-// ============================================================================
 var carveSpec = network.?carveSubnetsEscapeHatch
 var shouldCarveSubnets = carveSpec != null
+var carveVnetRg = carveSpec.?vnetResourceGroupName ?? ''
+var carveVnetName = carveSpec.?vnetName ?? ''
+var carvePePrefix = carveSpec.?privateEndpointSubnetPrefix ?? ''
+var carveAcaPrefix = carveSpec.?acaSubnetPrefix ?? ''
+var carvePostgresPrefix = carveSpec.?postgresSubnetPrefix ?? ''
+var configuredAcaSubnetId = network.?acaInfrastructureSubnetResourceId ?? ''
+var configuredPostgresSubnetId = network.?postgresDelegatedSubnetResourceId ?? ''
+var configuredSharedAcaEnvId = sharedPlatform.?sharedContainerAppsEnvironmentResourceId ?? ''
+var configuredAiGatewayUrl = sharedPlatform.?sharedAiGatewayUrl ?? ''
 
 var subnetDefinitions = [
   ...(shouldCarveSubnets
     ? [
         {
           name: 'snet-pe-${workloadName}-${environmentName}'
-          prefix: carveSpec!.privateEndpointSubnetPrefix
+          prefix: carvePePrefix
           delegation: ''
           networkSecurityGroupResourceId: carveSpec.?networkSecurityGroupResourceId
           routeTableResourceId: carveSpec.?routeTableResourceId
         }
       ]
     : [])
-  ...((shouldCarveSubnets && !empty(carveSpec.?acaSubnetPrefix))
+  ...((shouldCarveSubnets && !empty(carveAcaPrefix))
     ? [
         {
           name: 'snet-aca-${workloadName}-${environmentName}'
-          prefix: carveSpec!.acaSubnetPrefix!
+          prefix: carveAcaPrefix
           delegation: 'Microsoft.App/environments'
           networkSecurityGroupResourceId: carveSpec.?networkSecurityGroupResourceId
           routeTableResourceId: carveSpec.?routeTableResourceId
         }
       ]
     : [])
-  ...((shouldCarveSubnets && !empty(carveSpec.?postgresSubnetPrefix))
+  ...((shouldCarveSubnets && !empty(carvePostgresPrefix))
     ? [
         {
           name: 'snet-psql-${workloadName}-${environmentName}'
-          prefix: carveSpec!.postgresSubnetPrefix!
+          prefix: carvePostgresPrefix
           delegation: 'Microsoft.DBforPostgreSQL/flexibleServers'
           networkSecurityGroupResourceId: carveSpec.?networkSecurityGroupResourceId
           routeTableResourceId: carveSpec.?routeTableResourceId
@@ -162,10 +166,9 @@ var subnetDefinitions = [
 ]
 
 module carvedSubnets './modules/spoke-subnets.bicep' = if (shouldCarveSubnets) {
-  name: 'subnets-${nameStem}'
-  scope: resourceGroup(carveSpec.?vnetResourceGroupName ?? resourceGroup().name)
+  scope: resourceGroup(!empty(carveVnetRg) ? carveVnetRg : resourceGroup().name)
   params: {
-    vnetName: carveSpec.?vnetName ?? 'unused-vnet'
+    vnetName: !empty(carveVnetName) ? carveVnetName : 'unused-vnet'
     subnets: subnetDefinitions
   }
 }
@@ -174,35 +177,35 @@ var effectivePeSubnetId = !empty(network.privateEndpointSubnetResourceId)
   ? network.privateEndpointSubnetResourceId
   : (shouldCarveSubnets
       ? resourceId(
-          carveSpec!.vnetResourceGroupName,
+          carveVnetRg,
           'Microsoft.Network/virtualNetworks/subnets',
-          carveSpec!.vnetName,
+          carveVnetName,
           'snet-pe-${workloadName}-${environmentName}'
         )
       : fail('Either network.privateEndpointSubnetResourceId or network.carveSubnetsEscapeHatch must be provided.'))
 
-var createWorkloadAcaEnv = empty(sharedPlatform.?sharedContainerAppsEnvironmentResourceId)
+var createWorkloadAcaEnv = empty(configuredSharedAcaEnvId)
 
-var effectiveAcaSubnetId = !empty(network.?acaInfrastructureSubnetResourceId)
-  ? network.acaInfrastructureSubnetResourceId!
-  : ((shouldCarveSubnets && !empty(carveSpec.?acaSubnetPrefix))
+var effectiveAcaSubnetId = !empty(configuredAcaSubnetId)
+  ? configuredAcaSubnetId
+  : ((shouldCarveSubnets && !empty(carveAcaPrefix))
       ? resourceId(
-          carveSpec!.vnetResourceGroupName,
+          carveVnetRg,
           'Microsoft.Network/virtualNetworks/subnets',
-          carveSpec!.vnetName,
+          carveVnetName,
           'snet-aca-${workloadName}-${environmentName}'
         )
       : (createWorkloadAcaEnv
           ? fail('Creating a workload Container Apps Environment requires network.acaInfrastructureSubnetResourceId or network.carveSubnetsEscapeHatch.acaSubnetPrefix.')
           : ''))
 
-var effectivePostgresSubnetId = !empty(network.?postgresDelegatedSubnetResourceId)
-  ? network.postgresDelegatedSubnetResourceId!
-  : ((shouldCarveSubnets && !empty(carveSpec.?postgresSubnetPrefix))
+var effectivePostgresSubnetId = !empty(configuredPostgresSubnetId)
+  ? configuredPostgresSubnetId
+  : ((shouldCarveSubnets && !empty(carvePostgresPrefix))
       ? resourceId(
-          carveSpec!.vnetResourceGroupName,
+          carveVnetRg,
           'Microsoft.Network/virtualNetworks/subnets',
-          carveSpec!.vnetName,
+          carveVnetName,
           'snet-psql-${workloadName}-${environmentName}'
         )
       : (postgres != null
@@ -213,11 +216,8 @@ var effectivePostgresDnsZoneId = (postgres != null && empty(network.?postgresPri
   ? fail('Enabling postgres requires network.postgresPrivateDnsZoneResourceId so PostgreSQL Flexible Server remains private-only.')
   : (network.?postgresPrivateDnsZoneResourceId ?? '')
 
-// ============================================================================
 // 1. Workload User-Assigned Managed Identity (keyless auth across KV, ACR, AI, Storage)
-// ============================================================================
 module workloadIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
-  name: 'avm-uami-${nameStem}'
   params: {
     name: names.uami
     location: location
@@ -225,13 +225,10 @@ module workloadIdentity 'br/public:avm/res/managed-identity/user-assigned-identi
   }
 }
 
-// ============================================================================
 // 2. Workspace-Based Application Insights -> Shared Log Analytics Workspace (RG #2)
 //    Local auth disabled; grants Monitoring Metrics Publisher to workloadIdentity
 //    and wires APPLICATIONINSIGHTS_AUTHENTICATION_STRING for Entra telemetry ingestion.
-// ============================================================================
 module appInsights 'br/public:avm/res/insights/component:0.8.0' = {
-  name: 'avm-appi-${nameStem}'
   params: {
     name: names.appInsights
     location: location
@@ -248,15 +245,12 @@ module appInsights 'br/public:avm/res/insights/component:0.8.0' = {
   }
 }
 
-// ============================================================================
 // 3. RBAC Key Vault + Private Endpoint
 //    [CRITICAL SPLIT-RG AVM DETAIL]: `resourceGroupResourceId: resourceGroup().id`
 //    is explicitly set on every AVM `privateEndpoints` entry. Without it, AVM
 //    defaults the Private Endpoint's RG to the *subnet's* RG (`RG #1` Network RG),
 //    which fails `AuthorizationFailed` when workload teams lack write on `RG #1`.
-// ============================================================================
 module keyVault 'br/public:avm/res/key-vault/vault:0.15.0' = {
-  name: 'avm-kv-${nameStem}'
   dependsOn: [
     carvedSubnets
   ]
@@ -306,11 +300,8 @@ module keyVault 'br/public:avm/res/key-vault/vault:0.15.0' = {
   }
 }
 
-// ============================================================================
 // 4. Keyless Zone-Redundant Storage Account (staging / knowledge docs) + Blob PE
-// ============================================================================
 module storage 'br/public:avm/res/storage/storage-account:0.33.3' = {
-  name: 'avm-st-${nameStem}'
   dependsOn: [
     carvedSubnets
   ]
@@ -358,11 +349,8 @@ module storage 'br/public:avm/res/storage/storage-account:0.33.3' = {
   }
 }
 
-// ============================================================================
 // 5. Workload Foundry AIServices Account + Child Project (DataZoneStandard, LocalAuth Disabled)
-// ============================================================================
 module foundry 'br/public:avm/res/cognitive-services/account:0.19.3' = {
-  name: 'avm-aif-${nameStem}'
   dependsOn: [
     carvedSubnets
   ]
@@ -436,11 +424,11 @@ module foundry 'br/public:avm/res/cognitive-services/account:0.19.3' = {
   }
 }
 
-resource foundryAccountExisting 'Microsoft.CognitiveServices/accounts@2026-05-01' existing = {
+resource foundryAccountExisting 'Microsoft.CognitiveServices/accounts@2026-09-01' existing = {
   name: names.foundry
 }
 
-resource foundryProject 'Microsoft.CognitiveServices/accounts/projects@2026-05-01' = {
+resource foundryProject 'Microsoft.CognitiveServices/accounts/projects@2026-09-01' = {
   parent: foundryAccountExisting
   name: foundryProjectName
   location: location
@@ -457,11 +445,8 @@ resource foundryProject 'Microsoft.CognitiveServices/accounts/projects@2026-05-0
   }
 }
 
-// ============================================================================
 // 6. Optional PostgreSQL 18 Flexible Server (Entra-Only Auth + Resource Lock)
-// ============================================================================
 module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16.2' = if (postgres != null) {
-  name: 'avm-psql-${nameStem}'
   dependsOn: [
     carvedSubnets
   ]
@@ -485,9 +470,9 @@ module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16
     administrators: postgres != null
       ? [
           {
-            objectId: postgres!.entraAdminObjectId
-            principalName: postgres!.entraAdminPrincipalName
-            principalType: postgres!.entraAdminPrincipalType
+            objectId: postgres.?entraAdminObjectId ?? ''
+            principalName: postgres.?entraAdminPrincipalName ?? ''
+            principalType: postgres.?entraAdminPrincipalType ?? 'Group'
             tenantId: tenant().tenantId
           }
         ]
@@ -502,11 +487,8 @@ module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16
   }
 }
 
-// ============================================================================
 // 7. Container Apps Hosting (Reuses Shared Platform ACA Env or Stamps Workload ACA Env)
-// ============================================================================
 module workloadAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (createWorkloadAcaEnv) {
-  name: 'avm-cae-${nameStem}'
   dependsOn: [
     carvedSubnets
   ]
@@ -531,10 +513,9 @@ module workloadAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (c
 }
 
 var effectiveAcaEnvironmentId = !createWorkloadAcaEnv
-  ? sharedPlatform.sharedContainerAppsEnvironmentResourceId!
-  : workloadAcaEnv!.outputs.resourceId
+  ? configuredSharedAcaEnvId
+  : (workloadAcaEnv.?outputs.resourceId ?? '')
 
-// ============================================================================
 // 8. Stateless Container Apps
 //
 // [WORKAROUND #5 — PRESERVING LIVE CONTAINER IMAGES ACROSS INFRASTRUCTURE REDEPLOYS]
@@ -552,7 +533,6 @@ var effectiveAcaEnvironmentId = !createWorkloadAcaEnv
 //     automatically retires superseded revisions so inactive `minReplicas` do
 //     not accrue charges. Stateless apps omit `CanNotDelete` locks while
 //     stateful data stores remain protected.
-// ============================================================================
 var containerAppEntries = items(containerApps)
 
 // Validate Shared ACR pull RBAC contract before deploying Container Apps:
@@ -566,16 +546,28 @@ var acrContractVerified = !validAcrResourceId
       ? fail('Setting sharedPlatform.containerRegistryLoginServer requires either sharedPlatform.containerRegistryResourceId (to grant AcrPull before Container Apps start) or sharedPlatform.acrPullManagedExternally = true.')
       : true)
 
-module sharedAcrPull './modules/acr-pull-role.bicep' = if (acrContractVerified && hasAcrResourceId) {
-  name: 'acrpull-${nameStem}'
+var acrPullRoleDefinitionId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '7f951dda-4ed3-4680-a7ca-43fe172d538d'
+)
+
+module sharedAcrPull 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (acrContractVerified && hasAcrResourceId) {
   scope: resourceGroup(
     hasAcrResourceId ? acrSegments[2] : subscription().subscriptionId,
     hasAcrResourceId ? acrSegments[4] : resourceGroup().name
   )
   params: {
-    registryName: hasAcrResourceId ? acrSegments[8] : 'unused-acr'
-    workloadIdentityResourceId: resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', names.uami)
+    resourceId: rawAcrId
+    name: guid(
+      rawAcrId,
+      resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', names.uami),
+      acrPullRoleDefinitionId
+    )
+    roleDefinitionId: acrPullRoleDefinitionId
+    roleName: 'AcrPull'
     principalId: workloadIdentity.outputs.principalId
+    principalType: 'ServicePrincipal'
+    enableTelemetry: false
   }
 }
 
@@ -589,12 +581,10 @@ var containerAppNames = [
   )
 ]
 
-var keyVaultBaseUri = endsWith(keyVault.outputs.uri, '/')
-  ? keyVault.outputs.uri
-  : '${keyVault.outputs.uri}/'
+var keyVaultBaseUri = endsWith(keyVault.outputs.uri, '/') ? keyVault.outputs.uri : '${keyVault.outputs.uri}/'
 
 @nullIfNotFound()
-resource existingContainerApps 'Microsoft.App/containerApps@2025-07-01' existing = [
+resource existingContainerApps 'Microsoft.App/containerApps@2026-07-01' existing = [
   for (entry, idx) in containerAppEntries: {
     name: containerAppNames[idx]
   }
@@ -602,7 +592,6 @@ resource existingContainerApps 'Microsoft.App/containerApps@2025-07-01' existing
 
 module apps 'br/public:avm/res/app/container-app:0.23.1' = [
   for (entry, idx) in containerAppEntries: {
-    name: take('avm-ca-${workloadName}-${entry.key}-${environmentName}', 64)
     dependsOn: [
       sharedAcrPull
     ]
@@ -667,11 +656,11 @@ module apps 'br/public:avm/res/app/container-app:0.23.1' = [
               name: 'AZURE_STORAGE_BLOB_ENDPOINT'
               value: storage.outputs.primaryBlobEndpoint
             }
-            ...(!empty(sharedPlatform.?sharedAiGatewayUrl)
+            ...(!empty(configuredAiGatewayUrl)
               ? [
                   {
                     name: 'AI_GATEWAY_BASE_URL'
-                    value: sharedPlatform.sharedAiGatewayUrl!
+                    value: configuredAiGatewayUrl
                   }
                 ]
               : [])

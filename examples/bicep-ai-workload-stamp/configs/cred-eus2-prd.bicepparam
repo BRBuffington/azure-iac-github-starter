@@ -1,9 +1,6 @@
-// ============================================================================
 // cred-eus2-prd.bicepparam — Production RG-Scoped Workload Config
-// ============================================================================
 // Enforces ZoneRedundant PostgreSQL 18, ZRS Storage, Key Vault purge protection,
 // resource-level CanNotDelete locks on stateful stores, and Shared Platform ACA.
-// ============================================================================
 
 using '../resources.bicep'
 extends './common.bicepparam'

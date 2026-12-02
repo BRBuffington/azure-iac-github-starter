@@ -1,6 +1,4 @@
-// ============================================================================
 // main.bicep — Subscription-Scoped CAF Workload Stamp
-// ============================================================================
 // Standard subscription-scoped deployment (`main.bicep` -> `resources.bicep`):
 //   1. The workload GitHub Actions OIDC identity holds subscription-scoped
 //      permission to manage `rg-<org>-<workload>-<env>-<region>`, while
@@ -15,7 +13,6 @@
 // creation is managed centrally, deploy `resources.bicep` directly into the
 // pre-provisioned Resource Group via `az stack group create`. Both entrypoints
 // share the same workload template and `configs/common.bicepparam` base.
-// ============================================================================
 
 targetScope = 'subscription'
 
@@ -117,7 +114,6 @@ resource workloadRg 'Microsoft.Resources/resourceGroups@2025-04-01' = {
 }
 
 module rgBudget 'br/public:avm/res/consumption/budget/rg-scope:0.1.0' = if (!empty(budgetContactEmails)) {
-  name: 'avm-budget-${resolvedRgName}'
   scope: workloadRg
   params: {
     name: 'budget-${resolvedRgName}'
@@ -135,7 +131,6 @@ module rgBudget 'br/public:avm/res/consumption/budget/rg-scope:0.1.0' = if (!emp
 }
 
 module workload './resources.bicep' = {
-  name: 'stamp-${workloadName}-${environmentName}'
   scope: workloadRg
   params: {
     location: location

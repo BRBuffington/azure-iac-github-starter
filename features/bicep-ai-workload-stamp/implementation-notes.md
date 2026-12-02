@@ -38,3 +38,22 @@
   - `br/public:avm/res/db-for-postgre-sql/flexible-server:0.16.2`
   - `br/public:avm/res/app/managed-environment:0.17.1`
   - `br/public:avm/res/app/container-app:0.23.1`
+
+## 2026-12-02 — Bicep MCP (`v0.49.2`) Best-Practices & Elegance Pass
+
+- **Omitted explicit `name:` on all `module` declarations:** Per `Azure.Bicep.McpServer`
+  `get_bicep_best_practices` (General #1), modern Bicep 2.0 auto-generates collision-safe
+  nested deployment names from `uniqueString('<symbol>', deployment().name)`. Removing
+  hardcoded `name:` strings eliminates nested-deployment collisions on concurrent runs;
+  `az bicep snapshot` passes `--deployment-name cred-eus2-prd` so offline preflight
+  inlines nested module outputs cleanly.
+- **Replaced local `modules/acr-pull-role.bicep` with `br/public:avm/ptn/authorization/resource-role-assignment:0.1.2`:**
+  Preserves the deterministic resource-scoped `AcrPull` `roleAssignments` GUID on the
+  shared registry in `RG #2` while keeping `modules/spoke-subnets.bicep` as the sole
+  local helper module.
+- **Typed `@export()` map, safe `.?`/`??` access, single-line comments, and `v0.49.2` GA APIs:**
+  Typed `var cafRegionShortMap { *: string }`, replaced non-null `!` assertions with
+  `.?` + `??` (`use-safe-access: error` in `bicepconfig.json`), removed `// ====`
+  banner comments, formatted all files via `az bicep format`, and updated raw/existing
+  resources + PR CI pin to Bicep `v0.49.2` (`Microsoft.CognitiveServices/accounts/projects@2026-09-01`,
+  `Microsoft.App/containerApps@2026-07-01`).

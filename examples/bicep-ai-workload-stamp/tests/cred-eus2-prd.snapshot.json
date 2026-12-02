@@ -246,7 +246,7 @@
       "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-credentialing-prd-eus2-7asfb/projects/credentialing-psv",
       "type": "Microsoft.CognitiveServices/accounts/projects",
       "name": "aif-coe-credentialing-prd-eus2-7asfb/credentialing-psv",
-      "apiVersion": "2026-05-01",
+      "apiVersion": "2026-09-01",
       "location": "eastus2",
       "identity": {
         "type": "SystemAssigned"
@@ -838,9 +838,10 @@
       "name": "0fe1e44b-fe11-5970-8182-9ac623344dfe",
       "apiVersion": "2022-04-01",
       "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000103/providers/Microsoft.Authorization/roleDefinitions/7f951dda-4ed3-4680-a7ca-43fe172d538d",
         "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2', '2024-11-30').principalId]",
         "principalType": "ServicePrincipal",
-        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000103/providers/Microsoft.Authorization/roleDefinitions/7f951dda-4ed3-4680-a7ca-43fe172d538d"
+        "description": ""
       }
     },
     {
@@ -877,7 +878,7 @@
           "containers": [
             {
               "name": "api",
-              "image": "[coalesce(tryGet(reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.App/containerApps/ca-credentialing-api-prd-eus2', '2025-07-01', 'full'), 'properties', 'template', 'containers', 0, 'image'), variables('containerAppEntries')[0].value.bootstrapImage)]",
+              "image": "[coalesce(tryGet(reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.App/containerApps/ca-credentialing-api-prd-eus2', '2026-07-01', 'full'), 'properties', 'template', 'containers', 0, 'image'), variables('containerAppEntries')[0].value.bootstrapImage)]",
               "resources": {
                 "cpu": 1.0,
                 "memory": "2Gi"
@@ -991,7 +992,7 @@
           "containers": [
             {
               "name": "worker",
-              "image": "[coalesce(tryGet(reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.App/containerApps/ca-credentialing-worker-prd-eus2', '2025-07-01', 'full'), 'properties', 'template', 'containers', 0, 'image'), variables('containerAppEntries')[1].value.bootstrapImage)]",
+              "image": "[coalesce(tryGet(reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.App/containerApps/ca-credentialing-worker-prd-eus2', '2026-07-01', 'full'), 'properties', 'template', 'containers', 0, 'image'), variables('containerAppEntries')[1].value.bootstrapImage)]",
               "resources": {
                 "cpu": 1.0,
                 "memory": "2Gi"
@@ -1055,14 +1056,14 @@
   ],
   "diagnostics": [],
   "outputs": {
-    "storageAccountName": "stcoecredentialingp7asfb",
     "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2', '2024-11-30').clientId]",
+    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2",
     "keyVaultUri": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.KeyVault/vaults/kv-coecredentialing7asfb', '2026-02-01').vaultUri]",
-    "foundryProjectResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-credentialing-prd-eus2-7asfb/projects/credentialing-psv",
-    "keyVaultName": "kv-coecredentialing7asfb",
-    "foundryAccountName": "aif-coe-credentialing-prd-eus2-7asfb",
-    "workloadIdentityPrincipalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2', '2024-11-30').principalId]",
     "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-prd-eus2",
-    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2"
+    "keyVaultName": "kv-coecredentialing7asfb",
+    "workloadIdentityPrincipalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2', '2024-11-30').principalId]",
+    "foundryProjectResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-credentialing-prd-eus2-7asfb/projects/credentialing-psv",
+    "foundryAccountName": "aif-coe-credentialing-prd-eus2-7asfb",
+    "storageAccountName": "stcoecredentialingp7asfb"
   }
 }

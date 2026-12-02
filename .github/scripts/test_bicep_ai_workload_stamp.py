@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from pathlib import Path
 from types import ModuleType
 
@@ -163,6 +164,9 @@ def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -
     assert foundry["properties"]["disableLocalAuth"] is True
     assert foundry["properties"]["allowProjectManagement"] is True
 
+    foundry_project = by_type["Microsoft.CognitiveServices/accounts/projects"][0]
+    assert foundry_project["apiVersion"] == "2026-09-01"
+
     pg = by_type["Microsoft.DBforPostgreSQL/flexibleServers"][0]
     assert pg["properties"]["network"]["publicNetworkAccess"] == "Disabled"
     assert pg["properties"]["authConfig"]["activeDirectoryAuth"] == "Enabled"
@@ -196,6 +200,51 @@ def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -
             assert "keyVaultUrl" in secret and "value" not in secret, secret
         env_names = {e["name"] for e in app["properties"]["template"]["containers"][0]["env"]}
         assert "APPLICATIONINSIGHTS_AUTHENTICATION_STRING" in env_names
+        assert "2026-07-01" in app["properties"]["template"]["containers"][0]["image"]
+
+
+def test_bicep_mcp_best_practices_and_elegance_contracts() -> None:
+    bicep_files = sorted(STAMP_ROOT.rglob("*.bicep"))
+    bicepparam_files = sorted(STAMP_ROOT.rglob("*.bicepparam"))
+    assert [p.name for p in (STAMP_ROOT / "modules").glob("*.bicep")] == ["spoke-subnets.bicep"]
+
+    resources_text = (STAMP_ROOT / "resources.bicep").read_text(encoding="utf-8")
+    assert "br/public:avm/ptn/authorization/resource-role-assignment:0.1.2" in resources_text
+
+    functions_text = (STAMP_ROOT / "functions.bicep").read_text(encoding="utf-8")
+    assert "var cafRegionShortMap { *: string } =" in functions_text
+
+    non_null_bang_re = re.compile(r"[A-Za-z0-9_\])]\!(?=[.\s\],)])")
+    for bf in bicep_files:
+        content = bf.read_text(encoding="utf-8")
+        assert "// ====" not in content, f"Unnecessary ASCII banner comment in {bf.name}"
+        for match in re.finditer(
+            r"^module\s+\w+\s+'[^']+'\s*=\s*(?:if\s*\([^)]*\)\s*)?(?:\[\s*for[^\n]*\{\n(?P<loop_indent>[ \t]+)|\{\n(?P<direct_indent>[ \t]+))",
+            content,
+            re.MULTILINE,
+        ):
+            prop_indent = match.group("loop_indent") or match.group("direct_indent")
+            tail = content[match.end() - len(prop_indent) :]
+            for raw_line in tail.splitlines():
+                if raw_line.startswith(prop_indent) and not raw_line[len(prop_indent) :].startswith(" "):
+                    prop = raw_line.strip()
+                    if prop.startswith("}"):
+                        break
+                    assert not prop.startswith("name:"), (
+                        f"Module declaration in {bf.name} still sets redundant explicit `name:`:\n{raw_line}"
+                    )
+                elif not raw_line.startswith(prop_indent) and raw_line.strip().startswith("}"):
+                    break
+        code_lines = [ln for ln in content.splitlines() if not ln.lstrip().startswith("//")]
+        for ln in code_lines:
+            assert not non_null_bang_re.search(ln), (
+                f"Prefer safe-dereference (`.?` + `??`) over `!` assertion in {bf.name}: {ln}"
+            )
+
+    for pf in bicepparam_files:
+        assert "// ====" not in pf.read_text(encoding="utf-8"), (
+            f"Unnecessary ASCII banner comment in {pf.name}"
+        )
 
 
 def test_foundation_layout_and_sanitization() -> None:
@@ -206,7 +255,6 @@ def test_foundation_layout_and_sanitization() -> None:
         STAMP_ROOT / "types.bicep",
         STAMP_ROOT / "functions.bicep",
         STAMP_ROOT / "modules" / "spoke-subnets.bicep",
-        STAMP_ROOT / "modules" / "acr-pull-role.bicep",
         STAMP_ROOT / "configs" / "common.bicepparam",
         STAMP_ROOT / "configs" / "cred-eus2-dev.bicepparam",
         STAMP_ROOT / "configs" / "cred-eus2-uat.bicepparam",
@@ -300,6 +348,7 @@ def main() -> None:
     test_whatif_guard_blocks_rg_and_vnet_lifecycle_while_allowing_child_subnets()
     test_whatif_guard_cli_allow_rg_create_still_blocks_vnet_delete()
     test_production_snapshot_enforces_security_naming_and_split_rg_contracts()
+    test_bicep_mcp_best_practices_and_elegance_contracts()
     test_foundation_layout_and_sanitization()
     print("Bicep AI workload stamp contracts passed")
 

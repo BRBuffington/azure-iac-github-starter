@@ -210,6 +210,7 @@ def test_bicep_mcp_best_practices_and_elegance_contracts() -> None:
 
     resources_text = (STAMP_ROOT / "resources.bicep").read_text(encoding="utf-8")
     assert "br/public:avm/ptn/authorization/resource-role-assignment:0.1.2" in resources_text
+    assert "subscriptionResourceId(\n  acrSubscriptionId," in resources_text
 
     functions_text = (STAMP_ROOT / "functions.bicep").read_text(encoding="utf-8")
     assert "var cafRegionShortMap { *: string } =" in functions_text

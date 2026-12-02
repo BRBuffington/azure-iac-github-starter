@@ -546,16 +546,16 @@ var acrContractVerified = !validAcrResourceId
       ? fail('Setting sharedPlatform.containerRegistryLoginServer requires either sharedPlatform.containerRegistryResourceId (to grant AcrPull before Container Apps start) or sharedPlatform.acrPullManagedExternally = true.')
       : true)
 
+var acrSubscriptionId = hasAcrResourceId && validAcrResourceId ? acrSegments[2] : subscription().subscriptionId
+var acrResourceGroupName = hasAcrResourceId && validAcrResourceId ? acrSegments[4] : resourceGroup().name
 var acrPullRoleDefinitionId = subscriptionResourceId(
+  acrSubscriptionId,
   'Microsoft.Authorization/roleDefinitions',
   '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 )
 
 module sharedAcrPull 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (acrContractVerified && hasAcrResourceId) {
-  scope: resourceGroup(
-    hasAcrResourceId ? acrSegments[2] : subscription().subscriptionId,
-    hasAcrResourceId ? acrSegments[4] : resourceGroup().name
-  )
+  scope: resourceGroup(acrSubscriptionId, acrResourceGroupName)
   params: {
     resourceId: rawAcrId
     name: guid(

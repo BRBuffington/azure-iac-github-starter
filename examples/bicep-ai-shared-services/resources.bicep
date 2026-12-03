@@ -1,0 +1,480 @@
+// resources.bicep — Shared AI Platform Foundation (`RG #2` in the CAF AI Landing Zone Pattern)
+// [WORKAROUND #1 — CENTRALIZED RESOURCE GROUP PROVISIONING]
+//   * NORMAL CAF STANDARD (`main.bicep`): The platform OIDC pipeline runs at
+//     `targetScope = 'subscription'` (`az stack sub create`), declaratively
+//     owning `rg-<org>-ai-platform-<env>-<region>` under Management Group
+//     Azure Policies for allowed regions, required tags, and Private Link.
+//   * DAY-1 COMPATIBILITY (`resources.bicep`): Where `resourceGroups/write` is
+//     provisioned centrally rather than delegated to platform pipelines,
+//     deploying `resources.bicep` directly at `targetScope = 'resourceGroup'`
+//     (`az stack group create`) provisions shared observability, telemetry
+//     export, and container registry infrastructure inside the pre-created RG
+//     and emits a `sharedPlatformRefs` object consumed directly by
+//     `examples/bicep-ai-workload-stamp`.
+
+targetScope = 'resourceGroup'
+
+import {
+  GovernanceTags
+  SharedNetworkFoundationRefs
+  TelemetryExportSinkSpec
+  SharedAcaEnvironmentSpec
+  SharedNonAgentApimSpec
+  SharedPlatformOutputs
+} from './types.bicep'
+
+import {
+  resolveRegionShort
+  cafResourceName
+  cafCompactUniqueName
+  cafSharedRegistryName
+} from './functions.bicep'
+
+@description('Azure region for all regional resources. Defaults dynamically to the target Resource Group location.')
+param location string = resourceGroup().location
+
+@description('Optional explicit region short-code override; when empty, derived automatically from `location` (`eastus2` -> `eus2`).')
+param locationShortOverride string = ''
+
+@description('Short organization/unit prefix (e.g. coe).')
+@minLength(2)
+@maxLength(8)
+param orgPrefix string = 'coe'
+
+@description('Shared platform workload token (defaults to `ai-platform` to match `buildConventionPlatformIds` in `bicep-ai-workload-stamp`).')
+@minLength(2)
+@maxLength(16)
+param platformName string = 'ai-platform'
+
+@description('CAF environment suffix.')
+@allowed([
+  'dev'
+  'uat'
+  'prd'
+])
+param environmentName string
+
+@description('Mandatory governance & provenance tags.')
+param governanceTags GovernanceTags
+
+@description('Deploy-time UTC stamp (auto-populated; do not override in .bicepparam).')
+param dateModified string = utcNow('yyyy-MM-ddTHH:mm:ssZ')
+
+@description('Operator or OIDC workflow identity email stamping ModifiedBy.')
+param modifiedBy string = 'github-oidc@example.org'
+
+@description('Platform Connectivity references (RG #1 / Central Hub).')
+param network SharedNetworkFoundationRefs
+
+@description('Append a deterministic 5-character hash suffix to the shared Container Registry name (false matches `buildConventionPlatformIds`; set true when the convention name is globally taken).')
+param useDeterministicRegistryHash bool = false
+
+@description('Apply resource-level CanNotDelete locks on shared stateful platform stores (true in prd).')
+param enableStatefulDeleteLocks bool = (environmentName == 'prd')
+
+@description('Log Analytics retention in days.')
+@minValue(30)
+@maxValue(730)
+param logRetentionInDays int = (environmentName == 'prd' ? 90 : 30)
+
+@description('Daily Log Analytics ingestion cap in GB (-1 for uncapped).')
+param logDailyQuotaGb int = (environmentName == 'prd' ? 20 : 5)
+
+@description('Disable shared-key/local authentication on the Log Analytics workspace. Defaults to false when downstream Container Apps Environments use `destination: log-analytics` (`listKeys()`); set true only once all consumers emit via Azure Monitor diagnostic settings.')
+param disableWorkspaceLocalAuth bool = false
+
+@description('Public network access for Log Analytics ingestion (`Enabled` by default; set `Disabled` only after linking the workspace to a Hub Azure Monitor Private Link Scope).')
+@allowed([
+  'Enabled'
+  'Disabled'
+])
+param workspacePublicNetworkAccessForIngestion string = 'Enabled'
+
+@description('Public network access for Log Analytics queries (`Enabled` by default; set `Disabled` only after linking the workspace to a Hub Azure Monitor Private Link Scope).')
+@allowed([
+  'Enabled'
+  'Disabled'
+])
+param workspacePublicNetworkAccessForQuery string = 'Enabled'
+
+@description('Optional governed telemetry export sink (`Microsoft.OperationalInsights/workspaces/dataExports` -> private Storage Account for downstream analytics readers such as Azure Databricks Auto Loader).')
+param telemetryExport TelemetryExportSinkSpec?
+
+@description('Optional shared Container Apps Environment (`null` by default when each product workload stamps its own isolated ACA Environment).')
+param sharedAcaEnvironment SharedAcaEnvironmentSpec?
+
+@description('Optional shared API Management gateway strictly for multi-consumer non-agent REST APIs (`null` by default; never auto-wired as an AI model gateway).')
+param nonAgentApim SharedNonAgentApimSpec?
+
+@description('Optional explicit AI Gateway base URL passed through to `sharedPlatformRefs.sharedAiGatewayUrl` (defaults to empty string).')
+param explicitSharedAiGatewayUrl string = ''
+
+var locationShort = resolveRegionShort(location, locationShortOverride)
+var nameStem = toLower('${orgPrefix}-${platformName}-${environmentName}-${locationShort}')
+var uniqueSeed = '${subscription().subscriptionId}/${resourceGroup().name}/${platformName}'
+
+var names = {
+  logAnalytics: cafResourceName('log', orgPrefix, platformName, environmentName, locationShort)
+  telemetryStorage: cafCompactUniqueName('st', orgPrefix, 'logsink', environmentName, locationShort, uniqueSeed, 24)
+  acr: cafSharedRegistryName(orgPrefix, environmentName, locationShort, uniqueSeed, useDeterministicRegistryHash)
+  sharedAcaEnv: cafResourceName('cae', orgPrefix, platformName, environmentName, locationShort)
+  apim: cafResourceName('apim', orgPrefix, 'api-gateway', environmentName, locationShort)
+}
+
+var allTags = union(governanceTags, {
+  DateModified: dateModified
+  ModifiedBy: modifiedBy
+})
+
+var statefulLock = enableStatefulDeleteLocks
+  ? {
+      kind: 'CanNotDelete'
+      name: 'lock-${nameStem}-stateful'
+    }
+  : null
+
+// [WORKAROUND #2 — SINGLE-WRITER SPOKE SUBNET CARVING vs. PRE-PROVISIONED SUBNET IDs]
+var carveSpec = network.?carveSubnetsEscapeHatch
+var shouldCarveSubnets = carveSpec != null
+var carveVnetRg = carveSpec.?vnetResourceGroupName ?? ''
+var carveVnetName = carveSpec.?vnetName ?? ''
+var carvePePrefix = carveSpec.?privateEndpointSubnetPrefix ?? ''
+var carveAcaPrefix = carveSpec.?acaSubnetPrefix ?? ''
+var carveApimPrefix = carveSpec.?apimSubnetPrefix ?? ''
+
+var subnetDefinitions = [
+  ...(shouldCarveSubnets
+    ? [
+        {
+          name: 'snet-pe-${platformName}-${environmentName}'
+          prefix: carvePePrefix
+          delegation: ''
+          networkSecurityGroupResourceId: carveSpec.?networkSecurityGroupResourceId
+          routeTableResourceId: carveSpec.?routeTableResourceId
+        }
+      ]
+    : [])
+  ...((shouldCarveSubnets && !empty(carveAcaPrefix))
+    ? [
+        {
+          name: 'snet-aca-${platformName}-${environmentName}'
+          prefix: carveAcaPrefix
+          delegation: 'Microsoft.App/environments'
+          networkSecurityGroupResourceId: carveSpec.?networkSecurityGroupResourceId
+          routeTableResourceId: carveSpec.?routeTableResourceId
+        }
+      ]
+    : [])
+  ...((shouldCarveSubnets && !empty(carveApimPrefix))
+    ? [
+        {
+          name: 'snet-apim-${platformName}-${environmentName}'
+          prefix: carveApimPrefix
+          delegation: ''
+          networkSecurityGroupResourceId: carveSpec.?networkSecurityGroupResourceId
+          routeTableResourceId: carveSpec.?routeTableResourceId
+        }
+      ]
+    : [])
+]
+
+module carvedSubnets './modules/spoke-subnets.bicep' = if (shouldCarveSubnets) {
+  scope: resourceGroup(carveVnetRg)
+  params: {
+    vnetName: carveVnetName
+    subnets: subnetDefinitions
+  }
+}
+
+var rawPeSubnetId = shouldCarveSubnets
+  ? resourceId(
+      carveVnetRg,
+      'Microsoft.Network/virtualNetworks/subnets',
+      carveVnetName,
+      'snet-pe-${platformName}-${environmentName}'
+    )
+  : network.privateEndpointSubnetResourceId
+
+var effectivePeSubnetId = empty(rawPeSubnetId)
+  ? fail('network.privateEndpointSubnetResourceId (or network.carveSubnetsEscapeHatch.privateEndpointSubnetPrefix) is required for private-only platform endpoints.')
+  : rawPeSubnetId
+
+var rawAcaSubnetId = shouldCarveSubnets && !empty(carveAcaPrefix)
+  ? resourceId(
+      carveVnetRg,
+      'Microsoft.Network/virtualNetworks/subnets',
+      carveVnetName,
+      'snet-aca-${platformName}-${environmentName}'
+    )
+  : (network.?acaInfrastructureSubnetResourceId ?? '')
+
+var createSharedAcaEnv = sharedAcaEnvironment != null
+var effectiveAcaSubnetId = createSharedAcaEnv && empty(rawAcaSubnetId)
+  ? fail('sharedAcaEnvironment requires network.acaInfrastructureSubnetResourceId or network.carveSubnetsEscapeHatch.acaSubnetPrefix.')
+  : rawAcaSubnetId
+
+var enableApim = nonAgentApim != null
+var apimVnetType = nonAgentApim.?virtualNetworkType ?? 'None'
+var apimSku = nonAgentApim.?sku ?? 'StandardV2'
+var apimVnetComboValid = !enableApim || apimVnetType != 'Internal' || (apimSku == 'Developer' || apimSku == 'Premium')
+  ? true
+  : fail('nonAgentApim.virtualNetworkType = Internal is supported on Developer or Premium SKUs; use virtualNetworkType = None on StandardV2.')
+
+var rawApimSubnetId = shouldCarveSubnets && !empty(carveApimPrefix)
+  ? resourceId(
+      carveVnetRg,
+      'Microsoft.Network/virtualNetworks/subnets',
+      carveVnetName,
+      'snet-apim-${platformName}-${environmentName}'
+    )
+  : (network.?apimSubnetResourceId ?? '')
+
+var effectiveApimSubnetId = enableApim && apimVnetComboValid && apimVnetType == 'Internal' && empty(rawApimSubnetId)
+  ? fail('nonAgentApim with virtualNetworkType = Internal requires network.apimSubnetResourceId or network.carveSubnetsEscapeHatch.apimSubnetPrefix.')
+  : rawApimSubnetId
+
+var enableTelemetrySink = telemetryExport != null
+var useTelemetryHns = telemetryExport.?enableHierarchicalNamespace ?? false
+var rawDfsDnsZoneId = network.?dfsPrivateDnsZoneResourceId ?? ''
+var effectiveDfsDnsZoneId = enableTelemetrySink && useTelemetryHns && empty(rawDfsDnsZoneId)
+  ? fail('telemetryExport.enableHierarchicalNamespace = true requires network.dfsPrivateDnsZoneResourceId for the ADLS Gen2 DFS Private DNS Zone.')
+  : rawDfsDnsZoneId
+
+// 1. Shared Environment Log Analytics Workspace
+module logAnalytics 'br/public:avm/res/operational-insights/workspace:0.16.2' = {
+  params: {
+    name: names.logAnalytics
+    location: location
+    skuName: 'PerGB2018'
+    dataRetention: logRetentionInDays
+    dailyQuotaGb: string(logDailyQuotaGb)
+    publicNetworkAccessForIngestion: workspacePublicNetworkAccessForIngestion
+    publicNetworkAccessForQuery: workspacePublicNetworkAccessForQuery
+    features: {
+      enableLogAccessUsingOnlyResourcePermissions: true
+      disableLocalAuth: disableWorkspaceLocalAuth
+    }
+    lock: statefulLock
+    tags: allTags
+    enableTelemetry: false
+  }
+}
+
+// 2. Optional Telemetry Export Sink Storage Account + Workspace Data Export Rule
+// [WORKAROUND #5 — WORKSPACE DATA EXPORT WRITER BYPASS vs. PRIVATE READER ENDPOINT]
+//   * Azure Monitor Workspace Data Export writes `am-*` append blobs via the
+//     Azure platform backplane (not through AMPLS or customer Private Endpoints),
+//     requiring `networkAcls.bypass: 'AzureServices'` on a same-region Standard
+//     GPv2 Storage Account (`enableHierarchicalNamespace: false` by default).
+//   * Downstream analytics consumers (such as Azure Databricks Auto Loader)
+//     read exported blobs strictly over the inbound Private Endpoint using
+//     keyless Entra RBAC (`Storage Blob Data Reader`).
+var telemetryReaderIds = telemetryExport.?readerPrincipalIds ?? []
+var telemetryRoleAssignments = [
+  for readerId in telemetryReaderIds: {
+    principalId: readerId
+    principalType: 'ServicePrincipal'
+    roleDefinitionIdOrName: 'Storage Blob Data Reader'
+  }
+]
+
+var telemetryPrivateEndpoints = [
+  {
+    name: 'pep-${names.telemetryStorage}-blob'
+    subnetResourceId: effectivePeSubnetId
+    resourceGroupResourceId: resourceGroup().id
+    service: 'blob'
+    privateDnsZoneGroup: {
+      privateDnsZoneGroupConfigs: [
+        {
+          privateDnsZoneResourceId: network.blobPrivateDnsZoneResourceId
+        }
+      ]
+    }
+    tags: allTags
+  }
+  ...(useTelemetryHns
+    ? [
+        {
+          name: 'pep-${names.telemetryStorage}-dfs'
+          subnetResourceId: effectivePeSubnetId
+          resourceGroupResourceId: resourceGroup().id
+          service: 'dfs'
+          privateDnsZoneGroup: {
+            privateDnsZoneGroupConfigs: [
+              {
+                privateDnsZoneResourceId: effectiveDfsDnsZoneId
+              }
+            ]
+          }
+          tags: allTags
+        }
+      ]
+    : [])
+]
+
+module telemetryStorage 'br/public:avm/res/storage/storage-account:0.33.3' = if (enableTelemetrySink) {
+  dependsOn: [
+    carvedSubnets
+  ]
+  params: {
+    name: names.telemetryStorage
+    location: location
+    kind: 'StorageV2'
+    skuName: environmentName == 'prd' ? 'Standard_ZRS' : 'Standard_LRS'
+    enableHierarchicalNamespace: useTelemetryHns
+    allowSharedKeyAccess: false
+    publicNetworkAccess: 'Disabled'
+    networkAcls: {
+      defaultAction: 'Deny'
+      bypass: 'AzureServices'
+    }
+    lock: statefulLock
+    tags: allTags
+    roleAssignments: telemetryRoleAssignments
+    diagnosticSettings: [
+      {
+        workspaceResourceId: logAnalytics.outputs.resourceId
+      }
+    ]
+    privateEndpoints: telemetryPrivateEndpoints
+    enableTelemetry: false
+  }
+}
+
+resource existingWorkspaceForExport 'Microsoft.OperationalInsights/workspaces@2025-02-01' existing = {
+  name: names.logAnalytics
+}
+
+var deployExportRule = enableTelemetrySink && (telemetryExport.?enableExportRule ?? false)
+
+resource workspaceAppTelemetryExport 'Microsoft.OperationalInsights/workspaces/dataExports@2025-02-01' = if (deployExportRule) {
+  parent: existingWorkspaceForExport
+  name: 'export-${platformName}-${environmentName}'
+  properties: {
+    enable: true
+    tableNames: telemetryExport.?tableNames ?? [
+      'AppRequests'
+    ]
+    destination: {
+      resourceId: telemetryStorage.?outputs.resourceId ?? ''
+    }
+  }
+}
+
+// 3. Shared Premium Container Registry (Keyless UAMI AcrPull Ready)
+// [WORKAROUND #6 — ARM-AUDIENCE TOKEN POLICY FOR CONTAINER APPS MANAGED IDENTITY PULLS]
+//   * Azure Container Apps authenticates `AcrPull` managed identities with
+//     ARM-audience Entra tokens. ACR AVM `0.13.3` defaults
+//     `azureADAuthenticationAsArmPolicyStatus` to `'disabled'`, which rejects
+//     ACA managed-identity pulls unless explicitly enabled alongside
+//     `roleAssignmentMode: 'LegacyRegistryPermissions'`.
+module containerRegistry 'br/public:avm/res/container-registry/registry:0.13.3' = {
+  dependsOn: [
+    carvedSubnets
+  ]
+  params: {
+    name: names.acr
+    location: location
+    acrSku: 'Premium'
+    acrAdminUserEnabled: false
+    anonymousPullEnabled: false
+    azureADAuthenticationAsArmPolicyStatus: 'enabled'
+    roleAssignmentMode: 'LegacyRegistryPermissions'
+    publicNetworkAccess: 'Disabled'
+    networkRuleBypassOptions: 'None'
+    lock: statefulLock
+    tags: allTags
+    diagnosticSettings: [
+      {
+        workspaceResourceId: logAnalytics.outputs.resourceId
+      }
+    ]
+    privateEndpoints: [
+      {
+        name: 'pep-${names.acr}'
+        subnetResourceId: effectivePeSubnetId
+        resourceGroupResourceId: resourceGroup().id
+        service: 'registry'
+        privateDnsZoneGroup: {
+          privateDnsZoneGroupConfigs: [
+            {
+              privateDnsZoneResourceId: network.containerRegistryPrivateDnsZoneResourceId
+            }
+          ]
+        }
+        tags: allTags
+      }
+    ]
+    enableTelemetry: false
+  }
+}
+
+// 4. Optional Shared Container Apps Environment (`null` when product stamps isolate their own environments)
+module sharedAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (createSharedAcaEnv) {
+  dependsOn: [
+    carvedSubnets
+  ]
+  params: {
+    name: names.sharedAcaEnv
+    location: location
+    internal: true
+    infrastructureSubnetResourceId: effectiveAcaSubnetId
+    publicNetworkAccess: 'Disabled'
+    zoneRedundant: sharedAcaEnvironment.?zoneRedundant ?? false
+    appLogsConfiguration: {
+      destination: 'log-analytics'
+      logAnalyticsWorkspaceResourceId: logAnalytics.outputs.resourceId
+    }
+    workloadProfiles: [
+      {
+        name: 'Consumption'
+        workloadProfileType: 'Consumption'
+      }
+    ]
+    tags: allTags
+    enableTelemetry: false
+  }
+}
+
+// 5. Optional Non-Agent Shared API Management (`null` by default; never wired to `sharedAiGatewayUrl`)
+module nonAgentApimGateway 'br/public:avm/res/api-management/service:0.16.0' = if (enableApim) {
+  dependsOn: [
+    carvedSubnets
+  ]
+  params: {
+    name: names.apim
+    location: location
+    publisherEmail: nonAgentApim.?publisherEmail ?? 'api-ops@example.org'
+    publisherName: nonAgentApim.?publisherName ?? 'AI Platform Operations'
+    sku: apimSku
+    skuCapacity: nonAgentApim.?skuCapacity ?? 1
+    virtualNetworkType: apimVnetType
+    subnetResourceId: apimVnetType == 'Internal' ? effectiveApimSubnetId : null
+    diagnosticSettings: [
+      {
+        workspaceResourceId: logAnalytics.outputs.resourceId
+      }
+    ]
+    tags: allTags
+    enableTelemetry: false
+  }
+}
+
+var resolvedSharedAcaEnvId = createSharedAcaEnv ? (sharedAcaEnv.?outputs.resourceId ?? '') : ''
+
+output logAnalyticsWorkspaceResourceId string = logAnalytics.outputs.resourceId
+output containerRegistryResourceId string = containerRegistry.outputs.resourceId
+output containerRegistryLoginServer string = containerRegistry.outputs.loginServer
+output telemetrySinkStorageAccountResourceId string = enableTelemetrySink
+  ? (telemetryStorage.?outputs.resourceId ?? '')
+  : ''
+output sharedContainerAppsEnvironmentResourceId string = resolvedSharedAcaEnvId
+output nonAgentApimResourceId string = enableApim ? (nonAgentApimGateway.?outputs.resourceId ?? '') : ''
+output sharedPlatformRefs SharedPlatformOutputs = {
+  logAnalyticsWorkspaceResourceId: logAnalytics.outputs.resourceId
+  containerRegistryLoginServer: containerRegistry.outputs.loginServer
+  containerRegistryResourceId: containerRegistry.outputs.resourceId
+  sharedContainerAppsEnvironmentResourceId: resolvedSharedAcaEnvId
+  sharedAiGatewayUrl: explicitSharedAiGatewayUrl
+}

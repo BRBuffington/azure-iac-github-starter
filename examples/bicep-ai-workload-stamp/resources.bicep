@@ -20,6 +20,7 @@ import {
   FoundryModelDeploymentSpec
   ContainerWorkloadSpec
   PostgresWorkloadSpec
+  HostedAgentWorkloadSpec
 } from './types.bicep'
 
 import {
@@ -80,6 +81,9 @@ param enableStatefulDeleteLocks bool = (environmentName == 'prd')
 @description('Optional workload-owned PostgreSQL 18 Flexible Server (null = omit database).')
 param postgres PostgresWorkloadSpec?
 
+@description('Optional BYO-VNet Foundry Standard / Hosted Agent runtime dependencies (null = model/ACA-only stamp).')
+param hostedAgents HostedAgentWorkloadSpec?
+
 @description('Map-keyed Container Apps specification (keyed by logical service name so services can be added or removed without array-index shifts).')
 param containerApps { *: ContainerWorkloadSpec }
 
@@ -87,13 +91,16 @@ param containerApps { *: ContainerWorkloadSpec }
 var locationShort = resolveRegionShort(location, locationShortOverride)
 var nameStem = toLower('${orgPrefix}-${workloadName}-${environmentName}-${locationShort}')
 var uniqueSeed = '${subscription().subscriptionId}/${resourceGroup().name}/${workloadName}'
+var uniqueHash = toLower(substring(uniqueString(uniqueSeed), 0, 5))
 
 var names = {
   uami: cafResourceName('id', orgPrefix, workloadName, environmentName, locationShort)
   appInsights: cafResourceName('appi', orgPrefix, workloadName, environmentName, locationShort)
   keyVault: cafCompactUniqueName('kv-', orgPrefix, workloadName, environmentName, locationShort, uniqueSeed, 24)
   storage: cafCompactUniqueName('st', orgPrefix, workloadName, environmentName, locationShort, uniqueSeed, 24)
-  foundry: '${take(cafResourceName('aif', orgPrefix, workloadName, environmentName, locationShort), 58)}-${toLower(substring(uniqueString(uniqueSeed), 0, 5))}'
+  foundry: '${take(cafResourceName('aif', orgPrefix, workloadName, environmentName, locationShort), 58)}-${uniqueHash}'
+  search: '${take(cafResourceName('srch', orgPrefix, workloadName, environmentName, locationShort), 54)}-${uniqueHash}'
+  cosmos: '${take(cafResourceName('cosno', orgPrefix, workloadName, environmentName, locationShort), 38)}-${uniqueHash}'
   postgres: cafResourceName('psql', orgPrefix, workloadName, environmentName, locationShort)
   acaEnv: cafResourceName('cae', orgPrefix, workloadName, environmentName, locationShort)
 }
@@ -110,21 +117,27 @@ var statefulLock = enableStatefulDeleteLocks
     }
   : null
 
-// [WORKAROUND #2 — EXISTING SPOKE VNET & SERIALIZED SUBNET PROVISIONING]
-//   * NORMAL CAF STANDARD: Subnets live in `RG #1` (`rg-<org>-network-<env>-eus2`)
-//     and are passed via `network.privateEndpointSubnetResourceId`.
-//   * DAY-1 COMPATIBILITY: When an existing spoke VNet is delivered without
-//     pre-allocated workload subnets, `carveSubnetsEscapeHatch` creates child
-//     subnets serially (`@batchSize(1)`) to avoid ARM's concurrent VNet write
-//     conflict while leaving the parent VNet lifecycle untouched.
+// [WORKAROUND #2 — WORKLOAD-MANAGED SPOKE SUBNETS vs. PRE-PROVISIONED SUBNET IDs]
+//   * CAF AI LANDING ZONE ATOMIC STAMP (`carveSubnetsEscapeHatch`): Platform
+//     Connectivity owns the spoke VNet CIDR, hub peering, route table, and NSG,
+//     while delegating `Microsoft.Network/virtualNetworks/subnets/write` +
+//     `subnets/join/action` on that spoke VNet to the workload stack so
+//     service delegations (`Microsoft.App/environments`, PostgreSQL) deploy
+//     serially (`@batchSize(1)`) in one atomic run without mutating the VNet.
+//   * CENTRAL-IT FALLBACK: When `subnets/write` is withheld, pass pre-created
+//     `privateEndpointSubnetResourceId`, `acaInfrastructureSubnetResourceId`,
+//     and `agentDelegatedSubnetResourceId` from `RG #1`.
 var carveSpec = network.?carveSubnetsEscapeHatch
 var shouldCarveSubnets = carveSpec != null
+var enableHostedAgents = hostedAgents != null
 var carveVnetRg = carveSpec.?vnetResourceGroupName ?? ''
 var carveVnetName = carveSpec.?vnetName ?? ''
 var carvePePrefix = carveSpec.?privateEndpointSubnetPrefix ?? ''
 var carveAcaPrefix = carveSpec.?acaSubnetPrefix ?? ''
+var carveAgentPrefix = carveSpec.?agentSubnetPrefix ?? ''
 var carvePostgresPrefix = carveSpec.?postgresSubnetPrefix ?? ''
 var configuredAcaSubnetId = network.?acaInfrastructureSubnetResourceId ?? ''
+var configuredAgentSubnetId = network.?agentDelegatedSubnetResourceId ?? ''
 var configuredPostgresSubnetId = network.?postgresDelegatedSubnetResourceId ?? ''
 var configuredSharedAcaEnvId = sharedPlatform.?sharedContainerAppsEnvironmentResourceId ?? ''
 var configuredAiGatewayUrl = sharedPlatform.?sharedAiGatewayUrl ?? ''
@@ -146,6 +159,17 @@ var subnetDefinitions = [
         {
           name: 'snet-aca-${workloadName}-${environmentName}'
           prefix: carveAcaPrefix
+          delegation: 'Microsoft.App/environments'
+          networkSecurityGroupResourceId: carveSpec.?networkSecurityGroupResourceId
+          routeTableResourceId: carveSpec.?routeTableResourceId
+        }
+      ]
+    : [])
+  ...((shouldCarveSubnets && !empty(carveAgentPrefix))
+    ? [
+        {
+          name: 'snet-agent-${workloadName}-${environmentName}'
+          prefix: carveAgentPrefix
           delegation: 'Microsoft.App/environments'
           networkSecurityGroupResourceId: carveSpec.?networkSecurityGroupResourceId
           routeTableResourceId: carveSpec.?routeTableResourceId
@@ -215,6 +239,31 @@ var effectivePostgresSubnetId = !empty(configuredPostgresSubnetId)
 var effectivePostgresDnsZoneId = (postgres != null && empty(network.?postgresPrivateDnsZoneResourceId))
   ? fail('Enabling postgres requires network.postgresPrivateDnsZoneResourceId so PostgreSQL Flexible Server remains private-only.')
   : (network.?postgresPrivateDnsZoneResourceId ?? '')
+
+var rawAgentSubnetId = !empty(configuredAgentSubnetId)
+  ? configuredAgentSubnetId
+  : ((shouldCarveSubnets && !empty(carveAgentPrefix))
+      ? resourceId(
+          carveVnetRg,
+          'Microsoft.Network/virtualNetworks/subnets',
+          carveVnetName,
+          'snet-agent-${workloadName}-${environmentName}'
+        )
+      : (enableHostedAgents
+          ? fail('Enabling hostedAgents requires network.agentDelegatedSubnetResourceId or network.carveSubnetsEscapeHatch.agentSubnetPrefix.')
+          : ''))
+
+var effectiveAgentSubnetId = (enableHostedAgents && !empty(effectiveAcaSubnetId) && toLower(rawAgentSubnetId) == toLower(effectiveAcaSubnetId))
+  ? fail('Foundry Standard/Hosted Agents require a dedicated Microsoft.App/environments subnet and cannot share the Container Apps Environment subnet.')
+  : rawAgentSubnetId
+
+var effectiveSearchDnsZoneId = (enableHostedAgents && empty(network.?searchPrivateDnsZoneResourceId))
+  ? fail('Enabling hostedAgents requires network.searchPrivateDnsZoneResourceId so Azure AI Search remains private-only.')
+  : (network.?searchPrivateDnsZoneResourceId ?? '')
+
+var effectiveCosmosDnsZoneId = (enableHostedAgents && empty(network.?cosmosPrivateDnsZoneResourceId))
+  ? fail('Enabling hostedAgents requires network.cosmosPrivateDnsZoneResourceId so Cosmos DB remains private-only.')
+  : (network.?cosmosPrivateDnsZoneResourceId ?? '')
 
 // 1. Workload User-Assigned Managed Identity (keyless auth across KV, ACR, AI, Storage)
 module workloadIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = {
@@ -363,6 +412,13 @@ module foundry 'br/public:avm/res/cognitive-services/account:0.19.3' = {
     disableLocalAuth: true
     publicNetworkAccess: 'Disabled'
     allowProjectManagement: true
+    networkInjections: enableHostedAgents
+      ? {
+          scenario: 'agent'
+          subnetResourceId: effectiveAgentSubnetId
+          useMicrosoftManagedNetwork: false
+        }
+      : null
     managedIdentities: {
       systemAssigned: true
       userAssignedResourceIds: [
@@ -442,6 +498,283 @@ resource foundryProject 'Microsoft.CognitiveServices/accounts/projects@2026-09-0
   properties: {
     displayName: '${workloadName} (${environmentName})'
     description: 'Governed Foundry project for ${workloadName} (${environmentName}).'
+  }
+}
+
+// 5b. Optional BYO-VNet Foundry Standard / Hosted Agent Dependencies (AI Search + Cosmos DB + Capability Host)
+module aiSearch 'br/public:avm/res/search/search-service:0.13.1' = if (enableHostedAgents) {
+  dependsOn: [
+    carvedSubnets
+  ]
+  params: {
+    name: names.search
+    location: location
+    sku: hostedAgents.?searchSku ?? 'standard'
+    replicaCount: hostedAgents.?searchReplicaCount ?? (environmentName == 'prd' ? 2 : 1)
+    semanticSearch: hostedAgents.?semanticSearch ?? 'standard'
+    disableLocalAuth: true
+    publicNetworkAccess: 'Disabled'
+    managedIdentities: {
+      systemAssigned: true
+    }
+    lock: statefulLock
+    roleAssignments: [
+      {
+        principalId: workloadIdentity.outputs.principalId
+        principalType: 'ServicePrincipal'
+        roleDefinitionIdOrName: 'Search Index Data Contributor'
+      }
+    ]
+    diagnosticSettings: [
+      {
+        workspaceResourceId: sharedPlatform.logAnalyticsWorkspaceResourceId
+      }
+    ]
+    privateEndpoints: [
+      {
+        name: 'pep-${names.search}'
+        subnetResourceId: effectivePeSubnetId
+        resourceGroupResourceId: resourceGroup().id
+        service: 'searchService'
+        privateDnsZoneGroup: {
+          privateDnsZoneGroupConfigs: [
+            {
+              privateDnsZoneResourceId: effectiveSearchDnsZoneId
+            }
+          ]
+        }
+        tags: allTags
+      }
+    ]
+    tags: allTags
+  }
+}
+
+module cosmosDb 'br/public:avm/res/document-db/database-account:0.21.2' = if (enableHostedAgents) {
+  dependsOn: [
+    carvedSubnets
+  ]
+  params: {
+    name: names.cosmos
+    location: location
+    disableLocalAuthentication: true
+    disableKeyBasedMetadataWriteAccess: true
+    zoneRedundant: (environmentName == 'prd')
+    networkRestrictions: {
+      publicNetworkAccess: 'Disabled'
+      networkAclBypass: 'None'
+    }
+    lock: statefulLock
+    diagnosticSettings: [
+      {
+        workspaceResourceId: sharedPlatform.logAnalyticsWorkspaceResourceId
+      }
+    ]
+    privateEndpoints: [
+      {
+        name: 'pep-${names.cosmos}-sql'
+        subnetResourceId: effectivePeSubnetId
+        resourceGroupResourceId: resourceGroup().id
+        service: 'Sql'
+        privateDnsZoneGroup: {
+          privateDnsZoneGroupConfigs: [
+            {
+              privateDnsZoneResourceId: effectiveCosmosDnsZoneId
+            }
+          ]
+        }
+        tags: allTags
+      }
+    ]
+    tags: allTags
+  }
+}
+
+var storageResourceId = resourceId('Microsoft.Storage/storageAccounts', names.storage)
+var searchResourceId = resourceId('Microsoft.Search/searchServices', names.search)
+var cosmosResourceId = resourceId('Microsoft.DocumentDB/databaseAccounts', names.cosmos)
+
+var storageBlobContributorRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
+)
+var searchIndexDataContributorRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '8ebe5a00-799e-43f5-93ac-243d3dce84a7'
+)
+var searchServiceContributorRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '7ca78c08-252a-4471-8644-bb5ff32d4ba0'
+)
+var cosmosDbOperatorRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '230815da-be43-4aae-9cb4-875f7bd000aa'
+)
+
+module projectStorageBlobRole 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (enableHostedAgents) {
+  dependsOn: [
+    storage
+  ]
+  params: {
+    resourceId: storageResourceId
+    name: guid(storageResourceId, foundryProject.id, storageBlobContributorRoleId)
+    roleDefinitionId: storageBlobContributorRoleId
+    roleName: 'Storage Blob Data Contributor'
+    principalId: foundryProject.identity.principalId
+    principalType: 'ServicePrincipal'
+    enableTelemetry: false
+  }
+}
+
+module projectSearchDataRole 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (enableHostedAgents) {
+  dependsOn: [
+    aiSearch
+  ]
+  params: {
+    resourceId: searchResourceId
+    name: guid(searchResourceId, foundryProject.id, searchIndexDataContributorRoleId)
+    roleDefinitionId: searchIndexDataContributorRoleId
+    roleName: 'Search Index Data Contributor'
+    principalId: foundryProject.identity.principalId
+    principalType: 'ServicePrincipal'
+    enableTelemetry: false
+  }
+}
+
+module projectSearchServiceRole 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (enableHostedAgents) {
+  dependsOn: [
+    aiSearch
+  ]
+  params: {
+    resourceId: searchResourceId
+    name: guid(searchResourceId, foundryProject.id, searchServiceContributorRoleId)
+    roleDefinitionId: searchServiceContributorRoleId
+    roleName: 'Search Service Contributor'
+    principalId: foundryProject.identity.principalId
+    principalType: 'ServicePrincipal'
+    enableTelemetry: false
+  }
+}
+
+module projectCosmosOperatorRole 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (enableHostedAgents) {
+  dependsOn: [
+    cosmosDb
+  ]
+  params: {
+    resourceId: cosmosResourceId
+    name: guid(cosmosResourceId, foundryProject.id, cosmosDbOperatorRoleId)
+    roleDefinitionId: cosmosDbOperatorRoleId
+    roleName: 'Cosmos DB Operator'
+    principalId: foundryProject.identity.principalId
+    principalType: 'ServicePrincipal'
+    enableTelemetry: false
+  }
+}
+
+resource cosmosAccountExisting 'Microsoft.DocumentDB/databaseAccounts@2026-03-15' existing = {
+  name: names.cosmos
+}
+
+resource projectCosmosDataRole 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2026-03-15' = if (enableHostedAgents) {
+  parent: cosmosAccountExisting
+  name: guid(cosmosResourceId, foundryProject.id, '00000000-0000-0000-0000-000000000002')
+  dependsOn: [
+    cosmosDb
+  ]
+  properties: {
+    roleDefinitionId: '${cosmosAccountExisting.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002'
+    scope: cosmosAccountExisting.id
+    principalId: foundryProject.identity.principalId
+  }
+}
+
+#disable-diagnostics no-hardcoded-env-urls
+var searchServiceEndpoint = 'https://${names.search}.search.windows.net'
+var cosmosDocumentEndpoint = 'https://${names.cosmos}.documents.azure.com:443/'
+#restore-diagnostics no-hardcoded-env-urls
+
+resource projectStorageConnection 'Microsoft.CognitiveServices/accounts/projects/connections@2026-09-01' = if (enableHostedAgents) {
+  parent: foundryProject
+  name: names.storage
+  properties: {
+    category: 'AzureStorageAccount'
+    target: storage.outputs.primaryBlobEndpoint
+    authType: 'AAD'
+    isSharedToAll: true
+    metadata: {
+      ApiType: 'Azure'
+      ResourceId: storageResourceId
+      location: location
+    }
+  }
+}
+
+resource projectSearchConnection 'Microsoft.CognitiveServices/accounts/projects/connections@2026-09-01' = if (enableHostedAgents) {
+  parent: foundryProject
+  name: names.search
+  dependsOn: [
+    aiSearch
+  ]
+  properties: {
+    category: 'CognitiveSearch'
+    target: searchServiceEndpoint
+    authType: 'AAD'
+    isSharedToAll: true
+    metadata: {
+      ApiType: 'Azure'
+      ResourceId: searchResourceId
+      location: location
+    }
+  }
+}
+
+resource projectCosmosConnection 'Microsoft.CognitiveServices/accounts/projects/connections@2026-09-01' = if (enableHostedAgents) {
+  parent: foundryProject
+  name: names.cosmos
+  dependsOn: [
+    cosmosDb
+  ]
+  properties: {
+    category: 'CosmosDb'
+    target: cosmosDocumentEndpoint
+    authType: 'AAD'
+    isSharedToAll: true
+    metadata: {
+      ApiType: 'Azure'
+      ResourceId: cosmosResourceId
+      location: location
+    }
+  }
+}
+
+// Account-level capability host ({account}@aml_aiagentservice) is auto-created
+// by the Cognitive Services RP when networkInjections.scenario='agent'; only
+// the project capability host is declared here to avoid HTTP 409 conflicts.
+resource projectCapabilityHost 'Microsoft.CognitiveServices/accounts/projects/capabilityHosts@2026-09-01' = if (enableHostedAgents) {
+  parent: foundryProject
+  name: hostedAgents.?capabilityHostName ?? 'caphostproj'
+  dependsOn: [
+    projectStorageConnection
+    projectSearchConnection
+    projectCosmosConnection
+    projectStorageBlobRole
+    projectSearchDataRole
+    projectSearchServiceRole
+    projectCosmosOperatorRole
+    projectCosmosDataRole
+  ]
+  properties: {
+    #disable-next-line BCP037
+    capabilityHostKind: 'Agents'
+    storageConnections: [
+      names.storage
+    ]
+    threadStorageConnections: [
+      names.cosmos
+    ]
+    vectorStoreConnections: [
+      names.search
+    ]
   }
 }
 
@@ -685,4 +1018,6 @@ output keyVaultUri string = keyVault.outputs.uri
 output storageAccountName string = storage.outputs.name
 output foundryAccountName string = foundry.outputs.name
 output foundryProjectResourceId string = foundryProject.id
+output aiSearchServiceName string = enableHostedAgents ? names.search : ''
+output cosmosDbAccountName string = enableHostedAgents ? names.cosmos : ''
 output acaEnvironmentResourceId string = effectiveAcaEnvironmentId

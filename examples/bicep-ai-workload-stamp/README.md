@@ -24,9 +24,9 @@ Rather than co-locating networking, shared platform services, multiple AI applic
 | RG Tier | Owner | Example Name | Relationship to This Stamp |
 |---|---|---|---|
 | **Central Connectivity Hub** | Enterprise Network / IS | `rg-connectivity-hub-eus2` | **Consumed by ID** — ExpressRoute, firewall, and centralized `privatelink.*` Private DNS zones. |
-| **RG #1 · Spoke Network** | Platform Network | `rg-coe-network-<env>-eus2` | **Consumed by ID** — Spoke VNet, `snet-pe-<env>`, `snet-aca-<env>`, `snet-psql-<env>`, NSGs, and UDRs. |
+| **RG #1 · Spoke Network** | Platform Network | `rg-coe-network-<env>-eus2` | **IS-owned VNet + workload-carved subnets** — Spoke VNet CIDR (`/22` recommended for UAT/PRD, `/24` compact floor for DEV; avoid `172.30.0.0/16`, `172.31.0.0/16`, `192.168.0.0/24`), NSGs, and UDRs; `spoke-subnets.bicep` carves delegated child subnets atomically when `subnets/write` is scoped to the VNet (or consumes pre-created subnet IDs). |
 | **RG #2 · Shared AI Platform** | AI Platform Team | `rg-coe-ai-platform-<env>-eus2` | **Consumed by ID** — `1` Log Analytics workspace, `1` shared ACR (`AcrPull` via UAMI), optional shared ACA Environment & APIM AI Gateway. |
-| **RG #3 · AI Workload Stamp** *(this folder)* | Application Team CI/CD | `rg-coe-credentialing-<env>-eus2` | **Owned here** — Workload UAMI, App Insights (`->` shared LAW), RBAC Key Vault + PE, keyless ZRS Storage + PE, Foundry AIServices + Project (`DataZoneStandard`) + PE, optional PG18 Flexible Server (Entra-only) + `CanNotDelete` data locks, and map-keyed Container Apps (`Single` revision mode). |
+| **RG #3 · AI Workload Stamp** *(this folder)* | Application Team CI/CD | `rg-coe-credentialing-<env>-eus2` | **Owned here** — Workload UAMI, App Insights (`->` shared LAW), RBAC Key Vault + PE, keyless ZRS Storage + PE, Foundry AIServices + Project (`DataZoneStandard`) + PE, optional BYO-VNet Standard/Hosted Agent runtime (`snet-agent`, `networkInjections`, private AI Search, private Cosmos DB, AAD connections, project `capabilityHosts`), optional PG18 Flexible Server (Entra-only) + `CanNotDelete` data locks, and map-keyed Container Apps (`Single` revision mode). |
 
 ---
 
@@ -47,7 +47,7 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
 | Code Tag | Day-1 Enterprise Constraint | Day-1 Pattern in This Stamp | Target CAF Standard |
 |---|---|---|---|
 | **`[WORKAROUND #1]`** (`resources.bicep` vs. `main.bicep`) | `resourceGroups/write` is centrally provisioned rather than delegated to workload pipelines. | Deploy `resources.bicep` (`targetScope = 'resourceGroup'`) into the pre-provisioned RG via `az stack group create`. | Delegate `rg-<org>-*` creation to the OIDC pipeline under MG Azure Policies and switch to `main.bicep` (`az stack sub create`). |
-| **`[WORKAROUND #2]`** (`modules/spoke-subnets.bicep`) | Existing spoke VNet is delivered without pre-provisioned workload subnets. | Optional `carveSubnetsEscapeHatch` adds child subnets sequentially (`@batchSize(1)`) without modifying the parent VNet lifecycle. | Pre-provision spoke subnets in `RG #1` (`rg-coe-network-<env>-eus2`) and omit `carveSubnetsEscapeHatch`. |
+| **`[WORKAROUND #2]`** (`modules/spoke-subnets.bicep`) | Service delegations (`Microsoft.App/environments`, PostgreSQL) are coupled to the workload stamp, or the spoke VNet arrives without pre-carved subnets. | `carveSubnetsEscapeHatch` creates child subnets sequentially (`@batchSize(1)`) inside the IS-allocated spoke VNet using scoped `subnets/write` + `subnets/join/action` while attaching IS route tables/NSGs and never mutating the parent VNet (`guard_whatif.py`). | Keep workload-managed subnets inside an IS-governed spoke VNet (`/22` UAT/PRD, `/24` compact DEV), or pass pre-provisioned `RG #1` subnet IDs when `subnets/write` is withheld. |
 | **`[WORKAROUND #3]`** (`types.bicep` + `cred-eus2-dev.bicepparam`) | Split Private DNS (`privatelink.vaultcore.azure.net` hosted in spoke while other zones live in hub). | Each `privatelink.*` zone ID is independently overridable per environment; AVM PEs set `resourceGroupResourceId: resourceGroup().id` so PEs land in `RG #3`, not `RG #1`. | Register all `privatelink.*` zones centrally in the Connectivity Hub via Azure Policy `DeployIfNotExists`. |
 | **`[WORKAROUND #4]`** (`GovernanceTags` in `types.bicep`) | Root-MG Deny policy requires exact space-key tag `'Department Name'`, including on ACA `ME_*` managed RGs. | `@sealed() type GovernanceTags` requires `'Department Name'` at compile time and stamps `allTags` onto the ACA Environment and every resource. | Retain required tags, supplemented by MG `Inherit a tag from the resource group` policies. |
 | **`[WORKAROUND #5]`** (`existingContainerApps` in `resources.bicep`) | Re-running infrastructure Bicep must not roll back CI/CD-promoted container image tags. | `@nullIfNotFound() existing` reads each live Container App's active image (`existingContainerApps[idx].?properties...image ?? bootstrapImage`). | Infrastructure redeploys preserve live app tags automatically across `dev`, `uat`, and `prd`. |
@@ -80,20 +80,37 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
      --parameters configs/cred-eus2-dev.bicepparam
    ```
 
-3. **Gated Deployment Stack Apply (with Out-of-Band Drift Protection in UAT/PRD):**
-   ```bash
-   ./scripts/deploy-stack.sh \
-     --scope sub \
-     --subscription <prd-sub-id> \
-     --location eastus2 \
-     --stack-name stack-credentialing-prd \
-     --parameters configs/cred-eus2-prd.sub.bicepparam \
-     --action-on-unmanage deleteResources \
-     --allow-delete \
-     --deny-mode denyWriteAndDelete \
-     --excluded-principals "<github-oidc-spn-object-id>,<app-release-spn-object-id>" \
-     --apply
-   ```
+3. **Greenfield Deployment Stack Apply (`DEV` vs. `UAT`/`PRD` Drift Protection):**
+   - **RBAC prerequisite:** Bind **`Azure Deployment Stack Owner`** (not `Deployment Stack Contributor`, which lacks `Microsoft.Resources/deploymentStacks/manageDenySetting/action` when `deny-settings-mode != none`) to the workload OIDC identity, and place the stack at **subscription scope** (`--scope sub` via `main.bicep`) so RG-level access cannot delete the stack or strip its deny assignment.
+   - **Exclude Microsoft Entra groups (5-principal hard cap):** Azure silently ignores entries beyond **5** excluded principals (`deploy-stack.sh` enforces this limit fail-closed). Pass 1–2 **Entra Security Group Object IDs** (`Platform-BreakGlass-Admins` and `Policy-DINE-Remediation` so asynchronous Private DNS `DeployIfNotExists` policies can attach zone groups) plus `--excluded-actions "Microsoft.App/containerApps/write"` if a separate application CD workflow rolls container images.
+   - **`DEV` greenfield apply (`denyDelete` + orphan cleanup):**
+     ```bash
+     ./scripts/deploy-stack.sh \
+       --scope sub \
+       --subscription <dev-sub-id> \
+       --location eastus2 \
+       --stack-name stack-credentialing-dev \
+       --parameters configs/cred-eus2-dev.sub.bicepparam \
+       --action-on-unmanage deleteResources \
+       --allow-delete \
+       --deny-mode denyDelete \
+       --excluded-principals "<breakglass-group-oid>,<policy-dine-group-oid>" \
+       --apply
+     ```
+   - **`UAT` / `PRD` greenfield apply (`denyWriteAndDelete` + `detachAll` stateful safety, paired with `Reader` human RG RBAC):**
+     ```bash
+     ./scripts/deploy-stack.sh \
+       --scope sub \
+       --subscription <prd-sub-id> \
+       --location eastus2 \
+       --stack-name stack-credentialing-prd \
+       --parameters configs/cred-eus2-prd.sub.bicepparam \
+       --action-on-unmanage detachAll \
+       --deny-mode denyWriteAndDelete \
+       --excluded-principals "<breakglass-group-oid>,<policy-dine-group-oid>" \
+       --excluded-actions "Microsoft.App/containerApps/write" \
+       --apply
+     ```
 
 4. **Two-Step Key Vault Secret Seeding (Day-1 Bootstrap):**
    - **Step 1 (Initial Stamp):** `configs/*.bicepparam` default `secretBindings: []` so the first Deployment Stack run provisions the private Key Vault, Private Endpoint, and UAMI `Key Vault Secrets User` RBAC without failing Container App creation on a not-yet-seeded secret.
@@ -114,12 +131,14 @@ examples/bicep-ai-workload-stamp/
 │   └── spoke-subnets.bicep               # @batchSize(1) cross-RG serialized subnet escape-hatch module
 ├── configs/
 │   ├── common.bicepparam                 # Shared base parameters (location, orgPrefix, DataZone models)
-│   ├── cred-eus2-dev.bicepparam          # Day-1 DEV config (carveSubnetsEscapeHatch + spoke KV DNS override)
+│   ├── cred-eus2-dev.bicepparam          # Day-1 RG-scoped DEV config (carveSubnetsEscapeHatch + Hosted Agents)
+│   ├── cred-eus2-dev.sub.bicepparam      # Greenfield subscription-scoped DEV config (`main.bicep`)
 │   ├── cred-eus2-uat.bicepparam          # UAT config (4-RG clean references + Burstable PG18)
 │   ├── cred-eus2-prd.bicepparam          # PRD RG-scoped config (ZoneRedundant PG18 + ZRS + stateful locks)
 │   └── cred-eus2-prd.sub.bicepparam      # PRD subscription-scoped config (`main.bicep`)
 ├── tests/
-│   └── cred-eus2-prd.snapshot.json       # Committed `az bicep snapshot` baseline fixture
+│   ├── cred-eus2-dev.snapshot.json       # Offline `az bicep snapshot` fixture (subnet carving + BYO-VNet Hosted Agents)
+│   └── cred-eus2-prd.snapshot.json       # Offline `az bicep snapshot` fixture (ZoneRedundant PG18 + stateful locks)
 └── scripts/
     ├── guard_whatif.py                   # Fail-closed what-if RG/VNet/delete guard & cosmetic noise filter
     └── deploy-stack.sh                   # Lint -> build-params -> what-if guard -> az stack create runner

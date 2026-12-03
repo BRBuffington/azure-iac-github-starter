@@ -35,7 +35,7 @@ param governanceTags = {
 }
 
 param network = {
-  // Empty because Day-1 DEV uses `carveSubnetsEscapeHatch` against the existing VNet below:
+  // Empty because workload-managed subnet carving creates delegated subnets inside the spoke VNet below:
   privateEndpointSubnetResourceId: ''
   // [WORKAROUND #3]: Override ONLY Key Vault to a spoke zone until central IT links vaultcore to hub DNS:
   keyVaultPrivateDnsZoneResourceId: '/subscriptions/${devSubId}/resourceGroups/rg-coe-shared-${env}-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net'
@@ -43,11 +43,15 @@ param network = {
   cognitiveServicesPrivateDnsZoneResourceId: hubDns.cognitiveServices
   openAiPrivateDnsZoneResourceId: hubDns.openAi
   aiServicesPrivateDnsZoneResourceId: hubDns.aiServices
+  searchPrivateDnsZoneResourceId: hubDns.search
+  cosmosPrivateDnsZoneResourceId: hubDns.cosmosSql
+  // Compact /24-compatible subnet layout (3 x /26 = 192 IPs inside 10.240.12.0/24; use /22 spoke VNet in UAT/PRD for /24 agent subnet):
   carveSubnetsEscapeHatch: {
     vnetResourceGroupName: 'rg-coe-automation-dev-eus2'
     vnetName: 'vnet-coe-automation-dev-eus2'
     privateEndpointSubnetPrefix: '10.240.12.0/26'
-    acaSubnetPrefix: '10.240.13.0/24'
+    acaSubnetPrefix: '10.240.12.64/26'
+    agentSubnetPrefix: '10.240.12.128/26'
   }
 }
 
@@ -59,6 +63,12 @@ param sharedPlatform = {
 }
 
 param postgres = null
+
+param hostedAgents = {
+  searchSku: 'basic'
+  searchReplicaCount: 1
+  semanticSearch: 'standard'
+}
 
 param containerApps = {
   api: {

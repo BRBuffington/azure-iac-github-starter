@@ -375,21 +375,30 @@ jobs:
             az bicep lint --file "$f"
             az bicep build --file "$f" --stdout >/dev/null
           done
-          for p in configs/common.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
+          for p in configs/common.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
             az bicep format --file "$p" --newline-kind LF
           done
           git diff --exit-code -- .
-          for p in configs/cred-eus2-dev.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
+          for p in configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
             az bicep build-params --file "$p" --stdout >/dev/null
           done
           cp tests/cred-eus2-prd.snapshot.json configs/cred-eus2-prd.snapshot.json
-          trap 'rm -f configs/cred-eus2-prd.snapshot.json' EXIT
+          cp tests/cred-eus2-dev.snapshot.json configs/cred-eus2-dev.snapshot.json
+          trap 'rm -f configs/cred-eus2-prd.snapshot.json configs/cred-eus2-dev.snapshot.json' EXIT
           az bicep snapshot \
             --file configs/cred-eus2-prd.bicepparam \
             --mode Validate \
             --deployment-name cred-eus2-prd \
             --subscription-id 00000000-0000-0000-0000-000000000103 \
             --resource-group rg-coe-credentialing-prd-eus2 \
+            --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+          az bicep snapshot \
+            --file configs/cred-eus2-dev.bicepparam \
+            --mode Validate \
+            --deployment-name cred-eus2-dev \
+            --subscription-id 00000000-0000-0000-0000-000000000101 \
+            --resource-group rg-coe-credentialing-dev-eus2 \
             --location eastus2 \
             --tenant-id 00000000-0000-0000-0000-000000000001
 

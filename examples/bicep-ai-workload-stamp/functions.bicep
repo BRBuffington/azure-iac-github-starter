@@ -76,7 +76,7 @@ func cafContainerAppName(
 // (`.bicepparam` files evaluate offline without `environment()`, so Sovereign-cloud adopters override in `.bicepparam`).
 #disable-diagnostics no-hardcoded-env-urls
 @export()
-@description('Derives the 6 standard Hub Private Link DNS Zone resource IDs from 2 inputs (`hubSubId` + `hubDnsRg`), eliminating 6x copy-pasted ARM ID strings in `.bicepparam`.')
+@description('Derives the 8 standard Hub Private Link DNS Zone resource IDs from 2 inputs (`hubSubId` + `hubDnsRg`), eliminating copy-pasted ARM ID strings in `.bicepparam`.')
 func buildHubPrivateDnsZones(hubSubscriptionId string, hubDnsResourceGroup string) {
   keyVault: string
   blob: string
@@ -84,6 +84,8 @@ func buildHubPrivateDnsZones(hubSubscriptionId string, hubDnsResourceGroup strin
   openAi: string
   aiServices: string
   postgres: string
+  search: string
+  cosmosSql: string
 } => {
   keyVault: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net'
   blob: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net'
@@ -91,6 +93,8 @@ func buildHubPrivateDnsZones(hubSubscriptionId string, hubDnsResourceGroup strin
   openAi: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com'
   aiServices: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.services.ai.azure.com'
   postgres: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com'
+  search: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.search.windows.net'
+  cosmosSql: '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.documents.azure.com'
 }
 
 @export()
@@ -100,6 +104,7 @@ func buildConventionPlatformIds(spokeSubscriptionId string, orgPrefix string, en
   spokeVnetName: string
   peSubnetId: string
   acaSubnetId: string
+  agentSubnetId: string
   postgresSubnetId: string
   platformRg: string
   logAnalyticsWorkspaceId: string
@@ -112,6 +117,7 @@ func buildConventionPlatformIds(spokeSubscriptionId string, orgPrefix string, en
   spokeVnetName: 'vnet-${orgPrefix}-spoke-${environmentName}-${resolveRegionShort(location, '')}'
   peSubnetId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-network-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.Network/virtualNetworks/vnet-${orgPrefix}-spoke-${environmentName}-${resolveRegionShort(location, '')}/subnets/snet-pe-${environmentName}'
   acaSubnetId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-network-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.Network/virtualNetworks/vnet-${orgPrefix}-spoke-${environmentName}-${resolveRegionShort(location, '')}/subnets/snet-aca-${environmentName}'
+  agentSubnetId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-network-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.Network/virtualNetworks/vnet-${orgPrefix}-spoke-${environmentName}-${resolveRegionShort(location, '')}/subnets/snet-agent-${environmentName}'
   postgresSubnetId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-network-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.Network/virtualNetworks/vnet-${orgPrefix}-spoke-${environmentName}-${resolveRegionShort(location, '')}/subnets/snet-psql-${environmentName}'
   platformRg: 'rg-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}'
   logAnalyticsWorkspaceId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.OperationalInsights/workspaces/log-${orgPrefix}-ai-platform-${environmentName}-${resolveRegionShort(location, '')}'

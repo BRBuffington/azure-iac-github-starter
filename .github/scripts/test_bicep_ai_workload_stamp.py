@@ -321,6 +321,7 @@ def test_foundation_layout_and_sanitization() -> None:
         STAMP_ROOT / "modules" / "spoke-subnets.bicep",
         STAMP_ROOT / "configs" / "common.bicepparam",
         STAMP_ROOT / "configs" / "cred-eus2-dev.bicepparam",
+        STAMP_ROOT / "configs" / "cred-eus2-dev.sub.bicepparam",
         STAMP_ROOT / "configs" / "cred-eus2-uat.bicepparam",
         STAMP_ROOT / "configs" / "cred-eus2-prd.bicepparam",
         STAMP_ROOT / "configs" / "cred-eus2-prd.sub.bicepparam",

@@ -375,11 +375,11 @@ jobs:
             az bicep lint --file "$f"
             az bicep build --file "$f" --stdout >/dev/null
           done
-          for p in configs/common.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
+          for p in configs/common.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
             az bicep format --file "$p" --newline-kind LF
           done
           git diff --exit-code -- .
-          for p in configs/cred-eus2-dev.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
+          for p in configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
             az bicep build-params --file "$p" --stdout >/dev/null
           done
           cp tests/cred-eus2-prd.snapshot.json configs/cred-eus2-prd.snapshot.json

@@ -90,7 +90,7 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
        --subscription <dev-sub-id> \
        --location eastus2 \
        --stack-name stack-credentialing-dev \
-       --parameters configs/cred-eus2-prd.sub.bicepparam \
+       --parameters configs/cred-eus2-dev.sub.bicepparam \
        --action-on-unmanage deleteResources \
        --allow-delete \
        --deny-mode denyDelete \
@@ -131,7 +131,8 @@ examples/bicep-ai-workload-stamp/
 │   └── spoke-subnets.bicep               # @batchSize(1) cross-RG serialized subnet escape-hatch module
 ├── configs/
 │   ├── common.bicepparam                 # Shared base parameters (location, orgPrefix, DataZone models)
-│   ├── cred-eus2-dev.bicepparam          # Day-1 DEV config (carveSubnetsEscapeHatch + spoke KV DNS override)
+│   ├── cred-eus2-dev.bicepparam          # Day-1 RG-scoped DEV config (carveSubnetsEscapeHatch + Hosted Agents)
+│   ├── cred-eus2-dev.sub.bicepparam      # Greenfield subscription-scoped DEV config (`main.bicep`)
 │   ├── cred-eus2-uat.bicepparam          # UAT config (4-RG clean references + Burstable PG18)
 │   ├── cred-eus2-prd.bicepparam          # PRD RG-scoped config (ZoneRedundant PG18 + ZRS + stateful locks)
 │   └── cred-eus2-prd.sub.bicepparam      # PRD subscription-scoped config (`main.bicep`)

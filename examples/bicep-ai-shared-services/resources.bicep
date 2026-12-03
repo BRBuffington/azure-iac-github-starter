@@ -209,7 +209,10 @@ var rawAcaSubnetId = shouldCarveSubnets && !empty(carveAcaPrefix)
   : (network.?acaInfrastructureSubnetResourceId ?? '')
 
 var createSharedAcaEnv = sharedAcaEnvironment != null
-var effectiveAcaSubnetId = createSharedAcaEnv && empty(rawAcaSubnetId)
+var acaWorkspaceAuthValid = !createSharedAcaEnv || !disableWorkspaceLocalAuth
+  ? true
+  : fail('sharedAcaEnvironment configures destination: log-analytics (which calls listKeys()) and requires disableWorkspaceLocalAuth = false.')
+var effectiveAcaSubnetId = createSharedAcaEnv && acaWorkspaceAuthValid && empty(rawAcaSubnetId)
   ? fail('sharedAcaEnvironment requires network.acaInfrastructureSubnetResourceId or network.carveSubnetsEscapeHatch.acaSubnetPrefix.')
   : rawAcaSubnetId
 

@@ -116,8 +116,8 @@ param explicitSharedAiGatewayUrl string = ''
 @minValue(50)
 param monthlyBudgetAmountUsd int = 2000
 
-@description('Budget start date (ISO-8601 first-of-month, e.g. 2026-12-01T00:00:00Z).')
-param budgetStartDate string = '2026-12-01T00:00:00Z'
+@description('Budget start date (ISO-8601 first-of-month; defaults dynamically to the current UTC month).')
+param budgetStartDate string = '${utcNow('yyyy-MM')}-01T00:00:00Z'
 
 @description('Alert notification email addresses for 80% and 100% actual-spend thresholds.')
 param budgetContactEmails string[] = []

@@ -16,10 +16,3 @@ Provide an idiomatic, client-agnostic Azure Bicep (`v0.49+`) reference implement
    - Keeps `sharedAcaEnvironment` and `nonAgentApim` off by default, never auto-wiring non-agent APIM to `sharedPlatformRefs.sharedAiGatewayUrl`.
 5. **Dual Scope + Deployment Stack Safety:**
    - Supports both Day-1 RG-scoped (`resources.bicep`) and subscription-scoped (`main.bicep`) Deployment Stacks, gated by offline `az bicep snapshot` baselines and `guard_whatif.py` (blocking RG/VNet lifecycle mutations and non-subnet parent-VNet modifications).
-
-## Delivery Slices (`<= 800` prod LOC each)
-
-- **Slice 1 (current):** `bicepconfig.json`, `@export() @sealed()` `types.bicep`, `@export() func` `functions.bicep`, and `@batchSize(1)` `modules/spoke-subnets.bicep`.
-- **Slice 2 (planned next):** `resources.bicep`, `main.bicep`, and `examples/bicep-ai-shared-services/README.md`.
-- **Slice 3 (planned final):** `configs/*.bicepparam`, `tests/*.snapshot.json`, `scripts/deploy-stack.sh`, `scripts/guard_whatif.py`, `.github/scripts/test_bicep_ai_shared_services.py`, and `.github/workflows/terraform-validate.yml`.
-

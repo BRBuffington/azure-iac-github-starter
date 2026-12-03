@@ -57,3 +57,17 @@
   banner comments, formatted all files via `az bicep format`, and updated raw/existing
   resources + PR CI pin to Bicep `v0.49.2` (`Microsoft.CognitiveServices/accounts/projects@2026-09-01`,
   `Microsoft.App/containerApps@2026-07-01`).
+- **Opt-In BYO-VNet Foundry Standard / Hosted Agents & Greenfield Deployment Stack Guardrails:**
+  Added optional `HostedAgentWorkloadSpec` (`hostedAgents`) to `types.bicep`,
+  `resources.bicep`, and `main.bicep`, provisioning a dedicated `snet-agent`
+  (`Microsoft.App/environments` delegation, fail-closed if pointed at the ACA
+  subnet), Foundry `networkInjections` (`scenario: 'agent'`), private-only
+  `br/public:avm/res/search/search-service:0.13.1` and
+  `br/public:avm/res/document-db/database-account:0.21.2`, AAD project
+  `connections@2026-09-01`, Entra + Cosmos SQL data-plane RBAC for the project
+  managed identity, and `projects/capabilityHosts@2026-09-01` (relying on the
+  RP-managed account capability host to avoid HTTP 409 conflicts). Updated
+  `scripts/deploy-stack.sh` to support `--excluded-actions` and fail closed when
+  `--excluded-principals` exceeds Azure's 5-principal silent limit, and added
+  `tests/cred-eus2-dev.snapshot.json` to validate the Hosted Agent + compact
+  `/24`-compatible (`3 x /26`) subnet-carving path offline in PR CI.

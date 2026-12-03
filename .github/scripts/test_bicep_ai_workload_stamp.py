@@ -203,6 +203,69 @@ def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -
         assert "2026-07-01" in app["properties"]["template"]["containers"][0]["image"]
 
 
+def test_dev_hosted_agent_snapshot_and_deploy_stack_guards() -> None:
+    snapshot_path = STAMP_ROOT / "tests" / "cred-eus2-dev.snapshot.json"
+    snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    by_type: dict[str, list[dict]] = {}
+    for res in snapshot["predictedResources"]:
+        by_type.setdefault(res["type"], []).append(res)
+
+    subnets = {s["name"].rsplit("/", 1)[-1]: s for s in by_type["Microsoft.Network/virtualNetworks/subnets"]}
+    assert set(subnets) == {
+        "snet-pe-credentialing-dev",
+        "snet-aca-credentialing-dev",
+        "snet-agent-credentialing-dev",
+    }
+    assert subnets["snet-agent-credentialing-dev"]["properties"]["addressPrefix"] == "10.240.12.128/26"
+    assert (
+        subnets["snet-agent-credentialing-dev"]["properties"]["delegations"][0]["properties"]["serviceName"]
+        == "Microsoft.App/environments"
+    )
+
+    foundry = by_type["Microsoft.CognitiveServices/accounts"][0]
+    injections = foundry["properties"]["networkInjections"]
+    assert len(injections) == 1 and injections[0]["scenario"] == "agent", injections
+    assert injections[0]["subnetArmId"].endswith("/subnets/snet-agent-credentialing-dev")
+    assert injections[0]["useMicrosoftManagedNetwork"] is False
+
+    search = by_type["Microsoft.Search/searchServices"][0]
+    assert str(search["properties"]["publicNetworkAccess"]).casefold() == "disabled"
+    assert search["properties"]["disableLocalAuth"] is True
+    assert len(search["name"]) <= 60
+
+    cosmos = by_type["Microsoft.DocumentDB/databaseAccounts"][0]
+    assert cosmos["properties"]["publicNetworkAccess"] == "Disabled"
+    assert cosmos["properties"]["disableLocalAuth"] is True
+    assert cosmos["properties"]["disableKeyBasedMetadataWriteAccess"] is True
+    assert len(cosmos["name"]) <= 44
+
+    connections = by_type["Microsoft.CognitiveServices/accounts/projects/connections"]
+    assert {c["properties"]["category"] for c in connections} == {
+        "AzureStorageAccount",
+        "CognitiveSearch",
+        "CosmosDb",
+    }
+    assert all(c["properties"]["authType"] == "AAD" for c in connections)
+    assert all(c["properties"]["metadata"]["ApiType"] == "Azure" for c in connections)
+    assert all(bool(c["properties"]["metadata"]["ResourceId"]) for c in connections)
+
+    caphost = by_type["Microsoft.CognitiveServices/accounts/projects/capabilityHosts"][0]
+    assert caphost["properties"]["capabilityHostKind"] == "Agents"
+    assert caphost["properties"]["storageConnections"] == [by_type["Microsoft.Storage/storageAccounts"][0]["name"]]
+    assert caphost["properties"]["vectorStoreConnections"] == [search["name"]]
+    assert caphost["properties"]["threadStorageConnections"] == [cosmos["name"]]
+    assert "Microsoft.CognitiveServices/accounts/capabilityHosts" not in by_type
+
+    pes = by_type["Microsoft.Network/privateEndpoints"]
+    assert len(pes) == 5
+    for pe in pes:
+        assert "/resourceGroups/rg-coe-credentialing-dev-eus2/" in pe["id"], pe["id"]
+
+    deploy_sh = (STAMP_ROOT / "scripts" / "deploy-stack.sh").read_text(encoding="utf-8")
+    assert "(( ${#PRINCIPAL_LIST[@]} > 5 ))" in deploy_sh
+    assert "--deny-settings-excluded-actions" in deploy_sh
+
+
 def test_bicep_mcp_best_practices_and_elegance_contracts() -> None:
     bicep_files = sorted(STAMP_ROOT.rglob("*.bicep"))
     bicepparam_files = sorted(STAMP_ROOT.rglob("*.bicepparam"))
@@ -349,6 +412,7 @@ def main() -> None:
     test_whatif_guard_blocks_rg_and_vnet_lifecycle_while_allowing_child_subnets()
     test_whatif_guard_cli_allow_rg_create_still_blocks_vnet_delete()
     test_production_snapshot_enforces_security_naming_and_split_rg_contracts()
+    test_dev_hosted_agent_snapshot_and_deploy_stack_guards()
     test_bicep_mcp_best_practices_and_elegance_contracts()
     test_foundation_layout_and_sanitization()
     print("Bicep AI workload stamp contracts passed")

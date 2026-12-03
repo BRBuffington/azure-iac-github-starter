@@ -23,6 +23,7 @@ PARAM_FILE=""
 DENY_MODE="none"
 ACTION_ON_UNMANAGE="detachAll"
 EXCLUDED_PRINCIPALS=""
+EXCLUDED_ACTIONS=""
 ALLOW_DELETE="false"
 APPLY="false"
 
@@ -37,6 +38,7 @@ while [[ $# -gt 0 ]]; do
     --deny-mode) DENY_MODE="$2"; shift 2 ;;
     --action-on-unmanage) ACTION_ON_UNMANAGE="$2"; shift 2 ;;
     --excluded-principals) EXCLUDED_PRINCIPALS="$2"; shift 2 ;;
+    --excluded-actions) EXCLUDED_ACTIONS="$2"; shift 2 ;;
     --allow-delete) ALLOW_DELETE="true"; shift ;;
     --apply) APPLY="true"; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
@@ -44,8 +46,31 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$SUBSCRIPTION" || -z "$PARAM_FILE" || -z "$STACK_NAME" ]]; then
-  echo "Usage: $0 --subscription <sub-id> --stack-name <name> --parameters <file.bicepparam> [--scope rg|sub] [--resource-group <rg>] [--apply]" >&2
+  echo "Usage: $0 --subscription <sub-id> --stack-name <name> --parameters <file.bicepparam> [--scope rg|sub] [--resource-group <rg>] [--deny-mode none|denyDelete|denyWriteAndDelete] [--excluded-principals <oid1,oid2>] [--excluded-actions <action1,action2>] [--apply]" >&2
   exit 2
+fi
+
+if [[ "$DENY_MODE" != "none" && "$DENY_MODE" != "denyDelete" && "$DENY_MODE" != "denyWriteAndDelete" ]]; then
+  echo "--deny-mode must be 'none', 'denyDelete', or 'denyWriteAndDelete' (got: ${DENY_MODE})" >&2
+  exit 2
+fi
+
+PRINCIPAL_LIST=()
+if [[ -n "$EXCLUDED_PRINCIPALS" ]]; then
+  IFS=',' read -r -a PRINCIPAL_LIST <<<"$EXCLUDED_PRINCIPALS"
+  if (( ${#PRINCIPAL_LIST[@]} > 5 )); then
+    echo "Azure Deployment Stacks silently ignore entries beyond 5 excluded principals (got ${#PRINCIPAL_LIST[@]}); consolidate identities into Microsoft Entra groups instead." >&2
+    exit 2
+  fi
+fi
+
+ACTION_LIST=()
+if [[ -n "$EXCLUDED_ACTIONS" ]]; then
+  IFS=',' read -r -a ACTION_LIST <<<"$EXCLUDED_ACTIONS"
+  if (( ${#ACTION_LIST[@]} > 200 )); then
+    echo "Azure Deployment Stacks allow at most 200 excluded actions (got ${#ACTION_LIST[@]})." >&2
+    exit 2
+  fi
 fi
 
 if [[ "$SCOPE" != "rg" && "$SCOPE" != "sub" ]]; then
@@ -113,11 +138,12 @@ echo "==> [4/4] Applying Azure Deployment Stack '${STACK_NAME}' (scope=${SCOPE},
 EXTRA_STACK_ARGS=()
 if [[ "$DENY_MODE" != "none" ]]; then
   EXTRA_STACK_ARGS+=("--deny-settings-apply-to-child-scopes")
-fi
-if [[ -n "$EXCLUDED_PRINCIPALS" && "$DENY_MODE" != "none" ]]; then
-  # shellcheck disable=SC2206
-  IFS=',' read -r -a PRINCIPAL_LIST <<<"$EXCLUDED_PRINCIPALS"
-  EXTRA_STACK_ARGS+=("--deny-settings-excluded-principals" "${PRINCIPAL_LIST[@]}")
+  if (( ${#PRINCIPAL_LIST[@]} > 0 )); then
+    EXTRA_STACK_ARGS+=("--deny-settings-excluded-principals" "${PRINCIPAL_LIST[@]}")
+  fi
+  if (( ${#ACTION_LIST[@]} > 0 )); then
+    EXTRA_STACK_ARGS+=("--deny-settings-excluded-actions" "${ACTION_LIST[@]}")
+  fi
 fi
 
 if [[ "$SCOPE" == "rg" ]]; then

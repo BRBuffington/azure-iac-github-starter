@@ -23,6 +23,7 @@ import {
   FoundryModelDeploymentSpec
   ContainerWorkloadSpec
   PostgresWorkloadSpec
+  HostedAgentWorkloadSpec
 } from './types.bicep'
 
 import {
@@ -83,6 +84,9 @@ param enableStatefulDeleteLocks bool = (environmentName == 'prd')
 
 @description('Optional workload PostgreSQL 18 Flexible Server.')
 param postgres PostgresWorkloadSpec?
+
+@description('Optional BYO-VNet Foundry Standard / Hosted Agent runtime dependencies.')
+param hostedAgents HostedAgentWorkloadSpec?
 
 @description('Map-keyed Container Apps.')
 param containerApps { *: ContainerWorkloadSpec }
@@ -147,6 +151,7 @@ module workload './resources.bicep' = {
     foundryModels: foundryModels
     enableStatefulDeleteLocks: enableStatefulDeleteLocks
     postgres: postgres
+    hostedAgents: hostedAgents
     containerApps: containerApps
   }
 }

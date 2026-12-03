@@ -64,7 +64,7 @@ type CarvedSubnetItem = {
 
 @export()
 @sealed()
-@description('Optional Day-1 configuration when an existing spoke VNet is provisioned without pre-allocated workload subnets.')
+@description('Child subnet configuration when the workload stack carves delegated subnets inside a central-IT spoke VNet.')
 type CarveSubnetsSpec = {
   @description('Resource Group hosting the existing spoke VNet.')
   vnetResourceGroupName: string
@@ -75,8 +75,11 @@ type CarveSubnetsSpec = {
   @description('CIDR for the Private Endpoint subnet (privateEndpointNetworkPolicies=Disabled).')
   privateEndpointSubnetPrefix: string
 
-  @description('Optional CIDR for a workload-dedicated ACA subnet (delegated to Microsoft.App/environments).')
+  @description('Optional CIDR for a workload-dedicated ACA subnet (delegated to Microsoft.App/environments; /27 minimum with Workload Profiles).')
   acaSubnetPrefix: string?
+
+  @description('Optional CIDR for a Foundry Standard/Hosted Agent subnet (delegated to Microsoft.App/environments; /27 minimum, /24 recommended in production; cannot share the ACA subnet; avoid 172.30.0.0/16, 172.31.0.0/16, and 192.168.0.0/24).')
+  agentSubnetPrefix: string?
 
   @description('Optional CIDR for a PostgreSQL Flexible Server subnet (delegated to Microsoft.DBforPostgreSQL/flexibleServers).')
   postgresSubnetPrefix: string?
@@ -92,11 +95,14 @@ type CarveSubnetsSpec = {
 @sealed()
 @description('Network & Private Link DNS resource IDs owned by Platform Connectivity (RG #1 / Central Hub).')
 type NetworkFoundationRefs = {
-  @description('Pre-provisioned Private Endpoint subnet resource ID in RG #1 (leave empty only when using carveSubnetsEscapeHatch).')
+  @description('Pre-provisioned Private Endpoint subnet resource ID in RG #1 (leave empty when workload-carved subnets are configured via carveSubnetsEscapeHatch).')
   privateEndpointSubnetResourceId: string
 
-  @description('Optional delegated Microsoft.App/environments subnet ID when deploying a workload-scoped ACA Environment.')
+  @description('Optional pre-provisioned Microsoft.App/environments subnet ID when deploying a workload-scoped ACA Environment without subnet carving.')
   acaInfrastructureSubnetResourceId: string?
+
+  @description('Optional pre-provisioned Microsoft.App/environments subnet ID for Foundry Standard/Hosted Agents when central IT withholds subnets/write.')
+  agentDelegatedSubnetResourceId: string?
 
   @description('Optional delegated PostgreSQL subnet ID when deploying a workload PostgreSQL Flexible Server.')
   postgresDelegatedSubnetResourceId: string?
@@ -123,10 +129,16 @@ type NetworkFoundationRefs = {
   @description('Private DNS Zone ID for privatelink.services.ai.azure.com.')
   aiServicesPrivateDnsZoneResourceId: string
 
-  @description('Optional Private DNS Zone ID for privatelink.postgres.database.azure.com.')
+  @description('Optional Private DNS Zone ID for privatelink.postgres.database.azure.com (required when postgres != null).')
   postgresPrivateDnsZoneResourceId: string?
 
-  @description('Day-1 escape hatch: carve child subnets serially inside an existing VNet when RG #1 subnets do not exist yet.')
+  @description('Optional Private DNS Zone ID for privatelink.search.windows.net (required when hostedAgents != null).')
+  searchPrivateDnsZoneResourceId: string?
+
+  @description('Optional Private DNS Zone ID for privatelink.documents.azure.com (required when hostedAgents != null).')
+  cosmosPrivateDnsZoneResourceId: string?
+
+  @description('Workload-managed child subnet carving inside an existing spoke VNet (@batchSize(1)); keeps workload delegations atomic when subnets/write is scoped to the spoke VNet.')
   carveSubnetsEscapeHatch: CarveSubnetsSpec?
 }
 
@@ -263,4 +275,23 @@ type PostgresWorkloadSpec = {
 
   @description('Entra admin principal type.')
   entraAdminPrincipalType: ('Group' | 'ServicePrincipal' | 'User')
+}
+
+@export()
+@sealed()
+@description('Optional BYO-VNet Foundry Standard / Hosted Agent runtime dependencies (dedicated AI Search, Cosmos DB thread store, AAD project connections, and project capabilityHost).')
+type HostedAgentWorkloadSpec = {
+  @description('Azure AI Search SKU (basic for Dev, standard or higher for Uat/Prod).')
+  searchSku: ('basic' | 'standard' | 'standard2' | 'standard3')?
+
+  @description('Azure AI Search replica count (1 in Dev/Uat; >=2 recommended for Prod availability SLA).')
+  @minValue(1)
+  @maxValue(12)
+  searchReplicaCount: int?
+
+  @description('Azure AI Search semantic ranker tier (default standard).')
+  semanticSearch: ('disabled' | 'free' | 'standard')?
+
+  @description('Project capability host name (default caphostproj; account capability host is auto-created by networkInjections.scenario=agent).')
+  capabilityHostName: string?
 }

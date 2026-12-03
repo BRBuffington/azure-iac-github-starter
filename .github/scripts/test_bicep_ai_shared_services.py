@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""Deterministic contract & outcome tests for `examples/bicep-ai-shared-services`."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+from pathlib import Path
+from types import ModuleType
+
+REPO = Path(__file__).resolve().parents[2]
+SHARED_ROOT = REPO / "examples" / "bicep-ai-shared-services"
+SPEC_ROOT = REPO / "features" / "bicep-ai-shared-services"
+
+
+def _load_guard_module() -> ModuleType:
+    guard_path = SHARED_ROOT / "scripts" / "guard_whatif.py"
+    spec = importlib.util.spec_from_file_location("shared_guard_whatif", guard_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_whatif_guard_blocks_parent_vnet_modifications_and_counts_unsupported() -> None:
+    guard = _load_guard_module()
+    for bad_input, expected_code in (
+        ("", "empty_whatif_payload"),
+        ("{not-json", "invalid_whatif_json"),
+        ("{}", "unexpected_whatif_envelope"),
+        ('{"status": "Failed", "changes": []}', "whatif_operation_failed"),
+    ):
+        res = guard.evaluate_whatif(bad_input)
+        assert res.get("error") == expected_code, res
+
+    # Child subnet create + cosmetic parent VNet etag + properties.subnets delta + Unsupported entry pass cleanly
+    allowed_payload = json.dumps(
+        {
+            "status": "Succeeded",
+            "changes": [
+                {
+                    "resourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus2/subnets/snet-pe-ai-platform-dev",
+                    "changeType": "Create",
+                },
+                {
+                    "resourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus2",
+                    "changeType": "Modify",
+                    "delta": [
+                        {"path": "etag", "propertyChangeType": "Modify"},
+                        {"path": "properties.subnets[0]", "propertyChangeType": "Create"},
+                    ],
+                },
+                {
+                    "resourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus2/dataExports/export-ai-platform-dev",
+                    "changeType": "Unsupported",
+                },
+            ],
+        }
+    )
+    ok_res = guard.evaluate_whatif(allowed_payload)
+    assert ok_res.get("ok") is True and "error" not in ok_res, ok_res
+    assert ok_res["unsupported_count"] == 1
+
+    # Unexpected parent VNet addressSpace Modify is blocked
+    bad_vnet_modify = json.dumps(
+        {
+            "status": "Succeeded",
+            "changes": [
+                {
+                    "resourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus2",
+                    "changeType": "Modify",
+                    "delta": [{"path": "properties.addressSpace.addressPrefixes", "propertyChangeType": "Modify"}],
+                }
+            ],
+        }
+    )
+    blocked = guard.evaluate_whatif(bad_vnet_modify)
+    assert blocked.get("error") == "whatif_guard_blocked", blocked
+    assert blocked["violations"][0]["rule"] == "protected_parent_vnet_modify"
+
+
+def test_production_snapshot_enforces_acr_arm_auth_telemetry_export_and_split_rg_pes() -> None:
+    snapshot = json.loads((SHARED_ROOT / "tests" / "platform-eus2-prd.snapshot.json").read_text(encoding="utf-8"))
+    by_type: dict[str, list[dict]] = {}
+    for res in snapshot["predictedResources"]:
+        by_type.setdefault(res["type"], []).append(res)
+
+    law = by_type["Microsoft.OperationalInsights/workspaces"][0]
+    assert law["name"] == "log-coe-ai-platform-prd-eus2"
+    assert law["tags"]["Department Name"] == "AI-CoE"
+    assert law["properties"]["features"]["enableLogAccessUsingOnlyResourcePermissions"] is True
+    assert law["properties"]["features"]["disableLocalAuth"] is False
+    assert law["properties"]["retentionInDays"] == 90
+
+    export_rule = by_type["Microsoft.OperationalInsights/workspaces/dataExports"][0]
+    assert export_rule["properties"]["enable"] is True
+    assert "AppRequests" in export_rule["properties"]["tableNames"]
+
+    stg = by_type["Microsoft.Storage/storageAccounts"][0]
+    assert stg["sku"]["name"] == "Standard_ZRS"
+    assert stg["properties"]["publicNetworkAccess"] == "Disabled"
+    assert stg["properties"]["allowSharedKeyAccess"] is False
+    assert stg["properties"]["isHnsEnabled"] is False
+    assert stg["properties"]["networkAcls"]["defaultAction"] == "Deny"
+    assert stg["properties"]["networkAcls"]["bypass"] == "AzureServices"
+
+    acr = by_type["Microsoft.ContainerRegistry/registries"][0]
+    assert acr["name"] == "crcoeplatformprdeus2"
+    assert acr["sku"]["name"] == "Premium"
+    assert acr["properties"]["publicNetworkAccess"] == "Disabled"
+    assert acr["properties"]["adminUserEnabled"] is False
+    assert acr["properties"]["anonymousPullEnabled"] is False
+    assert acr["properties"]["policies"]["azureADAuthenticationAsArmPolicy"]["status"] == "enabled"
+    assert acr["properties"]["roleAssignmentMode"] == "LegacyRegistryPermissions"
+
+    pes = by_type["Microsoft.Network/privateEndpoints"]
+    assert len(pes) == 2
+    for pe in pes:
+        assert "/resourceGroups/rg-coe-ai-platform-prd-eus2/" in pe["id"], pe["id"]
+
+    locks = by_type.get("Microsoft.Authorization/locks", [])
+    assert len(locks) >= 3
+    assert "Microsoft.ApiManagement/service" not in by_type
+    assert "Microsoft.App/managedEnvironments" not in by_type
+
+
+def test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_subnet() -> None:
+    snapshot = json.loads((SHARED_ROOT / "tests" / "platform-eus2-dev.snapshot.json").read_text(encoding="utf-8"))
+    by_type: dict[str, list[dict]] = {}
+    for res in snapshot["predictedResources"]:
+        by_type.setdefault(res["type"], []).append(res)
+
+    subnets = {s["name"].rsplit("/", 1)[-1]: s for s in by_type["Microsoft.Network/virtualNetworks/subnets"]}
+    assert set(subnets) == {"snet-pe-ai-platform-dev"}
+    assert subnets["snet-pe-ai-platform-dev"]["properties"]["addressPrefix"] == "10.240.12.0/27"
+    assert "Microsoft.OperationalInsights/workspaces/dataExports" not in by_type
+    assert len(by_type["Microsoft.Storage/storageAccounts"]) == 1
+
+
+def test_bicep_best_practices_and_client_sanitization() -> None:
+    bicep_files = sorted(SHARED_ROOT.rglob("*.bicep"))
+    bicepparam_files = sorted(SHARED_ROOT.rglob("*.bicepparam"))
+    assert [p.name for p in (SHARED_ROOT / "modules").glob("*.bicep")] == ["spoke-subnets.bicep"]
+
+    non_null_bang_re = re.compile(r"[A-Za-z0-9_\])]\!(?=[.\s\],)])")
+    for bf in bicep_files:
+        content = bf.read_text(encoding="utf-8")
+        assert "// ====" not in content, f"Unnecessary ASCII banner comment in {bf.name}"
+        for match in re.finditer(
+            r"^module\s+\w+\s+'[^']+'\s*=\s*(?:if\s*\([^)]*\)\s*)?(?:\[\s*for[^\n]*\{\n(?P<loop_indent>[ \t]+)|\{\n(?P<direct_indent>[ \t]+))",
+            content,
+            re.MULTILINE,
+        ):
+            prop_indent = match.group("loop_indent") or match.group("direct_indent")
+            tail = content[match.end() - len(prop_indent) :]
+            for raw_line in tail.splitlines():
+                if raw_line.startswith(prop_indent) and not raw_line[len(prop_indent) :].startswith(" "):
+                    prop = raw_line.strip()
+                    if prop.startswith("}"):
+                        break
+                    assert not prop.startswith("name:"), (
+                        f"Module declaration in {bf.name} sets redundant explicit `name:`:\n{raw_line}"
+                    )
+                elif not raw_line.startswith(prop_indent) and raw_line.strip().startswith("}"):
+                    break
+        for ln in content.splitlines():
+            if not ln.lstrip().startswith("//"):
+                assert not non_null_bang_re.search(ln), f"Avoid `!` non-null operator in {bf.name}: {ln}"
+
+    for pf in bicepparam_files:
+        assert "// ====" not in pf.read_text(encoding="utf-8")
+
+    tracked_files = [
+        p
+        for root in (SHARED_ROOT, SPEC_ROOT)
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts
+    ]
+    lowered = "\n".join(p.read_text(encoding="utf-8") for p in tracked_files).casefold()
+    for bad in ("med" + "star", "fu" + "ria", "over" + "lord", "10.116."):
+        assert bad not in lowered, f"Forbidden customer identifier leaked: {bad}"
+
+    shared_only = "\n".join(
+        p.read_text(encoding="utf-8")
+        for p in sorted(SHARED_ROOT.rglob("*"))
+        if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts
+    ).casefold()
+    for internal_jargon in ("terraform", "tfvars", "tfstate", "z_locals", "z_variables", "hashicorp", "click-ops"):
+        assert internal_jargon not in shared_only, f"Internal comparison jargon leaked: {internal_jargon}"
+
+
+def main() -> None:
+    test_whatif_guard_blocks_parent_vnet_modifications_and_counts_unsupported()
+    test_production_snapshot_enforces_acr_arm_auth_telemetry_export_and_split_rg_pes()
+    test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_subnet()
+    test_bicep_best_practices_and_client_sanitization()
+    print("Bicep AI shared services contracts passed")
+
+
+if __name__ == "__main__":
+    main()

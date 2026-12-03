@@ -12,9 +12,11 @@ on:
       - "examples/cross-tenant-private-link-dns/**"
       - "examples/foundry-agent-teams/**"
       - "examples/azure-ai-infrastructure/**"
+      - "examples/bicep-ai-shared-services/**"
       - "examples/bicep-ai-workload-stamp/**"
       - ".github/scripts/test_foundry_agent_teams_options.py"
       - ".github/scripts/test_private_dns_option_separation.py"
+      - ".github/scripts/test_bicep_ai_shared_services.py"
       - ".github/scripts/test_bicep_ai_workload_stamp.py"
       - "policy/**"
       - ".github/workflows/terraform-*.yml"
@@ -404,3 +406,60 @@ jobs:
 
       - name: Test Bicep workload stamp contracts and what-if guard
         run: python3 "${GITHUB_WORKSPACE}/.github/scripts/test_bicep_ai_workload_stamp.py"
+
+  validate-bicep-ai-shared-services:
+    name: validate-bicep-ai-shared-services
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Bicep CLI
+        shell: bash
+        run: az bicep install --version v0.49.2
+
+      - name: Format-check, lint, compile, and snapshot-validate Bicep shared services
+        shell: bash
+        working-directory: examples/bicep-ai-shared-services
+        env:
+          AZURE_BICEP_CHECK_VERSION: "false"
+        run: |
+          set -euo pipefail
+          for f in types.bicep functions.bicep modules/spoke-subnets.bicep resources.bicep main.bicep; do
+            az bicep format --file "$f" --newline-kind LF
+            az bicep lint --file "$f"
+            az bicep build --file "$f" --stdout >/dev/null
+          done
+          for p in configs/common.bicepparam configs/platform-eus2-dev.bicepparam configs/platform-eus2-dev.sub.bicepparam configs/platform-eus2-uat.bicepparam configs/platform-eus2-prd.bicepparam configs/platform-eus2-prd.sub.bicepparam; do
+            az bicep format --file "$p" --newline-kind LF
+          done
+          git diff --exit-code -- .
+          for p in configs/platform-eus2-dev.bicepparam configs/platform-eus2-dev.sub.bicepparam configs/platform-eus2-uat.bicepparam configs/platform-eus2-prd.bicepparam configs/platform-eus2-prd.sub.bicepparam; do
+            az bicep build-params --file "$p" --stdout >/dev/null
+          done
+          cp tests/platform-eus2-prd.snapshot.json configs/platform-eus2-prd.snapshot.json
+          cp tests/platform-eus2-dev.snapshot.json configs/platform-eus2-dev.snapshot.json
+          trap 'rm -f configs/platform-eus2-prd.snapshot.json configs/platform-eus2-dev.snapshot.json' EXIT
+          az bicep snapshot \
+            --file configs/platform-eus2-prd.bicepparam \
+            --mode Validate \
+            --deployment-name platform-eus2-prd \
+            --subscription-id 00000000-0000-0000-0000-000000000103 \
+            --resource-group rg-coe-ai-platform-prd-eus2 \
+            --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+          az bicep snapshot \
+            --file configs/platform-eus2-dev.bicepparam \
+            --mode Validate \
+            --deployment-name platform-eus2-dev \
+            --subscription-id 00000000-0000-0000-0000-000000000101 \
+            --resource-group rg-coe-ai-platform-dev-eus2 \
+            --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+
+      - name: Test Bicep shared services contracts and what-if guard
+        run: python3 "${GITHUB_WORKSPACE}/.github/scripts/test_bicep_ai_shared_services.py"
+

@@ -1,0 +1,189 @@
+// types.bicep — Exported User-Defined Types for Shared AI Platform Foundation (RG #2)
+// Enforces compile-time schema and field validation (@sealed()) across all
+// `configs/*.bicepparam` environment parameter files and aligns outputs directly
+// with `examples/bicep-ai-workload-stamp` (`SharedPlatformRefs`).
+
+@export()
+@sealed()
+@description('CAF + enterprise root-MG governance tag contract stamped uniformly across every taggable resource.')
+type GovernanceTags = {
+  // [WORKAROUND #4 — ROOT-MG SPACE-KEY TAG POLICY ON ACA MANAGED RGs]
+  // Enterprise root Management Groups commonly enforce a Deny policy requiring
+  // exact space-delimited keys such as `'Department Name'`. Azure Container Apps
+  // copies environment tags onto its platform-managed `ME_*` resource group;
+  // omitting this exact key blocks internal load-balancer creation.
+  @description('Required root-MG policy tag (quoted because of the space).')
+  'Department Name': string
+
+  @description('Chargeback cost center code.')
+  CostCenter: string
+
+  @description('Canonical platform/repository identifier.')
+  ApplicationName: string
+
+  @description('Lifecycle tier.')
+  Environment: ('Dev' | 'Uat' | 'Prod')
+
+  @description('Accountable business owner email (use email, never display name).')
+  Owner: string
+
+  @description('Technical maintainer email.')
+  Maintainer: string
+
+  @description('Initial provisioning operator or pipeline identity email (immutable after creation).')
+  CreatedBy: string
+
+  @description('ISO-8601 creation date YYYY-MM-DD (immutable after first deploy).')
+  DateCreated: string
+
+  @description('Data sensitivity classification placeholder; replace only after governance sign-off.')
+  DataClassification: string
+
+  @description('Source repository provenance tag.')
+  DeployedByRepo: string
+}
+
+@export()
+@sealed()
+@description('Single child subnet definition for `modules/spoke-subnets.bicep`.')
+type CarvedSubnetItem = {
+  @description('Child subnet name.')
+  name: string
+
+  @description('IPv4 CIDR block.')
+  prefix: string
+
+  @description('Optional ARM delegation service name (empty string for non-delegated subnets).')
+  delegation: string
+
+  @description('Optional Network Security Group resource ID to preserve or attach on the subnet.')
+  networkSecurityGroupResourceId: string?
+
+  @description('Optional Route Table (UDR) resource ID to preserve or attach on the subnet.')
+  routeTableResourceId: string?
+}
+
+@export()
+@sealed()
+@description('Single-writer child subnet configuration when the shared platform stack carves subnets inside an existing central-IT spoke VNet.')
+type CarveSharedSubnetsSpec = {
+  @description('Resource Group hosting the existing spoke VNet.')
+  vnetResourceGroupName: string
+
+  @description('Name of the existing central-IT spoke VNet (never created or deleted by platform IaC).')
+  vnetName: string
+
+  @description('CIDR for the shared Private Endpoint subnet (privateEndpointNetworkPolicies=Disabled).')
+  privateEndpointSubnetPrefix: string
+
+  @description('Optional CIDR for a shared ACA Environment subnet (delegated to Microsoft.App/environments) when sharedAcaEnvironment is enabled.')
+  acaSubnetPrefix: string?
+
+  @description('Optional CIDR for an internal API Management subnet when nonAgentApim uses Classic Internal VNet mode.')
+  apimSubnetPrefix: string?
+
+  @description('Optional Network Security Group resource ID attached to carved platform subnets.')
+  networkSecurityGroupResourceId: string?
+
+  @description('Optional Route Table (UDR) resource ID attached to carved platform subnets.')
+  routeTableResourceId: string?
+}
+
+@export()
+@sealed()
+@description('Network & Private Link DNS resource IDs owned by Platform Connectivity (RG #1 / Central Hub).')
+type SharedNetworkFoundationRefs = {
+  @description('Pre-provisioned Private Endpoint subnet resource ID in RG #1 (leave empty when carveSubnetsEscapeHatch is configured).')
+  privateEndpointSubnetResourceId: string
+
+  @description('Optional pre-provisioned Microsoft.App/environments subnet ID when deploying an optional shared ACA Environment without subnet carving.')
+  acaInfrastructureSubnetResourceId: string?
+
+  @description('Optional pre-provisioned subnet ID when deploying optional non-agent APIM in Classic Internal VNet mode.')
+  apimSubnetResourceId: string?
+
+  // [WORKAROUND #3 — HUB vs. SPOKE PRIVATE DNS ZONE PARAMETERIZATION]
+  // Normal CAF: all `privatelink.*` zones live once in the Connectivity Hub
+  // subscription. Parameterizing each zone ID independently allows hub-hosted
+  // zones and temporary spoke-hosted zones to coexist during phased migrations.
+  @description('Private DNS Zone ID for privatelink.azurecr.io.')
+  containerRegistryPrivateDnsZoneResourceId: string
+
+  @description('Private DNS Zone ID for privatelink.blob.core.windows.net.')
+  blobPrivateDnsZoneResourceId: string
+
+  @description('Optional Private DNS Zone ID for privatelink.dfs.core.windows.net (required when telemetryExport.enableHierarchicalNamespace == true).')
+  dfsPrivateDnsZoneResourceId: string?
+
+  @description('Single-writer child subnet carving inside an existing spoke VNet (@batchSize(1)).')
+  carveSubnetsEscapeHatch: CarveSharedSubnetsSpec?
+}
+
+@export()
+@sealed()
+@description('Governed Log Analytics -> Storage telemetry sink for downstream analytics readers (such as Azure Databricks Auto Loader).')
+type TelemetryExportSinkSpec = {
+  @description('Deploy the Microsoft.OperationalInsights/workspaces/dataExports rule once destination policy and source tables are verified.')
+  enableExportRule: bool
+
+  @description('Approved Log Analytics tables exported to `am-*` append-blob containers (1..10 tables).')
+  @minLength(1)
+  @maxLength(10)
+  tableNames: string[]
+
+  @description('Enable ADLS Gen2 Hierarchical Namespace. Defaults to false (Standard GPv2 Blob storage documented for Workspace Data Export `am-*` append blobs); set true only after qualifying HNS append-blob export in target subscription.')
+  enableHierarchicalNamespace: bool?
+
+  @description('Downstream analytics Managed Identity / service principal object IDs granted Storage Blob Data Reader over Private Link.')
+  readerPrincipalIds: string[]?
+}
+
+@export()
+@sealed()
+@description('Optional shared Container Apps Environment when workloads share a platform environment rather than stamping dedicated per-product environments.')
+type SharedAcaEnvironmentSpec = {
+  @description('Enable availability-zone redundancy (requires a /23 or supported delegated subnet in production).')
+  zoneRedundant: bool
+}
+
+@export()
+@sealed()
+@description('Optional shared API Management gateway strictly for multi-consumer non-agent REST APIs (Foundry agents connect directly to regional endpoints and never route through this gateway).')
+type SharedNonAgentApimSpec = {
+  @description('Publisher notification email address.')
+  publisherEmail: string
+
+  @description('Publisher organization display name.')
+  publisherName: string
+
+  @description('APIM SKU (`Developer` for non-SLA dev/test, `Premium` for Classic Internal VNet production, or `StandardV2` for VNet outbound integration).')
+  sku: ('Developer' | 'StandardV2' | 'Premium')
+
+  @description('Scale unit capacity (default 1).')
+  @minValue(1)
+  @maxValue(10)
+  skuCapacity: int?
+
+  @description('Classic VNet injection mode (`Internal` supported on `Developer`/`Premium`; use `None` on `StandardV2`).')
+  virtualNetworkType: ('None' | 'Internal')
+}
+
+@export()
+@sealed()
+@description('Output contract matching `SharedPlatformRefs` in `examples/bicep-ai-workload-stamp`.')
+type SharedPlatformOutputs = {
+  @description('Shared environment Log Analytics workspace ARM resource ID.')
+  logAnalyticsWorkspaceResourceId: string
+
+  @description('Shared Azure Container Registry login server FQDN.')
+  containerRegistryLoginServer: string
+
+  @description('Shared Azure Container Registry ARM resource ID.')
+  containerRegistryResourceId: string
+
+  @description('Optional Shared Container Apps Environment ARM resource ID (empty when product stamps isolate their own ACA Environments).')
+  sharedContainerAppsEnvironmentResourceId: string
+
+  @description('Optional explicit AI Gateway base URL (always empty unless explicitly supplied; non-agent APIM is never auto-wired as an AI model gateway).')
+  sharedAiGatewayUrl: string
+}

@@ -12,39 +12,84 @@ HUB_ROOT = REPO / "examples" / "bicep-ai-foundry-hub"
 SPEC_ROOT = REPO / "features" / "bicep-ai-foundry-hub"
 
 
-def _compile_resources_template() -> dict:
-    import shutil
-    import subprocess
+def _load_snapshot(filename: str) -> dict[str, list[dict]]:
+    snapshot = json.loads((HUB_ROOT / "tests" / filename).read_text(encoding="utf-8"))
+    by_type: dict[str, list[dict]] = {}
+    for res in snapshot["predictedResources"]:
+        by_type.setdefault(res["type"], []).append(res)
+    return by_type
 
-    az_bin = shutil.which("az") or "az"
-    out = subprocess.check_output(
-        [az_bin, "bicep", "build", "--file", str(HUB_ROOT / "resources.bicep"), "--stdout"],
-        text=True,
+
+def test_agent_hub_production_snapshot_enforces_shared_stores_locks_and_split_rg_pes() -> None:
+    by_type = _load_snapshot("hub01-eus2-prd.snapshot.json")
+
+    foundry = by_type["Microsoft.CognitiveServices/accounts"][0]
+    assert foundry["properties"]["publicNetworkAccess"] == "Disabled"
+    assert foundry["properties"]["disableLocalAuth"] is True
+    assert foundry["properties"]["allowProjectManagement"] is True
+    assert foundry["tags"]["Department Name"] == "AI-CoE"
+    injections = foundry["properties"]["networkInjections"]
+    assert len(injections) == 1 and injections[0]["scenario"] == "agent", injections
+    assert injections[0]["subnetArmId"].endswith("/subnets/snet-agent-ai-hub01-prd")
+    assert injections[0]["useMicrosoftManagedNetwork"] is False
+
+    search = by_type["Microsoft.Search/searchServices"][0]
+    assert str(search["properties"]["publicNetworkAccess"]).casefold() == "disabled"
+    assert search["properties"]["disableLocalAuth"] is True
+    assert search["sku"]["name"] == "standard"
+    assert search["properties"]["replicaCount"] == 2
+
+    cosmos = by_type["Microsoft.DocumentDB/databaseAccounts"][0]
+    assert cosmos["properties"]["publicNetworkAccess"] == "Disabled"
+    assert cosmos["properties"]["disableLocalAuth"] is True
+    assert cosmos["properties"]["disableKeyBasedMetadataWriteAccess"] is True
+    assert cosmos["properties"]["locations"][0]["isZoneRedundant"] is True
+
+    stg = by_type["Microsoft.Storage/storageAccounts"][0]
+    assert stg["sku"]["name"] == "Standard_ZRS"
+    assert stg["properties"]["publicNetworkAccess"] == "Disabled"
+    assert stg["properties"]["allowSharedKeyAccess"] is False
+    assert len(stg["name"]) == 24
+
+    pes = by_type["Microsoft.Network/privateEndpoints"]
+    assert len(pes) == 4
+    for pe in pes:
+        assert "/resourceGroups/rg-coe-ai-hub01-prd-eus2/" in pe["id"], pe["id"]
+
+    locks = by_type.get("Microsoft.Authorization/locks", [])
+    assert len(locks) >= 4
+
+
+def test_agent_hub_dev_snapshot_carves_dedicated_agent_and_pe_subnets() -> None:
+    by_type = _load_snapshot("hub01-eus2-dev.snapshot.json")
+    subnets = {s["name"].rsplit("/", 1)[-1]: s for s in by_type["Microsoft.Network/virtualNetworks/subnets"]}
+    assert set(subnets) == {"snet-pe-ai-hub01-dev", "snet-agent-ai-hub01-dev"}
+    assert (
+        subnets["snet-agent-ai-hub01-dev"]["properties"]["delegations"][0]["properties"]["serviceName"]
+        == "Microsoft.App/environments"
     )
-    return json.loads(out)
+    assert "Microsoft.Authorization/locks" not in by_type
 
 
-def test_compiled_hub_template_enforces_dual_modes_and_split_rg_pes() -> None:
-    tpl = _compile_resources_template()
-    assert set(tpl["parameters"]["hubMode"]["allowedValues"]) == {"agentHub", "gatewayHub"}
-    assert "foundryHubRefs" in tpl["outputs"]
+def test_gateway_hub_snapshot_omits_agent_subnet_and_agent_stores() -> None:
+    by_type = _load_snapshot("gw01-eus2-prd.snapshot.json")
 
-    resources = tpl["resources"]
-    if isinstance(resources, dict):
-        res_items = resources
-    else:
-        res_items = {r["name"]: r for r in resources}
+    foundry = by_type["Microsoft.CognitiveServices/accounts"][0]
+    assert foundry["properties"]["publicNetworkAccess"] == "Disabled"
+    assert foundry["properties"]["disableLocalAuth"] is True
+    assert not foundry["properties"].get("networkInjections")
 
-    for mod_key in ("aiSearch", "cosmosDb", "agentStorage"):
-        assert mod_key in res_items, f"Missing module {mod_key}"
-        assert "isAgentHub" in res_items[mod_key].get("condition", ""), mod_key
+    deployments = by_type["Microsoft.CognitiveServices/accounts/deployments"]
+    assert {d["name"].rsplit("/", 1)[-1] for d in deployments} == {"gpt-4.1", "gpt-4.1-mini"}
+    assert all(d["sku"]["name"] == "DataZoneStandard" for d in deployments)
 
-    raw_text = (HUB_ROOT / "resources.bicep").read_text(encoding="utf-8")
-    assert raw_text.count("resourceGroupResourceId: resourceGroup().id") == 4
-    assert "disableLocalAuth: true" in raw_text
-    assert "disableLocalAuthentication: true" in raw_text
-    assert "allowSharedKeyAccess: false" in raw_text
-    assert "publicNetworkAccess: 'Disabled'" in raw_text
+    assert "Microsoft.Search/searchServices" not in by_type
+    assert "Microsoft.DocumentDB/databaseAccounts" not in by_type
+    assert "Microsoft.Storage/storageAccounts" not in by_type
+
+    pes = by_type["Microsoft.Network/privateEndpoints"]
+    assert len(pes) == 1
+    assert "/resourceGroups/rg-coe-ai-gw01-prd-eus2/" in pes[0]["id"]
 
 
 def test_bicep_best_practices_and_client_sanitization() -> None:
@@ -100,7 +145,9 @@ def test_bicep_best_practices_and_client_sanitization() -> None:
 
 
 def main() -> None:
-    test_compiled_hub_template_enforces_dual_modes_and_split_rg_pes()
+    test_agent_hub_production_snapshot_enforces_shared_stores_locks_and_split_rg_pes()
+    test_agent_hub_dev_snapshot_carves_dedicated_agent_and_pe_subnets()
+    test_gateway_hub_snapshot_omits_agent_subnet_and_agent_stores()
     test_bicep_best_practices_and_client_sanitization()
     print("Bicep AI Foundry hub contracts passed")
 

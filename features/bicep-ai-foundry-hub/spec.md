@@ -11,5 +11,5 @@ Provide an idiomatic, client-agnostic Azure Bicep (`v0.49+`) reference implement
    - `gatewayHub`: Provisions a model-only Foundry `AIServices` account (`networkInjections: null`) with `DataZoneStandard` deployments and zero agent subnet or agent backing stores, enabling horizontal TPM scaling across subscriptions/regions behind Shared APIM.
 2. **Zero Local Auth & Split-RG Private Endpoints:**
    - Enforces `publicNetworkAccess: 'Disabled'` and Entra-only data-plane authentication (`disableLocalAuth: true`, `allowSharedKeyAccess: false`, `disableLocalAuthentication: true`) across Foundry, Search, Cosmos DB, and Storage, with `resourceGroupResourceId: resourceGroup().id` on all Private Endpoints.
-3. **Sealed Output Contract (`FoundryHubOutputs`):**
-   - Exports `foundryHubRefs` (`hubMode`, `foundryAccountResourceId`, `foundryAccountName`, `foundryEndpoint`, `aiSearchResourceId`, `cosmosDbResourceId`, `agentStorageResourceId`, `agentStorageBlobEndpoint`) so thin use-case slices bind deterministically without duplicating Hub stores.
+3. **Dual Scope (`resources.bicep` + `main.bicep`), Sealed Outputs & Offline Snapshots:**
+   - Supports both RG-scoped and subscription-scoped Deployment Stacks (with optional 80%/100% RG budget alerts), exports `foundryHubRefs` (`FoundryHubOutputs`), and enforces deterministic offline `az bicep snapshot` baselines for `hub01-eus2-prd`, `hub01-eus2-dev`, and `gw01-eus2-prd`.

@@ -14,12 +14,19 @@ Rather than duplicating a Foundry `AIServices` account, `/24` delegated agent su
    - Deploys a **model-only Foundry `AIServices` account** (`networkInjections: null`) with `DataZoneStandard` model deployments and **zero** `/24` agent subnet, AI Search, Cosmos DB, or Agent Storage resources (~`1` Private Endpoint).
    - Designed to sit behind Shared API Management (`bicep-ai-shared-services`) for applications that only need prompt/completion endpoints; when subscription/region TPM quota fills up, add another `gatewayHub` in a second subscription or region to the APIM backend pool with zero caller changes.
 
-## Validation
+## Validation & Offline Snapshot Gate
 
 ```bash
-az bicep lint --file types.bicep
-az bicep lint --file functions.bicep
-az bicep lint --file modules/spoke-subnets.bicep
 az bicep lint --file resources.bicep
-az bicep build --file resources.bicep --stdout >/dev/null
+az bicep lint --file main.bicep
+az bicep build-params --file configs/hub01-eus2-prd.bicepparam --stdout >/dev/null
+az bicep build-params --file configs/gw01-eus2-prd.bicepparam --stdout >/dev/null
+az bicep snapshot \
+  --file configs/hub01-eus2-prd.bicepparam \
+  --mode Validate \
+  --deployment-name hub01-eus2-prd \
+  --subscription-id 00000000-0000-0000-0000-000000000103 \
+  --resource-group rg-coe-ai-hub01-prd-eus2 \
+  --location eastus2 \
+  --tenant-id 00000000-0000-0000-0000-000000000001
 ```

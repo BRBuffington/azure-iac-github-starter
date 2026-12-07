@@ -35,8 +35,13 @@ param governanceTags = {
 
 param network = {
   privateEndpointSubnetResourceId: spoke.peSubnetId
+  acaInfrastructureSubnetResourceId: spoke.acaSubnetId
   containerRegistryPrivateDnsZoneResourceId: hubDns.containerRegistry
   blobPrivateDnsZoneResourceId: hubDns.blob
+}
+
+param sharedAcaEnvironment = {
+  zoneRedundant: true
 }
 
 param telemetryExport = {

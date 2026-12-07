@@ -58,6 +58,27 @@
       }
     },
     {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus2/subnets/snet-aca-ai-platform-dev",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "name": "vnet-coe-spoke-dev-eus2/snet-aca-ai-platform-dev",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "addressPrefix": "10.240.12.32/27",
+        "privateEndpointNetworkPolicies": "Disabled",
+        "privateLinkServiceNetworkPolicies": "Disabled",
+        "networkSecurityGroup": null,
+        "routeTable": null,
+        "delegations": [
+          {
+            "name": "Microsoft.App.environments",
+            "properties": {
+              "serviceName": "Microsoft.App/environments"
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.Storage/storageAccounts/stcoelogsinkdeveus2bvggo",
       "type": "Microsoft.Storage/storageAccounts",
       "name": "stcoelogsinkdeveus2bvggo",
@@ -401,16 +422,79 @@
           }
         ]
       }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-dev-eus2",
+      "type": "Microsoft.App/managedEnvironments",
+      "name": "cae-coe-ai-platform-dev-eus2",
+      "apiVersion": "2026-01-01",
+      "location": "eastus2",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-platform",
+        "Environment": "Dev",
+        "Owner": "platform-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-platform-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "daprConfiguration": null,
+        "ingressConfiguration": null,
+        "kedaConfiguration": null,
+        "peerAuthentication": null,
+        "appLogsConfiguration": {
+          "destination": "log-analytics",
+          "logAnalyticsConfiguration": {
+            "customerId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus2', '2025-02-01').customerId]",
+            "sharedKey": "[listKeys('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus2', '2025-02-01').primarySharedKey]"
+          }
+        },
+        "daprAIConnectionString": "",
+        "daprAIInstrumentationKey": "",
+        "customDomainConfiguration": {
+          "certificatePassword": "",
+          "certificateValue": null,
+          "dnsSuffix": "",
+          "certificateKeyVaultProperties": null
+        },
+        "peerTrafficConfiguration": {
+          "encryption": {
+            "enabled": true
+          }
+        },
+        "publicNetworkAccess": "Disabled",
+        "vnetConfiguration": {
+          "internal": true,
+          "infrastructureSubnetId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus2/subnets/snet-aca-ai-platform-dev",
+          "dockerBridgeCidr": "",
+          "platformReservedCidr": null,
+          "platformReservedDnsIP": null
+        },
+        "workloadProfiles": [
+          {
+            "name": "Consumption",
+            "workloadProfileType": "Consumption"
+          }
+        ],
+        "zoneRedundant": false,
+        "infrastructureResourceGroup": "ME_cae-coe-ai-platform-dev-eus2"
+      }
     }
   ],
   "diagnostics": [],
   "outputs": {
-    "nonAgentApimResourceId": "",
-    "sharedContainerAppsEnvironmentResourceId": "",
+    "containerRegistryLoginServer": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformdeveus2', '2025-06-01-preview').loginServer]",
+    "telemetrySinkStorageAccountResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.Storage/storageAccounts/stcoelogsinkdeveus2bvggo",
     "containerRegistryResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformdeveus2",
     "logAnalyticsWorkspaceResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus2",
-    "telemetrySinkStorageAccountResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.Storage/storageAccounts/stcoelogsinkdeveus2bvggo",
-    "sharedPlatformRefs": "[createObject('logAnalyticsWorkspaceResourceId', '/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus2', 'containerRegistryLoginServer', reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformdeveus2', '2025-06-01-preview').loginServer, 'containerRegistryResourceId', '/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformdeveus2', 'sharedContainerAppsEnvironmentResourceId', '', 'sharedAiGatewayUrl', '')]",
-    "containerRegistryLoginServer": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformdeveus2', '2025-06-01-preview').loginServer]"
+    "sharedPlatformRefs": "[createObject('logAnalyticsWorkspaceResourceId', '/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus2', 'containerRegistryLoginServer', reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformdeveus2', '2025-06-01-preview').loginServer, 'containerRegistryResourceId', '/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformdeveus2', 'sharedContainerAppsEnvironmentResourceId', '/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-dev-eus2', 'sharedAiGatewayUrl', '')]",
+    "sharedContainerAppsEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-dev-eus2",
+    "nonAgentApimResourceId": ""
   }
 }

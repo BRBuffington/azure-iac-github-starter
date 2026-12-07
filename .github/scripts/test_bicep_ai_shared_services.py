@@ -122,7 +122,13 @@ def test_production_snapshot_enforces_acr_arm_auth_telemetry_export_and_split_rg
     locks = by_type.get("Microsoft.Authorization/locks", [])
     assert len(locks) >= 3
     assert "Microsoft.ApiManagement/service" not in by_type
-    assert "Microsoft.App/managedEnvironments" not in by_type
+
+    cae = by_type["Microsoft.App/managedEnvironments"][0]
+    assert cae["name"] == "cae-coe-ai-platform-prd-eus2"
+    assert cae["properties"]["publicNetworkAccess"] == "Disabled"
+    assert cae["properties"]["vnetConfiguration"]["internal"] is True
+    assert cae["properties"]["zoneRedundant"] is True
+    assert cae["properties"]["workloadProfiles"][0]["workloadProfileType"] == "Consumption"
 
 
 def test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_subnet() -> None:
@@ -132,8 +138,15 @@ def test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_su
         by_type.setdefault(res["type"], []).append(res)
 
     subnets = {s["name"].rsplit("/", 1)[-1]: s for s in by_type["Microsoft.Network/virtualNetworks/subnets"]}
-    assert set(subnets) == {"snet-pe-ai-platform-dev"}
+    assert set(subnets) == {"snet-pe-ai-platform-dev", "snet-aca-ai-platform-dev"}
     assert subnets["snet-pe-ai-platform-dev"]["properties"]["addressPrefix"] == "10.240.12.0/27"
+    assert subnets["snet-aca-ai-platform-dev"]["properties"]["addressPrefix"] == "10.240.12.32/27"
+    assert (
+        subnets["snet-aca-ai-platform-dev"]["properties"]["delegations"][0]["properties"]["serviceName"]
+        == "Microsoft.App/environments"
+    )
+    cae = by_type["Microsoft.App/managedEnvironments"][0]
+    assert cae["properties"]["zoneRedundant"] is False
     assert "Microsoft.OperationalInsights/workspaces/dataExports" not in by_type
     assert len(by_type["Microsoft.Storage/storageAccounts"]) == 1
 

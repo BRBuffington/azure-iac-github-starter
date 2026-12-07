@@ -41,7 +41,12 @@ param network = {
     vnetResourceGroupName: spoke.networkRg
     vnetName: spoke.spokeVnetName
     privateEndpointSubnetPrefix: '10.240.12.0/27'
+    acaSubnetPrefix: '10.240.12.32/27'
   }
+}
+
+param sharedAcaEnvironment = {
+  zoneRedundant: false
 }
 
 param telemetryExport = {

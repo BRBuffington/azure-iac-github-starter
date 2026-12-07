@@ -140,15 +140,36 @@ type TelemetryExportSinkSpec = {
 
 @export()
 @sealed()
-@description('Optional shared Container Apps Environment when workloads share a platform environment rather than stamping dedicated per-product environments.')
-type SharedAcaEnvironmentSpec = {
-  @description('Enable availability-zone redundancy (requires a /23 or supported delegated subnet in production).')
-  zoneRedundant: bool
+@description('Optional Dedicated compute profile added alongside the default Consumption profile inside the shared Container Apps Environment (used when a use case requires isolated Dedicated VM nodes under Envelope 4 Performance).')
+type DedicatedWorkloadProfileSpec = {
+  @description('Unique workload profile name inside the environment (e.g. `dedicated-d4`).')
+  name: string
+  @description('Dedicated workload profile SKU (e.g. `D4`, `D8`, `E4`, `E8`).')
+  workloadProfileType: string
+  @description('Minimum node count.')
+  @minValue(1)
+  @maxValue(50)
+  minimumCount: int
+  @description('Maximum node count.')
+  @minValue(1)
+  @maxValue(50)
+  maximumCount: int
 }
 
 @export()
 @sealed()
-@description('Optional shared API Management gateway strictly for multi-consumer non-agent REST APIs (Foundry agents connect directly to regional endpoints and never route through this gateway).')
+@description('Shared Container Apps Environment hosting thin use-case slices across functional hubs (avoiding per-use-case delegated subnet and managed-environment sprawl).')
+type SharedAcaEnvironmentSpec = {
+  @description('Enable availability-zone redundancy (true in production on a `/23` or supported delegated subnet).')
+  zoneRedundant: bool
+
+  @description('Optional Dedicated workload profiles appended after the default Consumption profile.')
+  dedicatedProfiles: DedicatedWorkloadProfileSpec[]?
+}
+
+@export()
+@sealed()
+@description('Optional shared API Management gateway fronting model-only Gateway Hubs (`explicitSharedAiGatewayUrl`) or multi-consumer non-agent REST APIs (Foundry Agent runtimes connect directly to regional Agent Hubs and never traverse APIM).')
 type SharedNonAgentApimSpec = {
   @description('Publisher notification email address.')
   publisherEmail: string

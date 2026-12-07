@@ -19,7 +19,6 @@ var spoke = buildSharedSpokeRefs(devSubId, 'coe', env, region)
 param environmentName = env
 param enableStatefulDeleteLocks = false
 param monthlyBudgetAmountUsd = 800
-param budgetStartDate = '2026-12-01T00:00:00Z'
 param budgetContactEmails = [
   'ai-platform-ops@example.org'
 ]

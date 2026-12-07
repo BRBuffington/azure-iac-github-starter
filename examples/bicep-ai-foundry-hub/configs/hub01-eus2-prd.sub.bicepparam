@@ -19,7 +19,6 @@ param environmentName = env
 param hubMode = 'agentHub'
 param enableStatefulDeleteLocks = true
 param monthlyBudgetAmountUsd = 4000
-param budgetStartDate = '2026-12-01T00:00:00Z'
 param budgetContactEmails = [
   'hub-owner@example.org'
   'ai-platform-ops@example.org'

@@ -176,7 +176,10 @@ def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -
         "credentialing-text-embedding-3-small",
     }
     assert all(d["tags"]["ApplicationName"] == "credentialing" for d in deployments)
+    assert all(d["tags"]["Workload"] == "credentialing" for d in deployments)
     assert all(d["tags"]["CostCenter"] == "CC-1000-AI" for d in deployments)
+    assert all(d["tags"]["Environment"] == "Prod" for d in deployments)
+    assert all(d["tags"]["DeploymentMode"] == "DataZoneStandard" for d in deployments)
 
     caphost = by_type["Microsoft.CognitiveServices/accounts/projects/capabilityHosts"][0]
     assert caphost["properties"]["capabilityHostKind"] == "Agents"
@@ -289,6 +292,23 @@ def test_dev_hosted_agent_snapshot_and_deploy_stack_guards() -> None:
 def test_bicep_mcp_best_practices_and_elegance_contracts() -> None:
     bicep_files = sorted(STAMP_ROOT.rglob("*.bicep"))
     bicepparam_files = sorted(STAMP_ROOT.rglob("*.bicepparam"))
+    main_text = (STAMP_ROOT / "main.bicep").read_text(encoding="utf-8")
+    assert "param budgetStartDate string = '${utcNow('yyyy-MM')}-01T00:00:00Z'" in main_text
+    sub_bicepparam_files = sorted(STAMP_ROOT.rglob("*.sub.bicepparam"))
+    hardcoded_budget_files = [
+        path
+        for path in sub_bicepparam_files
+        if re.search(r"^param budgetStartDate = '20", path.read_text(encoding="utf-8"), re.MULTILINE)
+    ]
+    assert not hardcoded_budget_files, hardcoded_budget_files
+
+    hub_slice_text = (STAMP_ROOT / "modules" / "hub-project-slice.bicep").read_text(
+        encoding="utf-8"
+    )
+    assert "environment().suffixes.storage" in hub_slice_text
+
+    deploy_text = (STAMP_ROOT / "scripts" / "deploy-stack.sh").read_text(encoding="utf-8")
+    assert "# ====" not in deploy_text
     assert sorted(p.name for p in (STAMP_ROOT / "modules").glob("*.bicep")) == [
         "hub-project-slice.bicep",
         "spoke-subnets.bicep",

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# ============================================================================
+# Safe Bicep Deployment Stack Runner (dry-run by default).
 # deploy-stack.sh — Safe Bicep Deployment Stack Runner (Dry-Run by Default)
-# ============================================================================
 # Standard gated workflow for RG-scoped or subscription-scoped Bicep stamps:
 #   1. Mandatory `--subscription` pin (never relies on ambient `az account show`).
 #   2. `az bicep lint` + `az bicep build-params` compile check.
@@ -11,7 +10,7 @@
 #      tracking managed resources in ARM Deployment Stacks and optionally
 #      applying `denyDelete` / `denyWriteAndDelete` deny assignments to prevent
 #      out-of-band portal drift while excluding authorized CI/CD principals.
-# ============================================================================
+# These guardrails run before any apply operation.
 set -euo pipefail
 
 SCOPE="rg"

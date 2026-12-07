@@ -151,6 +151,26 @@ def test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_su
     assert len(by_type["Microsoft.Storage/storageAccounts"]) == 1
 
 
+def test_shared_aca_and_budget_defaults_are_contractual() -> None:
+    shared_default_re = re.compile(
+        r"param sharedAcaEnvironment SharedAcaEnvironmentSpec = \{\s*"
+        r"enabled: true\s*"
+        r"zoneRedundant: \(environmentName == 'prd'\)\s*\}"
+    )
+    for filename in ("resources.bicep", "main.bicep"):
+        content = (SHARED_ROOT / filename).read_text(encoding="utf-8")
+        assert shared_default_re.search(content), filename
+
+    main_content = (SHARED_ROOT / "main.bicep").read_text(encoding="utf-8")
+    assert "param budgetStartDate string = '${utcNow('yyyy-MM')}-01T00:00:00Z'" in main_content
+
+    hardcoded_budget_files = [
+        pf.relative_to(REPO).as_posix()
+        for pf in sorted(SHARED_ROOT.rglob("*.sub.bicepparam"))
+        if re.search(r"(?m)^\s*param\s+budgetStartDate\s*=\s*['\"]20", pf.read_text(encoding="utf-8"))
+    ]
+    assert hardcoded_budget_files == [], hardcoded_budget_files
+
 def test_bicep_best_practices_and_client_sanitization() -> None:
     bicep_files = sorted(SHARED_ROOT.rglob("*.bicep"))
     bicepparam_files = sorted(SHARED_ROOT.rglob("*.bicepparam"))
@@ -207,6 +227,7 @@ def main() -> None:
     test_whatif_guard_blocks_parent_vnet_modifications_and_counts_unsupported()
     test_production_snapshot_enforces_acr_arm_auth_telemetry_export_and_split_rg_pes()
     test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_subnet()
+    test_shared_aca_and_budget_defaults_are_contractual()
     test_bicep_best_practices_and_client_sanitization()
     print("Bicep AI shared services contracts passed")
 

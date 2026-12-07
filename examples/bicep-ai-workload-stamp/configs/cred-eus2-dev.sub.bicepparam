@@ -19,7 +19,6 @@ var plat = buildConventionPlatformIds(devSubId, 'coe', env, region)
 param environmentName = env
 param enableStatefulDeleteLocks = false
 param monthlyBudgetAmountUsd = 500
-param budgetStartDate = '2026-12-01T00:00:00Z'
 param budgetContactEmails = [
   'workload-owner@example.org'
 ]

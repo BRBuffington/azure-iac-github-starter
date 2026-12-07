@@ -1,0 +1,251 @@
+name: bicep-validate
+
+on:
+  pull_request:
+    paths:
+      - "examples/foundry-agent-teams/standard-private-bicep/**"
+      - "examples/bicep-ai-shared-services/**"
+      - "examples/bicep-ai-foundry-hub/**"
+      - "examples/bicep-ai-workload-stamp/**"
+      - ".github/scripts/test_foundry_agent_teams_bicep.py"
+      - ".github/scripts/test_foundry_agent_teams_bicep.ps1"
+      - ".github/scripts/test_bicep_ai_shared_services.py"
+      - ".github/scripts/test_bicep_ai_foundry_hub.py"
+      - ".github/scripts/test_bicep_ai_workload_stamp.py"
+      - ".github/workflows/bicep-validate.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  validate-foundry-agent-teams-bicep:
+    name: validate-foundry-standard-private-bicep
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Bicep CLI
+        shell: bash
+        run: az bicep install --version v0.46.1
+
+      - name: Compile Bicep roots and parameters
+        shell: bash
+        working-directory: examples/foundry-agent-teams/standard-private-bicep
+        env:
+          AZURE_BICEP_CHECK_VERSION: "false"
+        run: |
+          set -euo pipefail
+          az bicep build --file foundation/main.bicep --stdout >/dev/null
+          az bicep build-params --file foundation/main.bicepparam --stdout >/dev/null
+          az bicep build --file network/foundry-private-agent.bicep --stdout >/dev/null
+          az bicep build-params --file network/foundry-private-agent.bicepparam --stdout >/dev/null
+          az bicep build --file bot-service.bicep --stdout >/dev/null
+          az bicep build-params --file bot-service.bicepparam --stdout >/dev/null
+
+      - name: Test Bicep publication and diagnostic contracts
+        run: python3 .github/scripts/test_foundry_agent_teams_bicep.py
+
+      - name: Test Bicep CIDR diagnostic behavior
+        shell: pwsh
+        run: ./.github/scripts/test_foundry_agent_teams_bicep.ps1
+
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem examples/foundry-agent-teams/standard-private-bicep/scripts -Recurse -Filter *.ps1 | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+
+  validate-bicep-ai-workload-stamp:
+    name: validate-bicep-ai-workload-stamp
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Bicep CLI
+        shell: bash
+        run: az bicep install --version v0.49.2
+
+      - name: Format-check, lint, compile, and snapshot-validate Bicep workload stamp
+        shell: bash
+        working-directory: examples/bicep-ai-workload-stamp
+        env:
+          AZURE_BICEP_CHECK_VERSION: "false"
+        run: |
+          set -euo pipefail
+          for f in types.bicep functions.bicep modules/spoke-subnets.bicep modules/hub-project-slice.bicep resources.bicep main.bicep; do
+            az bicep format --file "$f" --newline-kind LF
+            az bicep lint --file "$f"
+            az bicep build --file "$f" --stdout >/dev/null
+          done
+          for p in configs/common.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
+            az bicep format --file "$p" --newline-kind LF
+          done
+          git diff --exit-code -- .
+          for p in configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
+            az bicep build-params --file "$p" --stdout >/dev/null
+          done
+          cp tests/cred-eus2-prd.snapshot.json configs/cred-eus2-prd.snapshot.json
+          cp tests/cred-eus2-dev.snapshot.json configs/cred-eus2-dev.snapshot.json
+          trap 'rm -f configs/cred-eus2-prd.snapshot.json configs/cred-eus2-dev.snapshot.json' EXIT
+          az bicep snapshot \
+            --file configs/cred-eus2-prd.bicepparam \
+            --mode Validate \
+            --deployment-name cred-eus2-prd \
+            --subscription-id 00000000-0000-0000-0000-000000000103 \
+            --resource-group rg-coe-credentialing-prd-eus2 \
+            --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+          az bicep snapshot \
+            --file configs/cred-eus2-dev.bicepparam \
+            --mode Validate \
+            --deployment-name cred-eus2-dev \
+            --subscription-id 00000000-0000-0000-0000-000000000101 \
+            --resource-group rg-coe-credentialing-dev-eus2 \
+            --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+
+      - name: Test Bicep workload stamp contracts and what-if guard
+        run: python3 "${GITHUB_WORKSPACE}/.github/scripts/test_bicep_ai_workload_stamp.py"
+
+  validate-bicep-ai-shared-services:
+    name: validate-bicep-ai-shared-services
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Bicep CLI
+        shell: bash
+        run: az bicep install --version v0.49.2
+
+      - name: Format-check, lint, compile, and snapshot-validate Bicep shared services
+        shell: bash
+        working-directory: examples/bicep-ai-shared-services
+        env:
+          AZURE_BICEP_CHECK_VERSION: "false"
+        run: |
+          set -euo pipefail
+          for f in types.bicep functions.bicep modules/spoke-subnets.bicep resources.bicep main.bicep; do
+            az bicep format --file "$f" --newline-kind LF
+            az bicep lint --file "$f"
+            az bicep build --file "$f" --stdout >/dev/null
+          done
+          for p in configs/common.bicepparam configs/platform-eus2-dev.bicepparam configs/platform-eus2-dev.sub.bicepparam configs/platform-eus2-uat.bicepparam configs/platform-eus2-prd.bicepparam configs/platform-eus2-prd.sub.bicepparam; do
+            az bicep format --file "$p" --newline-kind LF
+          done
+          git diff --exit-code -- .
+          for p in configs/platform-eus2-dev.bicepparam configs/platform-eus2-dev.sub.bicepparam configs/platform-eus2-uat.bicepparam configs/platform-eus2-prd.bicepparam configs/platform-eus2-prd.sub.bicepparam; do
+            az bicep build-params --file "$p" --stdout >/dev/null
+          done
+          cp tests/platform-eus2-prd.snapshot.json configs/platform-eus2-prd.snapshot.json
+          cp tests/platform-eus2-dev.snapshot.json configs/platform-eus2-dev.snapshot.json
+          trap 'rm -f configs/platform-eus2-prd.snapshot.json configs/platform-eus2-dev.snapshot.json' EXIT
+          az bicep snapshot \
+            --file configs/platform-eus2-prd.bicepparam \
+            --mode Validate \
+            --deployment-name platform-eus2-prd \
+            --subscription-id 00000000-0000-0000-0000-000000000103 \
+            --resource-group rg-coe-ai-platform-prd-eus2 \
+            --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+          az bicep snapshot \
+            --file configs/platform-eus2-dev.bicepparam \
+            --mode Validate \
+            --deployment-name platform-eus2-dev \
+            --subscription-id 00000000-0000-0000-0000-000000000101 \
+            --resource-group rg-coe-ai-platform-dev-eus2 \
+            --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+
+      - name: Test Bicep shared services contracts and what-if guard
+        run: python3 "${GITHUB_WORKSPACE}/.github/scripts/test_bicep_ai_shared_services.py"
+
+  validate-bicep-ai-foundry-hub:
+    name: validate-bicep-ai-foundry-hub
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Bicep CLI
+        shell: bash
+        run: az bicep install --version v0.49.2
+
+      - name: Format-check, lint, compile, and snapshot-validate Bicep Foundry hub
+        shell: bash
+        working-directory: examples/bicep-ai-foundry-hub
+        env:
+          AZURE_BICEP_CHECK_VERSION: "false"
+        run: |
+          set -euo pipefail
+          for f in types.bicep functions.bicep modules/spoke-subnets.bicep resources.bicep main.bicep; do
+            az bicep format --file "$f" --newline-kind LF
+            az bicep lint --file "$f"
+            az bicep build --file "$f" --stdout >/dev/null
+          done
+          for p in configs/common.bicepparam configs/hub01-eus2-dev.bicepparam configs/hub01-eus2-prd.bicepparam configs/hub01-eus2-prd.sub.bicepparam configs/gw01-eus2-prd.bicepparam; do
+            az bicep format --file "$p" --newline-kind LF
+          done
+          git diff --exit-code -- .
+          for p in configs/hub01-eus2-dev.bicepparam configs/hub01-eus2-prd.bicepparam configs/hub01-eus2-prd.sub.bicepparam configs/gw01-eus2-prd.bicepparam; do
+            az bicep build-params --file "$p" --stdout >/dev/null
+          done
+          cp tests/hub01-eus2-prd.snapshot.json configs/hub01-eus2-prd.snapshot.json
+          cp tests/hub01-eus2-dev.snapshot.json configs/hub01-eus2-dev.snapshot.json
+          cp tests/gw01-eus2-prd.snapshot.json configs/gw01-eus2-prd.snapshot.json
+          trap 'rm -f configs/hub01-eus2-prd.snapshot.json configs/hub01-eus2-dev.snapshot.json configs/gw01-eus2-prd.snapshot.json' EXIT
+          az bicep snapshot \
+            --file configs/hub01-eus2-prd.bicepparam \
+            --mode Validate \
+            --deployment-name hub01-eus2-prd \
+            --subscription-id 00000000-0000-0000-0000-000000000103 \
+            --resource-group rg-coe-ai-hub01-prd-eus2 \
+            --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+          az bicep snapshot \
+            --file configs/hub01-eus2-dev.bicepparam \
+            --mode Validate \
+            --deployment-name hub01-eus2-dev \
+            --subscription-id 00000000-0000-0000-0000-000000000101 \
+            --resource-group rg-coe-ai-hub01-dev-eus2 \
+            --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+          az bicep snapshot \
+            --file configs/gw01-eus2-prd.bicepparam \
+            --mode Validate \
+            --deployment-name gw01-eus2-prd \
+            --subscription-id 00000000-0000-0000-0000-000000000103 \
+            --resource-group rg-coe-ai-gw01-prd-eus2 \
+            --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+
+      - name: Test Bicep Foundry hub contracts
+        run: python3 "${GITHUB_WORKSPACE}/.github/scripts/test_bicep_ai_foundry_hub.py"

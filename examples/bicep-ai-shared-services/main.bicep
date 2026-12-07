@@ -103,8 +103,11 @@ param workspacePublicNetworkAccessForQuery string = 'Enabled'
 @description('Optional governed telemetry export sink.')
 param telemetryExport TelemetryExportSinkSpec?
 
-@description('Optional shared Container Apps Environment.')
-param sharedAcaEnvironment SharedAcaEnvironmentSpec?
+@description('Shared internal Container Apps Environment, enabled by default with zone redundancy in prd; set `enabled: false` only when product stamps deploy isolated environments.')
+param sharedAcaEnvironment SharedAcaEnvironmentSpec = {
+  enabled: true
+  zoneRedundant: (environmentName == 'prd')
+}
 
 @description('Optional shared API Management gateway strictly for multi-consumer non-agent REST APIs.')
 param nonAgentApim SharedNonAgentApimSpec?

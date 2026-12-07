@@ -71,4 +71,4 @@ explicitly documenting and solving six real-world enterprise central-IT constrai
    `what-if` JSON, fails closed on malformed/empty input, and separates cosmetic
    ARM noise from material drift.
 5. Deterministic Python contract tests (`test_bicep_ai_workload_stamp.py`) and
-   GitHub Actions CI (`terraform-validate.yml` + `actionlint`) pass cleanly.
+   GitHub Actions CI (`bicep-validate.yml` + `actionlint`) pass cleanly.

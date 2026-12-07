@@ -80,7 +80,10 @@ resource useCaseDeployments 'Microsoft.CognitiveServices/accounts/deployments@20
       name: m.skuName
       capacity: m.capacity
     }
-    tags: allTags
+    tags: union(allTags, {
+      Workload: workloadName
+      DeploymentMode: m.skuName
+    })
     properties: {
       model: {
         format: m.?modelFormat ?? 'OpenAI'
@@ -203,10 +206,10 @@ resource projectCosmosDataRole 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAss
   }
 }
 
-#disable-diagnostics no-hardcoded-env-urls
 var resolvedBlobEndpoint = !empty(agentStorageBlobEndpoint)
   ? agentStorageBlobEndpoint
-  : 'https://${hubStorageName}.blob.core.windows.net/'
+  : 'https://${hubStorageName}.blob.${environment().suffixes.storage}/'
+#disable-diagnostics no-hardcoded-env-urls
 var resolvedSearchEndpoint = 'https://${hubSearchName}.search.windows.net'
 var resolvedCosmosEndpoint = 'https://${hubCosmosName}.documents.azure.com:443/'
 #restore-diagnostics no-hardcoded-env-urls

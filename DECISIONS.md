@@ -15,6 +15,16 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-07 — Functional Foundry hub Bicep stamp and thin use-case slice pattern (un-applied starter catalog, 3 PR slices)
+Adding `examples/bicep-ai-foundry-hub/` and thin-slice `foundryHub` composition across three
+`<= 800` prod LOC PR slices as client-agnostic, un-applied reference examples in this starter
+catalog (no live Azure infrastructure, authentication model, or external inventory is deployed
+or retired). Separating the middle Foundry Hub tier (`agentHub` with an exclusive delegated
+agent subnet plus shared Hub Foundry IQ, Cosmos DB, and Agent Blob stores, or `gatewayHub`
+model-only endpoints behind Shared APIM) lets co-governed use cases deploy lightweight projects
+and tagged rate-capped deployments on shared hub stores while retaining dedicated-hub escape
+hatches when control, billing, quota, or performance envelopes require isolation.
+
 ### 2026-12-01 — Dual-scope Bicep AI workload stamp reference example (un-applied starter catalog, 3 PR slices)
 Adding `examples/bicep-ai-workload-stamp/` across three `<= 800` prod LOC PR slices (Slice 1:
 foundation types, naming functions, spoke-subnets helper, and fail-closed `what-if` guard;

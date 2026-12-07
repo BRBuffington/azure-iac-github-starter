@@ -159,13 +159,30 @@ def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -
     assert stg["sku"]["name"] == "Standard_ZRS"
     assert len(stg["name"]) == 24 and not stg["name"].endswith("eus")
 
-    foundry = by_type["Microsoft.CognitiveServices/accounts"][0]
-    assert foundry["properties"]["publicNetworkAccess"] == "Disabled"
-    assert foundry["properties"]["disableLocalAuth"] is True
-    assert foundry["properties"]["allowProjectManagement"] is True
+    #Thin-slice mode (`foundryHub` supplied): zero duplicate Foundry, Search, Cosmos, or ACA Env in workload RG
+    assert "Microsoft.CognitiveServices/accounts" not in by_type
+    assert "Microsoft.Search/searchServices" not in by_type
+    assert "Microsoft.DocumentDB/databaseAccounts" not in by_type
+    assert "Microsoft.App/managedEnvironments" not in by_type
 
     foundry_project = by_type["Microsoft.CognitiveServices/accounts/projects"][0]
     assert foundry_project["apiVersion"] == "2026-09-01"
+    assert "/resourceGroups/rg-coe-ai-hub01-prd-eus2/" in foundry_project["id"]
+
+    deployments = by_type["Microsoft.CognitiveServices/accounts/deployments"]
+    assert {d["name"].rsplit("/", 1)[-1] for d in deployments} == {
+        "credentialing-gpt-4.1",
+        "credentialing-gpt-4.1-mini",
+        "credentialing-text-embedding-3-small",
+    }
+    assert all(d["tags"]["ApplicationName"] == "credentialing" for d in deployments)
+    assert all(d["tags"]["CostCenter"] == "CC-1000-AI" for d in deployments)
+
+    caphost = by_type["Microsoft.CognitiveServices/accounts/projects/capabilityHosts"][0]
+    assert caphost["properties"]["capabilityHostKind"] == "Agents"
+    assert caphost["properties"]["storageConnections"] == ["stcoeaihub01prdeus2uj23h"]
+    assert caphost["properties"]["vectorStoreConnections"] == ["srch-coe-ai-hub01-prd-eus2-uj23h"]
+    assert caphost["properties"]["threadStorageConnections"] == ["cosno-coe-ai-hub01-prd-eus2-uj23h"]
 
     pg = by_type["Microsoft.DBforPostgreSQL/flexibleServers"][0]
     assert pg["properties"]["network"]["publicNetworkAccess"] == "Disabled"
@@ -178,10 +195,12 @@ def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -
     }
     assert "7f951dda-4ed3-4680-a7ca-43fe172d538d" in role_defs  # AcrPull on Shared ACR
     assert "3913510d-42f4-4e42-8a64-420c390055eb" in role_defs  # Monitoring Metrics Publisher
+    assert "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd" in role_defs  # Cognitive Services OpenAI User on Hub Foundry
+    assert "53ca6127-db72-4b80-b1b0-d745d6d5456d" in role_defs  # Azure AI User on Project
 
     # 3. Private Endpoints land in the Workload RG (`rg-coe-credentialing-prd-eus2`), NOT Network RG
     pes = by_type["Microsoft.Network/privateEndpoints"]
-    assert len(pes) >= 3
+    assert len(pes) == 2
     for pe in pes:
         assert "/resourceGroups/rg-coe-credentialing-prd-eus2/" in pe["id"], pe["id"]
 
@@ -200,6 +219,7 @@ def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -
             assert "keyVaultUrl" in secret and "value" not in secret, secret
         env_names = {e["name"] for e in app["properties"]["template"]["containers"][0]["env"]}
         assert "APPLICATIONINSIGHTS_AUTHENTICATION_STRING" in env_names
+        assert "AZURE_FOUNDRY_PROJECT_NAME" in env_names
         assert "2026-07-01" in app["properties"]["template"]["containers"][0]["image"]
 
 
@@ -269,7 +289,10 @@ def test_dev_hosted_agent_snapshot_and_deploy_stack_guards() -> None:
 def test_bicep_mcp_best_practices_and_elegance_contracts() -> None:
     bicep_files = sorted(STAMP_ROOT.rglob("*.bicep"))
     bicepparam_files = sorted(STAMP_ROOT.rglob("*.bicepparam"))
-    assert [p.name for p in (STAMP_ROOT / "modules").glob("*.bicep")] == ["spoke-subnets.bicep"]
+    assert sorted(p.name for p in (STAMP_ROOT / "modules").glob("*.bicep")) == [
+        "hub-project-slice.bicep",
+        "spoke-subnets.bicep",
+    ]
 
     resources_text = (STAMP_ROOT / "resources.bicep").read_text(encoding="utf-8")
     assert "br/public:avm/ptn/authorization/resource-role-assignment:0.1.2" in resources_text
@@ -319,6 +342,7 @@ def test_foundation_layout_and_sanitization() -> None:
         STAMP_ROOT / "types.bicep",
         STAMP_ROOT / "functions.bicep",
         STAMP_ROOT / "modules" / "spoke-subnets.bicep",
+        STAMP_ROOT / "modules" / "hub-project-slice.bicep",
         STAMP_ROOT / "configs" / "common.bicepparam",
         STAMP_ROOT / "configs" / "cred-eus2-dev.bicepparam",
         STAMP_ROOT / "configs" / "cred-eus2-dev.sub.bicepparam",

@@ -21,6 +21,8 @@ az bicep lint --file resources.bicep
 az bicep lint --file main.bicep
 az bicep build-params --file configs/hub01-eus2-prd.bicepparam --stdout >/dev/null
 az bicep build-params --file configs/gw01-eus2-prd.bicepparam --stdout >/dev/null
+cp tests/hub01-eus2-prd.snapshot.json configs/hub01-eus2-prd.snapshot.json
+trap 'rm -f configs/hub01-eus2-prd.snapshot.json' EXIT
 az bicep snapshot \
   --file configs/hub01-eus2-prd.bicepparam \
   --mode Validate \

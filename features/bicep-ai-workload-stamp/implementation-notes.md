@@ -1,5 +1,21 @@
 # Implementation Notes — Bicep AI Workload Stamp
 
+## 2026-12-07 — Shared Functional Foundry Hub Thin-Slice Mode (`foundryHub` + `modules/hub-project-slice.bicep`)
+
+- **3-Tier Separation (`Shared Platform` -> `Foundry Hub` -> `Thin Use-Case Slice`):**
+  Added optional `param foundryHub FoundryHubRefs?` and cross-RG helper
+  `modules/hub-project-slice.bicep` (`scope: resourceGroup(hubSubId, hubRg)`).
+  When `foundryHub` is supplied (`cred-eus2-uat`, `cred-eus2-prd`, `cred-eus2-prd.sub`),
+  the workload RG deploys zero duplicate Foundry accounts, AI Search services,
+  Cosmos DB accounts, or ACA Environments — keeping only the use-case UAMI,
+  App Insights, Key Vault, Storage, optional PostgreSQL Flexible Server, and
+  Container Apps on the Shared ACA Environment while provisioning `<workload>-proj`,
+  serialized `@batchSize(1)` `<workload>-<model>` deployments with per-use-case
+  TPM rate caps and FinOps tags, and an explicit project `capabilityHost` bound
+  to the Hub's shared Search, Cosmos DB, and Agent Blob Storage. Leaving
+  `foundryHub = null` (`cred-eus2-dev`) preserves dedicated-hub isolation when
+  Control, Billing, Quota, or Performance envelopes require a separate hub.
+
 ## 2026-12-01 — Architectural & Bicep `v0.46.1` Decisions (Staged Across Slices 1–3)
 
 - **Slice Rollout (`<= 800` prod LOC per PR):** Slice 1 ships `bicepconfig.json`,

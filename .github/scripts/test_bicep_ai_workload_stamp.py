@@ -294,6 +294,7 @@ def test_bicep_mcp_best_practices_and_elegance_contracts() -> None:
     bicepparam_files = sorted(STAMP_ROOT.rglob("*.bicepparam"))
     main_text = (STAMP_ROOT / "main.bicep").read_text(encoding="utf-8")
     assert "param budgetStartDate string = '${utcNow('yyyy-MM')}-01T00:00:00Z'" in main_text
+    assert "startDate: existingRgBudget.?properties.timePeriod.startDate ?? budgetStartDate" in main_text
     sub_bicepparam_files = sorted(STAMP_ROOT.rglob("*.sub.bicepparam"))
     hardcoded_budget_files = [
         path

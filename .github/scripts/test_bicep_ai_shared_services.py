@@ -163,6 +163,7 @@ def test_shared_aca_and_budget_defaults_are_contractual() -> None:
 
     main_content = (SHARED_ROOT / "main.bicep").read_text(encoding="utf-8")
     assert "param budgetStartDate string = '${utcNow('yyyy-MM')}-01T00:00:00Z'" in main_content
+    assert "startDate: existingRgBudget.?properties.timePeriod.startDate ?? budgetStartDate" in main_content
 
     hardcoded_budget_files = [
         pf.relative_to(REPO).as_posix()

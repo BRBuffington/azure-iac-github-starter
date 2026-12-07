@@ -39,9 +39,9 @@ type CarvedSubnetItem = {
   prefix: string
   @description('Optional ARM delegation service name (empty string for non-delegated subnets).')
   delegation: string
-  @description('Optional Network Security Group resource ID to preserve or attach on the subnet.')
+  @description('Optional Network Security Group resource ID to attach on the subnet (pass existing ID on re-apply to retain attachment).')
   networkSecurityGroupResourceId: string?
-  @description('Optional Route Table (UDR) resource ID to preserve or attach on the subnet.')
+  @description('Optional Route Table (UDR) resource ID to attach on the subnet (pass existing ID on re-apply to retain attachment).')
   routeTableResourceId: string?
 }
 

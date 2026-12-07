@@ -457,16 +457,79 @@
           }
         ]
       }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-prd-eus2",
+      "type": "Microsoft.App/managedEnvironments",
+      "name": "cae-coe-ai-platform-prd-eus2",
+      "apiVersion": "2026-01-01",
+      "location": "eastus2",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-platform",
+        "Environment": "Prod",
+        "Owner": "platform-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-platform-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "daprConfiguration": null,
+        "ingressConfiguration": null,
+        "kedaConfiguration": null,
+        "peerAuthentication": null,
+        "appLogsConfiguration": {
+          "destination": "log-analytics",
+          "logAnalyticsConfiguration": {
+            "customerId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2', '2025-02-01').customerId]",
+            "sharedKey": "[listKeys('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2', '2025-02-01').primarySharedKey]"
+          }
+        },
+        "daprAIConnectionString": "",
+        "daprAIInstrumentationKey": "",
+        "customDomainConfiguration": {
+          "certificatePassword": "",
+          "certificateValue": null,
+          "dnsSuffix": "",
+          "certificateKeyVaultProperties": null
+        },
+        "peerTrafficConfiguration": {
+          "encryption": {
+            "enabled": true
+          }
+        },
+        "publicNetworkAccess": "Disabled",
+        "vnetConfiguration": {
+          "internal": true,
+          "infrastructureSubnetId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2/subnets/snet-aca-prd",
+          "dockerBridgeCidr": "",
+          "platformReservedCidr": null,
+          "platformReservedDnsIP": null
+        },
+        "workloadProfiles": [
+          {
+            "name": "Consumption",
+            "workloadProfileType": "Consumption"
+          }
+        ],
+        "zoneRedundant": true,
+        "infrastructureResourceGroup": "ME_cae-coe-ai-platform-prd-eus2"
+      }
     }
   ],
   "diagnostics": [],
   "outputs": {
-    "logAnalyticsWorkspaceResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2",
     "containerRegistryLoginServer": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformprdeus2', '2025-06-01-preview').loginServer]",
-    "sharedContainerAppsEnvironmentResourceId": "",
-    "containerRegistryResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformprdeus2",
     "telemetrySinkStorageAccountResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.Storage/storageAccounts/stcoelogsinkprdeus2ahnuu",
-    "sharedPlatformRefs": "[createObject('logAnalyticsWorkspaceResourceId', '/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2', 'containerRegistryLoginServer', reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformprdeus2', '2025-06-01-preview').loginServer, 'containerRegistryResourceId', '/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformprdeus2', 'sharedContainerAppsEnvironmentResourceId', '', 'sharedAiGatewayUrl', '')]",
-    "nonAgentApimResourceId": ""
+    "sharedPlatformRefs": "[createObject('logAnalyticsWorkspaceResourceId', '/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2', 'containerRegistryLoginServer', reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformprdeus2', '2025-06-01-preview').loginServer, 'containerRegistryResourceId', '/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformprdeus2', 'sharedContainerAppsEnvironmentResourceId', '/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-prd-eus2', 'sharedAiGatewayUrl', '')]",
+    "sharedContainerAppsEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-prd-eus2",
+    "containerRegistryResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.ContainerRegistry/registries/crcoeplatformprdeus2",
+    "nonAgentApimResourceId": "",
+    "logAnalyticsWorkspaceResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2"
   }
 }

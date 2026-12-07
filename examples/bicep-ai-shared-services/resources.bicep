@@ -434,6 +434,12 @@ module sharedAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (cre
         name: 'Consumption'
         workloadProfileType: 'Consumption'
       }
+      ...(map(sharedAcaEnvironment.?dedicatedProfiles ?? [], wp => {
+        name: wp.name
+        workloadProfileType: wp.workloadProfileType
+        minimumCount: wp.minimumCount
+        maximumCount: wp.maximumCount
+      }))
     ]
     tags: allTags
     enableTelemetry: false

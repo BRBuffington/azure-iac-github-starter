@@ -12,9 +12,9 @@ Production-ready Azure Bicep reference for **Domain 1 (`RG #2`) — Shared AI Pl
    - Separates storage creation from rule activation via `telemetryExport.enableExportRule` (`false` in `dev` until source `App*` tables and subscription policy are verified; `true` once qualified).
 3. **Shared Premium Container Registry (`br/public:avm/res/container-registry/registry:0.13.3`):**
    - Disables admin users, anonymous pulls, and public network access (`publicNetworkAccess: 'Disabled'`), provisions a split-RG Private Endpoint (`resourceGroupResourceId: resourceGroup().id`) bound to Central Hub `privatelink.azurecr.io`, and enables **`azureADAuthenticationAsArmPolicyStatus: 'enabled'`** with `LegacyRegistryPermissions` so Container Apps User-Assigned Managed Identity `AcrPull` grants succeed over Private Link.
-4. **Optional Shared ACA Environment & Optional Non-Agent APIM (`null` by default):**
-   - Product stamps isolate their own ACA Environments by default (`sharedAcaEnvironment = null`), or can opt into a shared platform ACA Environment.
-   - `nonAgentApim` (`null` by default) is scoped strictly to multi-consumer **non-agent** REST APIs and is never auto-wired to `sharedPlatformRefs.sharedAiGatewayUrl` so Foundry agents connect directly to regional endpoints.
+4. **Centralized Shared ACA Environment (Default) & Optional Shared APIM:**
+   - Standardizes on one internal Workload-Profiles Container Apps Environment per tier (`sharedAcaEnvironment` enabled in `configs/platform-eus2-*.bicepparam`, `zoneRedundant: true` in `prd`, optional `dedicatedProfiles` for Envelope 4 Performance isolation) so thin use-case slices deploy apps without burning extra delegated subnets; dedicated-stamp callers can still set `sharedAcaEnvironment = null`.
+   - `nonAgentApim` (`null` by default) fronts model-only Gateway Hubs (`explicitSharedAiGatewayUrl`) or multi-consumer non-agent REST APIs while Foundry Agent runtimes connect directly to regional Agent Hubs.
 
 ## Dual Deployment Entrypoints
 

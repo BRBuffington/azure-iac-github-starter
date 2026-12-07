@@ -1,0 +1,694 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-prd-eus2-uj23h",
+      "type": "Microsoft.CognitiveServices/accounts",
+      "name": "aif-coe-ai-hub01-prd-eus2-uj23h",
+      "apiVersion": "2025-06-01",
+      "location": "eastus2",
+      "sku": {
+        "name": "S0"
+      },
+      "kind": "AIServices",
+      "identity": {
+        "type": "SystemAssigned",
+        "userAssignedIdentities": null
+      },
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-hub01",
+        "Environment": "Prod",
+        "Owner": "hub-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-hub01-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "allowProjectManagement": true,
+        "customSubDomainName": "aif-coe-ai-hub01-prd-eus2-uj23h",
+        "networkAcls": null,
+        "networkInjections": [
+          {
+            "scenario": "agent",
+            "subnetArmId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2/subnets/snet-agent-ai-hub01-prd",
+            "useMicrosoftManagedNetwork": false
+          }
+        ],
+        "publicNetworkAccess": "Disabled",
+        "allowedFqdnList": null,
+        "apiProperties": null,
+        "disableLocalAuth": true,
+        "encryption": null,
+        "migrationToken": null,
+        "restore": false,
+        "restrictOutboundNetworkAccess": true,
+        "userOwnedStorage": null,
+        "dynamicThrottlingEnabled": false
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-prd-eus2-uj23h/providers/Microsoft.Authorization/locks/lock-coe-ai-hub01-prd-eus2-stateful",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-coe-ai-hub01-prd-eus2-stateful",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-prd-eus2-uj23h/providers/Microsoft.Insights/diagnosticSettings/aif-coe-ai-hub01-prd-eus2-uj23h-diagnosticSettings",
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "name": "aif-coe-ai-hub01-prd-eus2-uj23h-diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "properties": {
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true,
+            "timeGrain": null
+          }
+        ],
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "category": null,
+            "enabled": true
+          }
+        ],
+        "storageAccountId": null,
+        "workspaceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2",
+        "eventHubAuthorizationRuleId": null,
+        "eventHubName": null,
+        "marketplacePartnerId": null,
+        "logAnalyticsDestinationType": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-aif-coe-ai-hub01-prd-eus2-uj23h",
+      "type": "Microsoft.Network/privateEndpoints",
+      "name": "pep-aif-coe-ai-hub01-prd-eus2-uj23h",
+      "apiVersion": "2024-10-01",
+      "location": "[coalesce(null(), reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2', '2020-06-01', 'Full').location)]",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-hub01",
+        "Environment": "Prod",
+        "Owner": "hub-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-hub01-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "applicationSecurityGroups": [],
+        "customDnsConfigs": [],
+        "customNetworkInterfaceName": "",
+        "ipConfigurations": [],
+        "manualPrivateLinkServiceConnections": [],
+        "privateLinkServiceConnections": [
+          {
+            "name": "aif-coe-ai-hub01-prd-eus2-uj23h-account-0",
+            "properties": {
+              "privateLinkServiceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-prd-eus2-uj23h",
+              "groupIds": [
+                "account"
+              ]
+            }
+          }
+        ],
+        "subnet": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2/subnets/snet-pe-prd"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-aif-coe-ai-hub01-prd-eus2-uj23h/providers/Microsoft.Authorization/locks/lock-coe-ai-hub01-prd-eus2-stateful",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-coe-ai-hub01-prd-eus2-stateful",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-aif-coe-ai-hub01-prd-eus2-uj23h/privateDnsZoneGroups/default",
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "name": "pep-aif-coe-ai-hub01-prd-eus2-uj23h/default",
+      "apiVersion": "2024-10-01",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "cognitiveservices",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.cognitiveservices.azure.com"
+            }
+          },
+          {
+            "name": "openai",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com"
+            }
+          },
+          {
+            "name": "aiservices",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.services.ai.azure.com"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Search/searchServices/srch-coe-ai-hub01-prd-eus2-uj23h",
+      "type": "Microsoft.Search/searchServices",
+      "name": "srch-coe-ai-hub01-prd-eus2-uj23h",
+      "apiVersion": "2025-05-01",
+      "location": "eastus2",
+      "sku": {
+        "name": "standard"
+      },
+      "identity": {
+        "type": "SystemAssigned",
+        "userAssignedIdentities": null
+      },
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-hub01",
+        "Environment": "Prod",
+        "Owner": "hub-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-hub01-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "authOptions": null,
+        "disableLocalAuth": true,
+        "encryptionWithCmk": {
+          "enforcement": "Unspecified"
+        },
+        "hostingMode": "Default",
+        "networkRuleSet": null,
+        "partitionCount": 1,
+        "replicaCount": 2,
+        "publicNetworkAccess": "disabled",
+        "semanticSearch": "standard",
+        "computeType": "Default",
+        "dataExfiltrationProtections": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Search/searchServices/srch-coe-ai-hub01-prd-eus2-uj23h/providers/Microsoft.Insights/diagnosticSettings/srch-coe-ai-hub01-prd-eus2-uj23h-diagnosticSettings",
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "name": "srch-coe-ai-hub01-prd-eus2-uj23h-diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "properties": {
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true,
+            "timeGrain": null
+          }
+        ],
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "category": null,
+            "enabled": true
+          }
+        ],
+        "storageAccountId": null,
+        "workspaceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2",
+        "eventHubAuthorizationRuleId": null,
+        "eventHubName": null,
+        "marketplacePartnerId": null,
+        "logAnalyticsDestinationType": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Search/searchServices/srch-coe-ai-hub01-prd-eus2-uj23h/providers/Microsoft.Authorization/locks/lock-coe-ai-hub01-prd-eus2-stateful",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-coe-ai-hub01-prd-eus2-stateful",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-srch-coe-ai-hub01-prd-eus2-uj23h",
+      "type": "Microsoft.Network/privateEndpoints",
+      "name": "pep-srch-coe-ai-hub01-prd-eus2-uj23h",
+      "apiVersion": "2025-05-01",
+      "location": "[coalesce(null(), reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2', '2020-06-01', 'Full').location)]",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-hub01",
+        "Environment": "Prod",
+        "Owner": "hub-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-hub01-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "applicationSecurityGroups": [],
+        "customDnsConfigs": [],
+        "customNetworkInterfaceName": "",
+        "ipConfigurations": [],
+        "manualPrivateLinkServiceConnections": [],
+        "privateLinkServiceConnections": [
+          {
+            "name": "srch-coe-ai-hub01-prd-eus2-uj23h-searchService-0",
+            "properties": {
+              "privateLinkServiceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Search/searchServices/srch-coe-ai-hub01-prd-eus2-uj23h",
+              "groupIds": [
+                "searchService"
+              ]
+            }
+          }
+        ],
+        "subnet": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2/subnets/snet-pe-prd"
+        },
+        "ipVersionType": "IPv4"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-srch-coe-ai-hub01-prd-eus2-uj23h/providers/Microsoft.Authorization/locks/lock-coe-ai-hub01-prd-eus2-stateful",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-coe-ai-hub01-prd-eus2-stateful",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-srch-coe-ai-hub01-prd-eus2-uj23h/privateDnsZoneGroups/default",
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "name": "pep-srch-coe-ai-hub01-prd-eus2-uj23h/default",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "privatelink.search.windows.net",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.search.windows.net"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-prd-eus2-uj23h",
+      "type": "Microsoft.DocumentDB/databaseAccounts",
+      "name": "cosno-coe-ai-hub01-prd-eus2-uj23h",
+      "apiVersion": "2026-04-01-preview",
+      "location": "eastus2",
+      "kind": "GlobalDocumentDB",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-hub01",
+        "Environment": "Prod",
+        "Owner": "hub-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-hub01-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "enableBurstCapacity": true,
+        "databaseAccountOfferType": "Standard",
+        "analyticalStorageConfiguration": null,
+        "defaultIdentity": "FirstPartyIdentity",
+        "keyVaultKeyUri": null,
+        "enablePartitionMerge": false,
+        "enablePerRegionPerPartitionAutoscale": false,
+        "capacityMode": "Provisioned",
+        "backupPolicy": {
+          "type": "Continuous",
+          "continuousModeProperties": {
+            "tier": "Continuous30Days"
+          }
+        },
+        "capabilities": [],
+        "minimalTlsVersion": "Tls12",
+        "capacity": {
+          "totalThroughputLimit": -1
+        },
+        "publicNetworkAccess": "Disabled",
+        "locations": [
+          {
+            "failoverPriority": 0,
+            "locationName": "eastus2",
+            "isZoneRedundant": true
+          }
+        ],
+        "disableLocalAuth": true,
+        "disableKeyBasedMetadataWriteAccess": true
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-prd-eus2-uj23h/providers/Microsoft.Authorization/locks/lock-coe-ai-hub01-prd-eus2-stateful",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-coe-ai-hub01-prd-eus2-stateful",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-prd-eus2-uj23h/providers/Microsoft.Insights/diagnosticSettings/cosno-coe-ai-hub01-prd-eus2-uj23h-diagnosticSettings",
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "name": "cosno-coe-ai-hub01-prd-eus2-uj23h-diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "properties": {
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true,
+            "timeGrain": null
+          }
+        ],
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "category": null,
+            "enabled": true
+          }
+        ],
+        "storageAccountId": null,
+        "workspaceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2",
+        "eventHubAuthorizationRuleId": null,
+        "eventHubName": null,
+        "marketplacePartnerId": null,
+        "logAnalyticsDestinationType": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-cosno-coe-ai-hub01-prd-eus2-uj23h-sql",
+      "type": "Microsoft.Network/privateEndpoints",
+      "name": "pep-cosno-coe-ai-hub01-prd-eus2-uj23h-sql",
+      "apiVersion": "2024-10-01",
+      "location": "[coalesce(null(), reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2', '2020-06-01', 'Full').location)]",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-hub01",
+        "Environment": "Prod",
+        "Owner": "hub-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-hub01-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "applicationSecurityGroups": [],
+        "customDnsConfigs": [],
+        "customNetworkInterfaceName": "",
+        "ipConfigurations": [],
+        "manualPrivateLinkServiceConnections": [],
+        "privateLinkServiceConnections": [
+          {
+            "name": "cosno-coe-ai-hub01-prd-eus2-uj23h-Sql-0",
+            "properties": {
+              "privateLinkServiceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-prd-eus2-uj23h",
+              "groupIds": [
+                "Sql"
+              ]
+            }
+          }
+        ],
+        "subnet": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2/subnets/snet-pe-prd"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-cosno-coe-ai-hub01-prd-eus2-uj23h-sql/providers/Microsoft.Authorization/locks/lock-coe-ai-hub01-prd-eus2-stateful",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-coe-ai-hub01-prd-eus2-stateful",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-cosno-coe-ai-hub01-prd-eus2-uj23h-sql/privateDnsZoneGroups/default",
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "name": "pep-cosno-coe-ai-hub01-prd-eus2-uj23h-sql/default",
+      "apiVersion": "2024-10-01",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "privatelink.documents.azure.com",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.documents.azure.com"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Storage/storageAccounts/stcoeaihub01prdeus2uj23h",
+      "type": "Microsoft.Storage/storageAccounts",
+      "name": "stcoeaihub01prdeus2uj23h",
+      "apiVersion": "2025-06-01",
+      "location": "eastus2",
+      "sku": {
+        "name": "Standard_ZRS"
+      },
+      "kind": "StorageV2",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-hub01",
+        "Environment": "Prod",
+        "Owner": "hub-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-hub01-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "allowSharedKeyAccess": false,
+        "defaultToOAuthAuthentication": false,
+        "allowCrossTenantReplication": false,
+        "allowedCopyScope": null,
+        "customDomain": {
+          "name": "",
+          "useSubDomainName": false
+        },
+        "dnsEndpointType": null,
+        "isLocalUserEnabled": false,
+        "encryption": {
+          "keySource": "Microsoft.Storage",
+          "services": {
+            "blob": {
+              "enabled": true
+            },
+            "file": {
+              "enabled": true
+            },
+            "table": {
+              "enabled": true,
+              "keyType": null
+            },
+            "queue": {
+              "enabled": true,
+              "keyType": null
+            }
+          },
+          "keyvaultproperties": null,
+          "identity": {
+            "userAssignedIdentity": null
+          },
+          "requireInfrastructureEncryption": true
+        },
+        "accessTier": "Hot",
+        "sasPolicy": null,
+        "supportsHttpsTrafficOnly": true,
+        "isSftpEnabled": false,
+        "isNfsV3Enabled": "",
+        "largeFileSharesState": "Disabled",
+        "minimumTlsVersion": "TLS1_2",
+        "networkAcls": {
+          "resourceAccessRules": null,
+          "defaultAction": "Deny",
+          "virtualNetworkRules": null,
+          "ipRules": null,
+          "bypass": "AzureServices"
+        },
+        "allowBlobPublicAccess": false,
+        "publicNetworkAccess": "Disabled",
+        "immutableStorageWithVersioning": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Storage/storageAccounts/stcoeaihub01prdeus2uj23h/providers/Microsoft.Insights/diagnosticSettings/stcoeaihub01prdeus2uj23h-diagnosticSettings",
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "name": "stcoeaihub01prdeus2uj23h-diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "properties": {
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true,
+            "timeGrain": null
+          }
+        ],
+        "storageAccountId": null,
+        "workspaceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2",
+        "eventHubAuthorizationRuleId": null,
+        "eventHubName": null,
+        "marketplacePartnerId": null,
+        "logAnalyticsDestinationType": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Storage/storageAccounts/stcoeaihub01prdeus2uj23h/providers/Microsoft.Authorization/locks/lock-coe-ai-hub01-prd-eus2-stateful",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-coe-ai-hub01-prd-eus2-stateful",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-stcoeaihub01prdeus2uj23h-blob",
+      "type": "Microsoft.Network/privateEndpoints",
+      "name": "pep-stcoeaihub01prdeus2uj23h-blob",
+      "apiVersion": "2024-10-01",
+      "location": "[coalesce(null(), reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2', '2020-06-01', 'Full').location)]",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-hub01",
+        "Environment": "Prod",
+        "Owner": "hub-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-hub01-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "applicationSecurityGroups": [],
+        "customDnsConfigs": [],
+        "customNetworkInterfaceName": "",
+        "ipConfigurations": [],
+        "manualPrivateLinkServiceConnections": [],
+        "privateLinkServiceConnections": [
+          {
+            "name": "stcoeaihub01prdeus2uj23h-blob-0",
+            "properties": {
+              "privateLinkServiceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Storage/storageAccounts/stcoeaihub01prdeus2uj23h",
+              "groupIds": [
+                "blob"
+              ]
+            }
+          }
+        ],
+        "subnet": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2/subnets/snet-pe-prd"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-stcoeaihub01prdeus2uj23h-blob/providers/Microsoft.Authorization/locks/lock-coe-ai-hub01-prd-eus2-stateful",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-coe-ai-hub01-prd-eus2-stateful",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-stcoeaihub01prdeus2uj23h-blob/privateDnsZoneGroups/default",
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "name": "pep-stcoeaihub01prdeus2uj23h-blob/default",
+      "apiVersion": "2024-10-01",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "privatelink.blob.core.windows.net",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Storage/storageAccounts/stcoeaihub01prdeus2uj23h/blobServices/default",
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "name": "stcoeaihub01prdeus2uj23h/default",
+      "apiVersion": "2025-01-01",
+      "properties": {
+        "automaticSnapshotPolicyEnabled": false,
+        "changeFeed": null,
+        "containerDeleteRetentionPolicy": {
+          "enabled": true,
+          "days": 7,
+          "allowPermanentDelete": false
+        },
+        "cors": null,
+        "defaultServiceVersion": null,
+        "deleteRetentionPolicy": {
+          "enabled": true,
+          "days": 6,
+          "allowPermanentDelete": null
+        },
+        "isVersioningEnabled": false,
+        "lastAccessTimeTrackingPolicy": "[if(and(not(equals(reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Storage/storageAccounts/stcoeaihub01prdeus2uj23h', '2025-01-01', 'full').kind, 'Storage')), empty(tryGet(reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Storage/storageAccounts/stcoeaihub01prdeus2uj23h', '2025-01-01', 'full'), 'extendedLocation'))), createObject('enable', parameters('lastAccessTimeTrackingPolicyEnabled'), 'name', if(equals(parameters('lastAccessTimeTrackingPolicyEnabled'), true()), 'AccessTimeTracking', null()), 'trackingGranularityInDays', if(equals(parameters('lastAccessTimeTrackingPolicyEnabled'), true()), 1, null())), null())]",
+        "restorePolicy": null
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "agentStorageResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Storage/storageAccounts/stcoeaihub01prdeus2uj23h",
+    "cosmosDbResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-prd-eus2-uj23h",
+    "foundryHubRefs": "[createObject('hubMode', 'agentHub', 'foundryAccountResourceId', '/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-prd-eus2-uj23h', 'foundryAccountName', 'aif-coe-ai-hub01-prd-eus2-uj23h', 'foundryEndpoint', reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-prd-eus2-uj23h', '2025-06-01').endpoint, 'aiSearchResourceId', '/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Search/searchServices/srch-coe-ai-hub01-prd-eus2-uj23h', 'cosmosDbResourceId', '/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-prd-eus2-uj23h', 'agentStorageResourceId', '/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Storage/storageAccounts/stcoeaihub01prdeus2uj23h', 'agentStorageBlobEndpoint', '')]",
+    "aiSearchResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.Search/searchServices/srch-coe-ai-hub01-prd-eus2-uj23h",
+    "foundryAccountResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-prd-eus2-uj23h",
+    "foundryEndpoint": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-prd-eus2-uj23h', '2025-06-01').endpoint]",
+    "foundryAccountName": "aif-coe-ai-hub01-prd-eus2-uj23h"
+  }
+}

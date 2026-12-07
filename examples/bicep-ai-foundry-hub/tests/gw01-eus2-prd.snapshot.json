@@ -1,0 +1,217 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-gw01-prd-eus2-frx2a",
+      "type": "Microsoft.CognitiveServices/accounts",
+      "name": "aif-coe-ai-gw01-prd-eus2-frx2a",
+      "apiVersion": "2025-06-01",
+      "location": "eastus2",
+      "sku": {
+        "name": "S0"
+      },
+      "kind": "AIServices",
+      "identity": {
+        "type": "SystemAssigned",
+        "userAssignedIdentities": null
+      },
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-gw01",
+        "Environment": "Prod",
+        "Owner": "hub-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-gw01-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "allowProjectManagement": true,
+        "customSubDomainName": "aif-coe-ai-gw01-prd-eus2-frx2a",
+        "networkAcls": null,
+        "networkInjections": null,
+        "publicNetworkAccess": "Disabled",
+        "allowedFqdnList": null,
+        "apiProperties": null,
+        "disableLocalAuth": true,
+        "encryption": null,
+        "migrationToken": null,
+        "restore": false,
+        "restrictOutboundNetworkAccess": true,
+        "userOwnedStorage": null,
+        "dynamicThrottlingEnabled": false
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-gw01-prd-eus2-frx2a/providers/Microsoft.Authorization/locks/lock-coe-ai-gw01-prd-eus2-stateful",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-coe-ai-gw01-prd-eus2-stateful",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-gw01-prd-eus2-frx2a/providers/Microsoft.Insights/diagnosticSettings/aif-coe-ai-gw01-prd-eus2-frx2a-diagnosticSettings",
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "name": "aif-coe-ai-gw01-prd-eus2-frx2a-diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "properties": {
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true,
+            "timeGrain": null
+          }
+        ],
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "category": null,
+            "enabled": true
+          }
+        ],
+        "storageAccountId": null,
+        "workspaceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-prd-eus2",
+        "eventHubAuthorizationRuleId": null,
+        "eventHubName": null,
+        "marketplacePartnerId": null,
+        "logAnalyticsDestinationType": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-gw01-prd-eus2-frx2a/deployments/gpt-4.1",
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "name": "aif-coe-ai-gw01-prd-eus2-frx2a/gpt-4.1",
+      "apiVersion": "2026-05-01",
+      "sku": {
+        "name": "DataZoneStandard",
+        "capacity": 60
+      },
+      "properties": {
+        "model": {
+          "format": "OpenAI",
+          "name": "gpt-4.1",
+          "version": "2025-04-14"
+        },
+        "raiPolicyName": null,
+        "versionUpgradeOption": null,
+        "modelProviderData": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-gw01-prd-eus2-frx2a/deployments/gpt-4.1-mini",
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "name": "aif-coe-ai-gw01-prd-eus2-frx2a/gpt-4.1-mini",
+      "apiVersion": "2026-05-01",
+      "sku": {
+        "name": "DataZoneStandard",
+        "capacity": 120
+      },
+      "properties": {
+        "model": {
+          "format": "OpenAI",
+          "name": "gpt-4.1-mini",
+          "version": "2025-04-14"
+        },
+        "raiPolicyName": null,
+        "versionUpgradeOption": null,
+        "modelProviderData": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-aif-coe-ai-gw01-prd-eus2-frx2a",
+      "type": "Microsoft.Network/privateEndpoints",
+      "name": "pep-aif-coe-ai-gw01-prd-eus2-frx2a",
+      "apiVersion": "2024-10-01",
+      "location": "[coalesce(null(), reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2', '2020-06-01', 'Full').location)]",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "ai-gw01",
+        "Environment": "Prod",
+        "Owner": "hub-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/ai-gw01-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "applicationSecurityGroups": [],
+        "customDnsConfigs": [],
+        "customNetworkInterfaceName": "",
+        "ipConfigurations": [],
+        "manualPrivateLinkServiceConnections": [],
+        "privateLinkServiceConnections": [
+          {
+            "name": "aif-coe-ai-gw01-prd-eus2-frx2a-account-0",
+            "properties": {
+              "privateLinkServiceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-gw01-prd-eus2-frx2a",
+              "groupIds": [
+                "account"
+              ]
+            }
+          }
+        ],
+        "subnet": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus2/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus2/subnets/snet-pe-prd"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-aif-coe-ai-gw01-prd-eus2-frx2a/providers/Microsoft.Authorization/locks/lock-coe-ai-gw01-prd-eus2-stateful",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-coe-ai-gw01-prd-eus2-stateful",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.Network/privateEndpoints/pep-aif-coe-ai-gw01-prd-eus2-frx2a/privateDnsZoneGroups/default",
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "name": "pep-aif-coe-ai-gw01-prd-eus2-frx2a/default",
+      "apiVersion": "2024-10-01",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "cognitiveservices",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.cognitiveservices.azure.com"
+            }
+          },
+          {
+            "name": "openai",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com"
+            }
+          },
+          {
+            "name": "aiservices",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.services.ai.azure.com"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "foundryAccountName": "aif-coe-ai-gw01-prd-eus2-frx2a",
+    "cosmosDbResourceId": "",
+    "aiSearchResourceId": "",
+    "foundryHubRefs": "[createObject('hubMode', 'gatewayHub', 'foundryAccountResourceId', '/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-gw01-prd-eus2-frx2a', 'foundryAccountName', 'aif-coe-ai-gw01-prd-eus2-frx2a', 'foundryEndpoint', reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-gw01-prd-eus2-frx2a', '2025-06-01').endpoint, 'aiSearchResourceId', '', 'cosmosDbResourceId', '', 'agentStorageResourceId', '', 'agentStorageBlobEndpoint', '')]",
+    "agentStorageResourceId": "",
+    "foundryAccountResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-gw01-prd-eus2-frx2a",
+    "foundryEndpoint": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-gw01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-gw01-prd-eus2-frx2a', '2025-06-01').endpoint]"
+  }
+}

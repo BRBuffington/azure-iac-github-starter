@@ -13,10 +13,12 @@ on:
       - "examples/foundry-agent-teams/**"
       - "examples/azure-ai-infrastructure/**"
       - "examples/bicep-ai-shared-services/**"
+      - "examples/bicep-ai-foundry-hub/**"
       - "examples/bicep-ai-workload-stamp/**"
       - ".github/scripts/test_foundry_agent_teams_options.py"
       - ".github/scripts/test_private_dns_option_separation.py"
       - ".github/scripts/test_bicep_ai_shared_services.py"
+      - ".github/scripts/test_bicep_ai_foundry_hub.py"
       - ".github/scripts/test_bicep_ai_workload_stamp.py"
       - "policy/**"
       - ".github/workflows/terraform-*.yml"
@@ -463,3 +465,33 @@ jobs:
       - name: Test Bicep shared services contracts and what-if guard
         run: python3 "${GITHUB_WORKSPACE}/.github/scripts/test_bicep_ai_shared_services.py"
 
+  validate-bicep-ai-foundry-hub:
+    name: validate-bicep-ai-foundry-hub
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Bicep CLI
+        shell: bash
+        run: az bicep install --version v0.49.2
+
+      - name: Format-check, lint, and compile Bicep Foundry hub templates
+        shell: bash
+        working-directory: examples/bicep-ai-foundry-hub
+        env:
+          AZURE_BICEP_CHECK_VERSION: "false"
+        run: |
+          set -euo pipefail
+          for f in types.bicep functions.bicep modules/spoke-subnets.bicep resources.bicep; do
+            az bicep format --file "$f" --newline-kind LF
+            az bicep lint --file "$f"
+            az bicep build --file "$f" --stdout >/dev/null
+          done
+          git diff --exit-code -- .
+
+      - name: Test Bicep Foundry hub contracts
+        run: python3 "${GITHUB_WORKSPACE}/.github/scripts/test_bicep_ai_foundry_hub.py"

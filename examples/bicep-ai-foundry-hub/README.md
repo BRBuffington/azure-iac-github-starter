@@ -1,0 +1,25 @@
+# Functional Foundry Hub Stamp (`bicep-ai-foundry-hub`)
+
+Production-ready Azure Bicep (`v0.49+`) reference for the **middle AI Hub tier** between [`../bicep-ai-shared-services/`](../bicep-ai-shared-services/) (`RG #2` Global Regional Platform) and [`../bicep-ai-workload-stamp/`](../bicep-ai-workload-stamp/) (`RG #3+` Thin Use-Case Slices).
+
+## Why Separate the Hub Tier?
+
+Rather than duplicating a Foundry `AIServices` account, `/24` delegated agent subnet, Dedicated S1+ Azure AI Search service, and Agent Cosmos DB account inside every single use case, this stamp establishes two reusable Hub modes governed by four intake envelopes (**Control**, **Billing**, **Quota**, and **Performance**):
+
+1. **`agentHub` (`hubMode = 'agentHub'`, default — e.g. `rg-coe-ai-hub01-prd-eus2`):**
+   - Deploys **one Foundry `AIServices` account** (`allowProjectManagement: true`, `disableLocalAuth: true`, `publicNetworkAccess: 'Disabled'`) injected into an exclusive `Microsoft.App/environments` agent subnet (`/24` recommended in production).
+   - Deploys **shared Hub Foundry IQ (`avm/res/search/search-service:0.13.1`)**, **shared Hub Agent Cosmos DB (`avm/res/document-db/database-account:0.21.2`)**, and **shared Hub Agent Blob Storage (`avm/res/storage/storage-account:0.33.3`)** once per functional hub (~`4` Private Endpoints total in `snet-pe`), with `CanNotDelete` locks in production.
+   - Emits a sealed `FoundryHubOutputs` object (`foundryHubRefs`) consumed by thin use-case slices, which add child Foundry Projects, per-use-case tagged and rate-capped model deployments, and project-scoped `capabilityHosts`.
+2. **`gatewayHub` (`hubMode = 'gatewayHub'` — e.g. `rg-coe-ai-gw01-prd-eus2`):**
+   - Deploys a **model-only Foundry `AIServices` account** (`networkInjections: null`) with `DataZoneStandard` model deployments and **zero** `/24` agent subnet, AI Search, Cosmos DB, or Agent Storage resources (~`1` Private Endpoint).
+   - Designed to sit behind Shared API Management (`bicep-ai-shared-services`) for applications that only need prompt/completion endpoints; when subscription/region TPM quota fills up, add another `gatewayHub` in a second subscription or region to the APIM backend pool with zero caller changes.
+
+## Validation
+
+```bash
+az bicep lint --file types.bicep
+az bicep lint --file functions.bicep
+az bicep lint --file modules/spoke-subnets.bicep
+az bicep lint --file resources.bicep
+az bicep build --file resources.bicep --stdout >/dev/null
+```

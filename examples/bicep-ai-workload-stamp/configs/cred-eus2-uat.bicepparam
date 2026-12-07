@@ -6,6 +6,7 @@ extends './common.bicepparam'
 import {
   buildHubPrivateDnsZones
   buildConventionPlatformIds
+  buildConventionHubRefs
 } from '../functions.bicep'
 
 var env = 'uat'
@@ -13,6 +14,7 @@ var region = 'eastus2'
 var uatSubId = '00000000-0000-0000-0000-000000000102'
 var hubDns = buildHubPrivateDnsZones('00000000-0000-0000-0000-000000000900', 'rg-connectivity-hub-eus2')
 var plat = buildConventionPlatformIds(uatSubId, 'coe', env, region)
+var hub01 = buildConventionHubRefs(uatSubId, 'coe', 'ai-hub01', env, region)
 
 param environmentName = env
 param enableStatefulDeleteLocks = false
@@ -35,9 +37,6 @@ param network = {
   postgresDelegatedSubnetResourceId: plat.postgresSubnetId
   keyVaultPrivateDnsZoneResourceId: hubDns.keyVault
   blobPrivateDnsZoneResourceId: hubDns.blob
-  cognitiveServicesPrivateDnsZoneResourceId: hubDns.cognitiveServices
-  openAiPrivateDnsZoneResourceId: hubDns.openAi
-  aiServicesPrivateDnsZoneResourceId: hubDns.aiServices
   postgresPrivateDnsZoneResourceId: hubDns.postgres
 }
 
@@ -47,6 +46,19 @@ param sharedPlatform = {
   containerRegistryResourceId: plat.containerRegistryResourceId
   sharedContainerAppsEnvironmentResourceId: plat.sharedAcaEnvId
   sharedAiGatewayUrl: plat.sharedAiGatewayUrl
+}
+
+param foundryHub = {
+  foundryAccountResourceId: hub01.foundryAccountResourceId
+  foundryEndpoint: hub01.foundryEndpoint
+  aiSearchResourceId: hub01.aiSearchResourceId
+  cosmosDbResourceId: hub01.cosmosDbResourceId
+  agentStorageResourceId: hub01.agentStorageResourceId
+  agentStorageBlobEndpoint: hub01.agentStorageBlobEndpoint
+}
+
+param hostedAgents = {
+  capabilityHostName: 'caphostproj'
 }
 
 param postgres = {

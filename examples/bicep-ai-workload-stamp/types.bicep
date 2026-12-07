@@ -120,14 +120,14 @@ type NetworkFoundationRefs = {
   @description('Private DNS Zone ID for privatelink.blob.core.windows.net.')
   blobPrivateDnsZoneResourceId: string
 
-  @description('Private DNS Zone ID for privatelink.cognitiveservices.azure.com.')
-  cognitiveServicesPrivateDnsZoneResourceId: string
+  @description('Optional Private DNS Zone ID for privatelink.cognitiveservices.azure.com (required when foundryHub == null).')
+  cognitiveServicesPrivateDnsZoneResourceId: string?
 
-  @description('Private DNS Zone ID for privatelink.openai.azure.com.')
-  openAiPrivateDnsZoneResourceId: string
+  @description('Optional Private DNS Zone ID for privatelink.openai.azure.com (required when foundryHub == null).')
+  openAiPrivateDnsZoneResourceId: string?
 
-  @description('Private DNS Zone ID for privatelink.services.ai.azure.com.')
-  aiServicesPrivateDnsZoneResourceId: string
+  @description('Optional Private DNS Zone ID for privatelink.services.ai.azure.com (required when foundryHub == null).')
+  aiServicesPrivateDnsZoneResourceId: string?
 
   @description('Optional Private DNS Zone ID for privatelink.postgres.database.azure.com (required when postgres != null).')
   postgresPrivateDnsZoneResourceId: string?
@@ -163,6 +163,29 @@ type SharedPlatformRefs = {
 
   @description('Optional Shared APIM AI Gateway base URL in RG #2 (passed as a plain config env var, never a hardcoded key).')
   sharedAiGatewayUrl: string?
+}
+
+@export()
+@sealed()
+@description('Shared Functional Foundry Hub references (`examples/bicep-ai-foundry-hub`). When supplied, the workload deploys as a thin use-case slice inside the existing Hub rather than creating a dedicated Foundry account, AI Search, or Cosmos DB.')
+type FoundryHubRefs = {
+  @description('Hub Foundry AIServices account ARM resource ID (`/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.CognitiveServices/accounts/<name>`).')
+  foundryAccountResourceId: string
+
+  @description('Hub Foundry endpoint URL.')
+  foundryEndpoint: string
+
+  @description('Optional Shared Hub AI Search ARM resource ID (required when `hostedAgents != null` on a shared Agent Hub).')
+  aiSearchResourceId: string?
+
+  @description('Optional Shared Hub Agent Cosmos DB ARM resource ID (required when `hostedAgents != null` on a shared Agent Hub).')
+  cosmosDbResourceId: string?
+
+  @description('Optional Shared Hub Agent Blob Storage ARM resource ID (required when `hostedAgents != null` on a shared Agent Hub).')
+  agentStorageResourceId: string?
+
+  @description('Optional Shared Hub Agent Blob Storage primary endpoint URL.')
+  agentStorageBlobEndpoint: string?
 }
 
 @export()
@@ -240,6 +263,9 @@ type ContainerWorkloadSpec = {
 
   @description('Target container HTTP port when ingress is enabled; omit/null for background workers.')
   targetPort: int?
+
+  @description('Optional Container Apps workload profile name (e.g. `Consumption` or a Dedicated `D4`/`E4` profile configured on the Shared ACA Environment).')
+  workloadProfileName: string?
 
   @description('Additional non-secret environment variables.')
   envVars: PlainEnvVar[]?

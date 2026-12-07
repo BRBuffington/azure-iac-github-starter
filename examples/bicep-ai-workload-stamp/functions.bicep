@@ -126,4 +126,30 @@ func buildConventionPlatformIds(spokeSubscriptionId string, orgPrefix string, en
   containerRegistryLoginServer: toLower('cr${replace(orgPrefix, '-', '')}platform${environmentName}${resolveRegionShort(location, '')}.azurecr.io')
   sharedAiGatewayUrl: toLower('https://apim-${orgPrefix}-ai-gateway-${environmentName}-${resolveRegionShort(location, '')}.azure-api.net')
 }
+
+@export()
+@description('Derives deterministic Shared Agent Hub (`examples/bicep-ai-foundry-hub`) resource IDs and endpoints from `spokeSubId` + `orgPrefix` + `hubName` + `env` + `location`.')
+func buildConventionHubRefs(
+  spokeSubscriptionId string,
+  orgPrefix string,
+  hubName string,
+  environmentName string,
+  location string
+) {
+  hubRg: string
+  foundryAccountResourceId: string
+  foundryEndpoint: string
+  aiSearchResourceId: string
+  cosmosDbResourceId: string
+  agentStorageResourceId: string
+  agentStorageBlobEndpoint: string
+} => {
+  hubRg: 'rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}'
+  foundryAccountResourceId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.CognitiveServices/accounts/${take(cafResourceName('aif', orgPrefix, hubName, environmentName, resolveRegionShort(location, '')), 58)}-${toLower(substring(uniqueString('${spokeSubscriptionId}/rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}/${hubName}'), 0, 5))}'
+  foundryEndpoint: 'https://${take(cafResourceName('aif', orgPrefix, hubName, environmentName, resolveRegionShort(location, '')), 58)}-${toLower(substring(uniqueString('${spokeSubscriptionId}/rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}/${hubName}'), 0, 5))}.cognitiveservices.azure.com/'
+  aiSearchResourceId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.Search/searchServices/${take(cafResourceName('srch', orgPrefix, hubName, environmentName, resolveRegionShort(location, '')), 54)}-${toLower(substring(uniqueString('${spokeSubscriptionId}/rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}/${hubName}'), 0, 5))}'
+  cosmosDbResourceId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.DocumentDB/databaseAccounts/${take(cafResourceName('cosno', orgPrefix, hubName, environmentName, resolveRegionShort(location, '')), 38)}-${toLower(substring(uniqueString('${spokeSubscriptionId}/rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}/${hubName}'), 0, 5))}'
+  agentStorageResourceId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.Storage/storageAccounts/${cafCompactUniqueName('st', orgPrefix, hubName, environmentName, resolveRegionShort(location, ''), '${spokeSubscriptionId}/rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}/${hubName}', 24)}'
+  agentStorageBlobEndpoint: 'https://${cafCompactUniqueName('st', orgPrefix, hubName, environmentName, resolveRegionShort(location, ''), '${spokeSubscriptionId}/rg-${orgPrefix}-${hubName}-${environmentName}-${resolveRegionShort(location, '')}/${hubName}', 24)}.blob.core.windows.net/'
+}
 #restore-diagnostics no-hardcoded-env-urls

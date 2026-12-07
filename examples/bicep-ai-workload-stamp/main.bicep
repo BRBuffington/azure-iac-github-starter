@@ -20,6 +20,7 @@ import {
   GovernanceTags
   NetworkFoundationRefs
   SharedPlatformRefs
+  FoundryHubRefs
   FoundryModelDeploymentSpec
   ContainerWorkloadSpec
   PostgresWorkloadSpec
@@ -72,6 +73,9 @@ param network NetworkFoundationRefs
 
 @description('Shared AI Platform references (RG #2).')
 param sharedPlatform SharedPlatformRefs
+
+@description('Optional Shared Functional Foundry Hub (`examples/bicep-ai-foundry-hub`) for thin use-case slices.')
+param foundryHub FoundryHubRefs?
 
 @description('Foundry project name.')
 param foundryProjectName string = '${workloadName}-proj'
@@ -147,6 +151,7 @@ module workload './resources.bicep' = {
     modifiedBy: modifiedBy
     network: network
     sharedPlatform: sharedPlatform
+    foundryHub: foundryHub
     foundryProjectName: foundryProjectName
     foundryModels: foundryModels
     enableStatefulDeleteLocks: enableStatefulDeleteLocks

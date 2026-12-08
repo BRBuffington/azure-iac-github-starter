@@ -101,16 +101,17 @@ jobs:
             az bicep lint --file "$f"
             az bicep build --file "$f" --stdout >/dev/null
           done
-          for p in configs/common.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
+          for p in configs/common.bicepparam configs/cred-eus-dev.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
             az bicep format --file "$p" --newline-kind LF
           done
           git diff --exit-code -- .
-          for p in configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
+          for p in configs/cred-eus-dev.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
             az bicep build-params --file "$p" --stdout >/dev/null
           done
           cp tests/cred-eus2-prd.snapshot.json configs/cred-eus2-prd.snapshot.json
           cp tests/cred-eus2-dev.snapshot.json configs/cred-eus2-dev.snapshot.json
-          trap 'rm -f configs/cred-eus2-prd.snapshot.json configs/cred-eus2-dev.snapshot.json' EXIT
+          cp tests/cred-eus-dev.snapshot.json configs/cred-eus-dev.snapshot.json
+          trap 'rm -f configs/cred-eus2-prd.snapshot.json configs/cred-eus2-dev.snapshot.json configs/cred-eus-dev.snapshot.json' EXIT
           az bicep snapshot \
             --file configs/cred-eus2-prd.bicepparam \
             --mode Validate \
@@ -118,6 +119,14 @@ jobs:
             --subscription-id 00000000-0000-0000-0000-000000000103 \
             --resource-group rg-coe-credentialing-prd-eus2 \
             --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+          az bicep snapshot \
+            --file configs/cred-eus-dev.bicepparam \
+            --mode Validate \
+            --deployment-name cred-eus-dev \
+            --subscription-id 00000000-0000-0000-0000-000000000101 \
+            --resource-group rg-coe-credentialing-dev-eus \
+            --location eastus \
             --tenant-id 00000000-0000-0000-0000-000000000001
           az bicep snapshot \
             --file configs/cred-eus2-dev.bicepparam \
@@ -157,16 +166,17 @@ jobs:
             az bicep lint --file "$f"
             az bicep build --file "$f" --stdout >/dev/null
           done
-          for p in configs/common.bicepparam configs/platform-eus2-dev.bicepparam configs/platform-eus2-dev.sub.bicepparam configs/platform-eus2-uat.bicepparam configs/platform-eus2-prd.bicepparam configs/platform-eus2-prd.sub.bicepparam; do
+          for p in configs/common.bicepparam configs/platform-eus-dev.bicepparam configs/platform-eus2-dev.bicepparam configs/platform-eus2-dev.sub.bicepparam configs/platform-eus2-uat.bicepparam configs/platform-eus2-prd.bicepparam configs/platform-eus2-prd.sub.bicepparam; do
             az bicep format --file "$p" --newline-kind LF
           done
           git diff --exit-code -- .
-          for p in configs/platform-eus2-dev.bicepparam configs/platform-eus2-dev.sub.bicepparam configs/platform-eus2-uat.bicepparam configs/platform-eus2-prd.bicepparam configs/platform-eus2-prd.sub.bicepparam; do
+          for p in configs/platform-eus-dev.bicepparam configs/platform-eus2-dev.bicepparam configs/platform-eus2-dev.sub.bicepparam configs/platform-eus2-uat.bicepparam configs/platform-eus2-prd.bicepparam configs/platform-eus2-prd.sub.bicepparam; do
             az bicep build-params --file "$p" --stdout >/dev/null
           done
           cp tests/platform-eus2-prd.snapshot.json configs/platform-eus2-prd.snapshot.json
           cp tests/platform-eus2-dev.snapshot.json configs/platform-eus2-dev.snapshot.json
-          trap 'rm -f configs/platform-eus2-prd.snapshot.json configs/platform-eus2-dev.snapshot.json' EXIT
+          cp tests/platform-eus-dev.snapshot.json configs/platform-eus-dev.snapshot.json
+          trap 'rm -f configs/platform-eus2-prd.snapshot.json configs/platform-eus2-dev.snapshot.json configs/platform-eus-dev.snapshot.json' EXIT
           az bicep snapshot \
             --file configs/platform-eus2-prd.bicepparam \
             --mode Validate \
@@ -174,6 +184,14 @@ jobs:
             --subscription-id 00000000-0000-0000-0000-000000000103 \
             --resource-group rg-coe-ai-platform-prd-eus2 \
             --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+          az bicep snapshot \
+            --file configs/platform-eus-dev.bicepparam \
+            --mode Validate \
+            --deployment-name platform-eus-dev \
+            --subscription-id 00000000-0000-0000-0000-000000000101 \
+            --resource-group rg-coe-ai-platform-dev-eus \
+            --location eastus \
             --tenant-id 00000000-0000-0000-0000-000000000001
           az bicep snapshot \
             --file configs/platform-eus2-dev.bicepparam \
@@ -213,17 +231,18 @@ jobs:
             az bicep lint --file "$f"
             az bicep build --file "$f" --stdout >/dev/null
           done
-          for p in configs/common.bicepparam configs/hub01-eus2-dev.bicepparam configs/hub01-eus2-prd.bicepparam configs/hub01-eus2-prd.sub.bicepparam configs/gw01-eus2-prd.bicepparam; do
+          for p in configs/common.bicepparam configs/hub01-eus-dev.bicepparam configs/hub01-eus2-dev.bicepparam configs/hub01-eus2-prd.bicepparam configs/hub01-eus2-prd.sub.bicepparam configs/gw01-eus2-prd.bicepparam; do
             az bicep format --file "$p" --newline-kind LF
           done
           git diff --exit-code -- .
-          for p in configs/hub01-eus2-dev.bicepparam configs/hub01-eus2-prd.bicepparam configs/hub01-eus2-prd.sub.bicepparam configs/gw01-eus2-prd.bicepparam; do
+          for p in configs/hub01-eus-dev.bicepparam configs/hub01-eus2-dev.bicepparam configs/hub01-eus2-prd.bicepparam configs/hub01-eus2-prd.sub.bicepparam configs/gw01-eus2-prd.bicepparam; do
             az bicep build-params --file "$p" --stdout >/dev/null
           done
           cp tests/hub01-eus2-prd.snapshot.json configs/hub01-eus2-prd.snapshot.json
           cp tests/hub01-eus2-dev.snapshot.json configs/hub01-eus2-dev.snapshot.json
+          cp tests/hub01-eus-dev.snapshot.json configs/hub01-eus-dev.snapshot.json
           cp tests/gw01-eus2-prd.snapshot.json configs/gw01-eus2-prd.snapshot.json
-          trap 'rm -f configs/hub01-eus2-prd.snapshot.json configs/hub01-eus2-dev.snapshot.json configs/gw01-eus2-prd.snapshot.json' EXIT
+          trap 'rm -f configs/hub01-eus2-prd.snapshot.json configs/hub01-eus2-dev.snapshot.json configs/gw01-eus2-prd.snapshot.json configs/hub01-eus-dev.snapshot.json' EXIT
           az bicep snapshot \
             --file configs/hub01-eus2-prd.bicepparam \
             --mode Validate \
@@ -231,6 +250,14 @@ jobs:
             --subscription-id 00000000-0000-0000-0000-000000000103 \
             --resource-group rg-coe-ai-hub01-prd-eus2 \
             --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+          az bicep snapshot \
+            --file configs/hub01-eus-dev.bicepparam \
+            --mode Validate \
+            --deployment-name hub01-eus-dev \
+            --subscription-id 00000000-0000-0000-0000-000000000101 \
+            --resource-group rg-coe-ai-hub01-dev-eus \
+            --location eastus \
             --tenant-id 00000000-0000-0000-0000-000000000001
           az bicep snapshot \
             --file configs/hub01-eus2-dev.bicepparam \

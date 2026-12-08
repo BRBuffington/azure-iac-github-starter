@@ -15,6 +15,26 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### Use East US reference configurations without moving connectivity ownership
+
+The four-root catalog is `bicep-ai-spoke-network` (RG #1, connectivity),
+`bicep-ai-shared-services` (RG #2, regional platform), `bicep-ai-foundry-hub`
+(Hub RG, Foundry and shared agent stores), and `bicep-ai-workload-stamp`
+(RG #3, per use case).
+
+`platform-eus-dev` and `hub01-eus-dev` use pre-provisioned East US subnet IDs;
+`cred-eus-dev` carves subnets on a separate workload spoke, joins Hub 01, and
+uses a local Consumption ACA environment and Entra-only Burstable PostgreSQL 18.
+The connectivity hub stays in East US 2; per-zone IDs support phased DNS
+consolidation without encoding a resource move. Snapshots do not prove regional
+capacity, connectivity, or migration continuity.
+
+Pass `--approved-supernet <CIDR>` and/or `--reserved-cidrs-file <FILE>` to
+`scripts/deploy-stack.sh` or `scripts/guard_whatif.py`. The file accepts a JSON
+array of CIDR strings or one CIDR per line with `#` comments. The guard checks
+visible VNet/subnet Create and Modify prefixes and always rejects Foundry-reserved
+ranges on agent subnets. It does not discover live reservations or verify peering.
+
 ### 2026-12-08 — Own AI spoke addressing in a separate connectivity stamp
 `examples/bicep-ai-spoke-network/` owns RG #1 networking and emits a typed VNet/subnet ID handoff. Use one approved `/21` for deterministic portfolio carving or governed AVNM IPAM allocation for dedicated spokes, never both. The what-if gate checks visible CIDRs; the network owner must separately verify pool reservations and actual IPAM allocations before routing or workload attachment.
 

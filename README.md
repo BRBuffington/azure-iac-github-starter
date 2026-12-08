@@ -55,6 +55,23 @@ names, and you have a working, opinionated pipeline on day one.
 | `docs/llm-council.md` | The advisory multi-model PR-review council: how it works, provider config (GitHub Models / Azure OpenAI / OpenAI / Anthropic), advisory→required-gate promotion, and the data-governance note for regulated repos. |
 | `docs/state-migration-runbook.md` | Step-by-step for the flat → per-config state migration. |
 
+## East US AI Bicep catalog
+
+The four-root catalog is `bicep-ai-spoke-network` (RG #1, connectivity),
+`bicep-ai-shared-services` (RG #2, regional platform), `bicep-ai-foundry-hub`
+(Hub RG, Foundry and shared agent stores), and `bicep-ai-workload-stamp`
+(RG #3, per use case).
+
+The East US dev references are
+[`platform-eus-dev`](examples/bicep-ai-shared-services/configs/platform-eus-dev.bicepparam),
+[`hub01-eus-dev`](examples/bicep-ai-foundry-hub/configs/hub01-eus-dev.bicepparam), and
+[`cred-eus-dev`](examples/bicep-ai-workload-stamp/configs/cred-eus-dev.bicepparam).
+They assume pre-provisioned connectivity, with East US spokes globally peered
+to an East US 2 hub. Offline snapshots validate the resource shape, not live
+connectivity or capacity. The roots' `scripts/deploy-stack.sh` pass optional
+`--approved-supernet <CIDR>` and `--reserved-cidrs-file <FILE>` to
+`guard_whatif.py` to check visible proposed network prefixes.
+
 ## The decisions this repo encodes (one-liners — full rationale + citations in `docs/`)
 
 1. **Runners: private and ephemeral, with an explicit ownership choice.** Use

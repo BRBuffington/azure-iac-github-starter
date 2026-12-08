@@ -26,6 +26,7 @@ EXCLUDED_PRINCIPALS=""
 EXCLUDED_ACTIONS=""
 ALLOW_DELETE="false"
 APPLY="false"
+GUARD_FLAGS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -39,6 +40,9 @@ while [[ $# -gt 0 ]]; do
     --action-on-unmanage) ACTION_ON_UNMANAGE="$2"; shift 2 ;;
     --deny-settings-excluded-principals|--excluded-principals) EXCLUDED_PRINCIPALS="$2"; shift 2 ;;
     --deny-settings-excluded-actions|--excluded-actions) EXCLUDED_ACTIONS="$2"; shift 2 ;;
+    --approved-supernet|--reserved-cidrs-file)
+      if [[ $# -lt 2 || "$2" == --* ]]; then echo "$1 requires a value" >&2; exit 2; fi
+      GUARD_FLAGS+=("$1" "$2"); shift 2 ;;
     --allow-delete) ALLOW_DELETE="true"; shift ;;
     --apply) APPLY="true"; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
@@ -46,7 +50,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$SUBSCRIPTION" || -z "$PARAM_FILE" || -z "$STACK_NAME" || -z "$SCOPE" || -z "$DENY_MODE" || -z "$ACTION_ON_UNMANAGE" ]]; then
-  echo "Usage: $0 --subscription <sub-id> --stack-name <name> --parameters <file.bicepparam> --scope rg|sub --deny-mode none|denyDelete|denyWriteAndDelete --action-on-unmanage detachAll|deleteResources|deleteAll [--resource-group <rg>] [--deny-settings-excluded-principals <group-oid1,group-oid2>] [--deny-settings-excluded-actions <action1,action2>] [--allow-delete] [--apply]" >&2
+  echo "Usage: $0 --subscription <sub-id> --stack-name <name> --parameters <file.bicepparam> --scope rg|sub --deny-mode none|denyDelete|denyWriteAndDelete --action-on-unmanage detachAll|deleteResources|deleteAll [--resource-group <rg>] [--deny-settings-excluded-principals <group-oid1,group-oid2>] [--deny-settings-excluded-actions <action1,action2>] [--allow-delete] [--approved-supernet <CIDR>] [--reserved-cidrs-file <file>] [--apply]" >&2
   exit 2
 fi
 
@@ -97,7 +101,6 @@ PYTHON_BIN="$(command -v python3 || command -v python)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TEMPLATE_FILE="${ROOT_DIR}/resources.bicep"
-GUARD_FLAGS=()
 
 if [[ "$SCOPE" == "sub" ]]; then
   TEMPLATE_FILE="${ROOT_DIR}/main.bicep"

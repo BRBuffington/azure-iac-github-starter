@@ -60,3 +60,26 @@ Recommended environment controls:
 - **OIDC prerequisite:** Delegate `Microsoft.Authorization/roleAssignments/write` to the deploying OIDC identity at the assignment scopes, with [Azure ABAC conditions](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-overview) limiting it to approved non-admin runtime and data roles. This is separate from the permission to deploy resources. Key Vaults in this architecture use `enableRbacAuthorization: true`; their data-plane grants must be provisioned by RBAC, not access policies. The hub does not provision a vault, but provisioners that also deploy the workload must be authorized for its vault grants.
 
 The what-if guard fails on malformed or failed envelopes, Resource Group or parent-VNet deletions, and non-cosmetic parent-VNet property changes. Child subnet writes and `etag` changes are allowed, and every result reports `unsupported_count` so unexpanded entries remain visible.
+
+## East US (`eus`) development reference
+
+The four-root catalog is `bicep-ai-spoke-network` (RG #1, connectivity),
+`bicep-ai-shared-services` (RG #2, regional platform), `bicep-ai-foundry-hub`
+(Hub RG, Foundry and shared agent stores), and `bicep-ai-workload-stamp`
+(RG #3, per use case).
+
+[`hub01-eus-dev`](configs/hub01-eus-dev.bicepparam) consumes pre-provisioned
+PE and exclusive Hub 01 agent subnets on the East US spoke, with a dedicated
+Standard AI Search service for the shared hub. During a phased DNS migration,
+Blob, Search, and Cosmos SQL zones remain in `rg-connectivity-hub-eus2`;
+Cognitive Services points to `rg-coe-legacy-ai-prd-eus2`, and OpenAI and AI
+Services point to `rg-coe-legacy-ai-uat-eus2`. Before an `az resource move`
+into the connectivity RG, validate move eligibility, zone links, and resolver
+continuity, then update the IDs; the sample does not move zones or guarantee
+zero downtime. Check regional SKU, model, and Hosted Agents quota before deployment.
+
+Pass `--approved-supernet <CIDR>` and/or `--reserved-cidrs-file <FILE>` to
+`scripts/deploy-stack.sh` or `scripts/guard_whatif.py`. The file accepts a JSON
+array of CIDR strings or one CIDR per line with `#` comments. The guard checks
+visible VNet/subnet Create and Modify prefixes and always rejects Foundry-reserved
+ranges on agent subnets. It does not discover live reservations or verify peering.

@@ -196,6 +196,13 @@ def test_deployment_stack_runner_contract() -> None:
     assert "--no-pretty-print |" in content
     assert "guard_whatif.py" in content
     assert "# ====" not in content
+    ls_stage = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "--stage", "--", "examples/bicep-ai-foundry-hub/scripts/deploy-stack.sh"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert ls_stage.startswith("100755 "), f"Expected executable mode 100755 on deploy-stack.sh, got: {ls_stage!r}"
 
 
 def _find_bicep_cli() -> list[str]:

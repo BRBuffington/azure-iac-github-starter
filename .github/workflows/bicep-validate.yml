@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - "examples/foundry-agent-teams/standard-private-bicep/**"
+      - "examples/bicep-ai-spoke-network/**"
       - "examples/bicep-ai-shared-services/**"
       - "examples/bicep-ai-foundry-hub/**"
       - "examples/bicep-ai-workload-stamp/**"
       - ".github/scripts/test_foundry_agent_teams_bicep.py"
       - ".github/scripts/test_foundry_agent_teams_bicep.ps1"
+      - ".github/scripts/test_bicep_ai_spoke_network.py"
       - ".github/scripts/test_bicep_ai_shared_services.py"
       - ".github/scripts/test_bicep_ai_foundry_hub.py"
       - ".github/scripts/test_bicep_ai_workload_stamp.py"
@@ -249,3 +251,37 @@ jobs:
 
       - name: Test Bicep Foundry hub contracts
         run: python3 "${GITHUB_WORKSPACE}/.github/scripts/test_bicep_ai_foundry_hub.py"
+
+  validate-bicep-ai-spoke-network:
+    name: validate-bicep-ai-spoke-network
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Bicep CLI
+        run: az bicep install --version v0.49.2
+
+      - name: Format, lint, and build spoke sources
+        working-directory: examples/bicep-ai-spoke-network
+        run: |
+          set -euo pipefail
+          bicep="$HOME/.azure/bin/bicep"
+          for f in ./*.bicep configs/*.bicepparam; do
+            "$bicep" format "$f" --newline-kind LF
+          done
+          git diff --exit-code -- .
+          for f in ./*.bicep; do
+            "$bicep" lint "$f"
+            "$bicep" build "$f" --stdout >/dev/null
+          done
+          for f in configs/*.bicepparam; do
+            "$bicep" build-params "$f" --stdout >/dev/null
+          done
+          bash -n scripts/deploy-stack.sh
+
+      - name: Validate offline snapshots and test the CIDR guard
+        run: python3 .github/scripts/test_bicep_ai_spoke_network.py

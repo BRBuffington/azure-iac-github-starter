@@ -3,7 +3,7 @@
 set -euo pipefail
 
 scope=rg subscription= resource_group= location=eastus stack= parameters=
-deny_mode=none unmanage=detachAll apply=false allow_delete=false
+deny_mode= unmanage=detachAll apply=false allow_delete=false
 principal_list=() action_list=() guard=(--allow-vnet-create)
 
 usage() {
@@ -36,7 +36,8 @@ while (($#)); do
 done
 
 [[ -n "$subscription" && -n "$stack" && -f "$parameters" ]] || usage
-[[ "$deny_mode" == none || "$deny_mode" == denyDelete || "$deny_mode" == denyWriteAndDelete ]] || usage
+[[ -z "$deny_mode" || "$deny_mode" == none || "$deny_mode" == denyDelete || "$deny_mode" == denyWriteAndDelete ]] || usage
+[[ "$apply" != true || -n "$deny_mode" ]] || { echo '--apply requires an explicit --deny-mode (none, denyDelete, or denyWriteAndDelete).' >&2; exit 2; }
 [[ "$unmanage" == detachAll || "$unmanage" == deleteResources || "$unmanage" == deleteAll ]] || usage
 [[ "$unmanage" == detachAll || "$allow_delete" == true ]] || { echo 'Unmanage deletes require --allow-delete and separate stack review.' >&2; exit 2; }
 (( ${#principal_list[@]} <= 5 && ${#action_list[@]} <= 200 )) || { echo 'Too many deny exclusions; consolidate principals into Entra groups.' >&2; exit 2; }

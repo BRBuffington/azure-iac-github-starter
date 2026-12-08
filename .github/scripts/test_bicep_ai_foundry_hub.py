@@ -375,7 +375,63 @@ def test_bicep_best_practices_and_client_sanitization() -> None:
         assert internal_jargon not in hub_only, f"Internal comparison jargon leaked: {internal_jargon}"
 
 
+def test_eastus_hub_uses_preprovisioned_subnets_and_split_dns() -> None:
+    by_type = _load_snapshot("hub01-eus-dev.snapshot.json")
+    account, = by_type["Microsoft.CognitiveServices/accounts"]
+    search, = by_type["Microsoft.Search/searchServices"]
+    assert account["location"] == search["location"] == "eastus"
+    assert account["name"].startswith("aif-coe-ai-hub01-dev-eus-")
+    assert search["sku"]["name"] == "standard"
+    assert "Microsoft.Network/virtualNetworks/subnets" not in by_type
+    subnet = account["properties"]["networkInjections"][0]["subnetArmId"]
+    assert subnet.endswith("/virtualNetworks/vnet-coe-spoke-dev-eus/subnets/snet-agent-ai-hub01-dev")
+    endpoints = by_type["Microsoft.Network/privateEndpoints"]
+    assert len(endpoints) == 4
+    assert all(r["properties"]["subnet"]["id"].endswith("/vnet-coe-spoke-dev-eus/subnets/snet-pe-dev") for r in endpoints)
+    zones = {
+        dns_id.rsplit("/", 1)[1]: dns_id.split("/")[4]
+        for row in by_type["Microsoft.Network/privateEndpoints/privateDnsZoneGroups"]
+        for item in row["properties"]["privateDnsZoneConfigs"]
+        if (dns_id := item["properties"]["privateDnsZoneId"])
+    }
+    assert zones == {
+        "privatelink.blob.core.windows.net": "rg-connectivity-hub-eus2",
+        "privatelink.search.windows.net": "rg-connectivity-hub-eus2",
+        "privatelink.documents.azure.com": "rg-connectivity-hub-eus2",
+        "privatelink.cognitiveservices.azure.com": "rg-coe-legacy-ai-prd-eus2",
+        "privatelink.openai.azure.com": "rg-coe-legacy-ai-uat-eus2",
+        "privatelink.services.ai.azure.com": "rg-coe-legacy-ai-uat-eus2",
+    }
+
+
+def test_cidr_guard_recognizes_agent_subnets_in_after_and_indexed_delta() -> None:
+    guard = _load_guard_module()
+    vnet = "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-example/providers/Microsoft.Network/virtualNetworks/vnet-example"
+    payload = {"changes": [
+        {"changeType": "Create", "resourceId": vnet + "/subnets/snet-agent-one",
+         "after": {"properties": {"addressPrefix": "172.30.1.0/24"}}},
+        {"changeType": "Create", "resourceId": vnet + "/subnets/snet-other",
+         "after": {"resourceId": vnet + "/subnets/snet-agent-two", "properties": {"addressPrefix": "172.31.1.0/24"}}},
+        {"changeType": "Modify", "resourceId": vnet + "/subnets/snet-other-two",
+         "delta": [{"path": "name", "after": "snet-agent-four"},
+                   {"path": "properties.addressPrefix", "after": "172.30.2.0/24"}]},
+        {"changeType": "Modify", "resourceId": vnet,
+         "before": {"properties": {"subnets": [{"name": "snet-agent-three"}, {"name": "snet-aca"}]}},
+         "delta": [
+            {"path": "properties.subnets[0].properties.addressPrefixes[0]", "after": "192.168.0.0/25"},
+            {"path": "properties.subnets[1].properties.addressPrefix", "after": "192.168.0.128/25"},
+         ]},
+    ]}
+    result = guard.evaluate_whatif(json.dumps(payload))
+    assert result["error"] == "whatif_guard_blocked"
+    assert {(v["cidr"], v["rule"]) for v in result["violations"]} == {
+        (cidr, "foundry_agent_reserved_cidr") for cidr in ("172.30.1.0/24", "172.31.1.0/24", "172.30.2.0/24", "192.168.0.0/25")
+    }
+
+
 def main() -> None:
+    test_eastus_hub_uses_preprovisioned_subnets_and_split_dns()
+    test_cidr_guard_recognizes_agent_subnets_in_after_and_indexed_delta()
     test_agent_hub_production_snapshot_enforces_shared_stores_locks_and_split_rg_pes()
     test_agent_hub_dev_snapshot_carves_dedicated_agent_and_pe_subnets()
     test_gateway_hub_snapshot_omits_agent_subnet_and_agent_stores()

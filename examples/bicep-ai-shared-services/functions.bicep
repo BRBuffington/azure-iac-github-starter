@@ -72,6 +72,11 @@ func buildSharedHubPrivateDnsZones(hubSubscriptionId string, hubDnsResourceGroup
 }
 
 @export()
+@description('Builds the regional Private Link DNS zone ID for an ACA Environment private endpoint.')
+func buildRegionalAcaPrivateDnsZoneId(hubSubscriptionId string, hubDnsResourceGroup string, location string) string =>
+  '/subscriptions/${hubSubscriptionId}/resourceGroups/${hubDnsResourceGroup}/providers/Microsoft.Network/privateDnsZones/privatelink.${toLower(location)}.azurecontainerapps.io'
+
+@export()
 @description('Derives convention-based Spoke Network (RG #1) subnet IDs from `spokeSubscriptionId` + `orgPrefix` + `environmentName` + `location`.')
 func buildSharedSpokeRefs(spokeSubscriptionId string, orgPrefix string, environmentName string, location string) {
   networkRg: string

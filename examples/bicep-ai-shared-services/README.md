@@ -64,3 +64,23 @@ az bicep snapshot \
   --location eastus2 \
   --tenant-id 00000000-0000-0000-0000-000000000001
 ```
+
+## East US (`eus`) development reference
+
+The four-root catalog is `bicep-ai-spoke-network` (RG #1, connectivity),
+`bicep-ai-shared-services` (RG #2, regional platform), `bicep-ai-foundry-hub`
+(Hub RG, Foundry and shared agent stores), and `bicep-ai-workload-stamp`
+(RG #3, per use case).
+
+[`platform-eus-dev`](configs/platform-eus-dev.bicepparam) uses pre-provisioned
+PE and ACA subnets in `rg-coe-network-dev-eus`; the East US spoke is expected to
+be globally peered to the East US 2 connectivity hub. The global ACR and Blob
+Private DNS zones stay in `rg-connectivity-hub-eus2`. The separate
+`buildRegionalAcaPrivateDnsZoneId` helper is for callers adding an ACA private
+endpoint; this config does not deploy one.
+
+Pass `--approved-supernet <CIDR>` and/or `--reserved-cidrs-file <FILE>` to
+`scripts/deploy-stack.sh` or `scripts/guard_whatif.py`. The file accepts a JSON
+array of CIDR strings or one CIDR per line with `#` comments. The guard checks
+visible VNet/subnet Create and Modify prefixes and always rejects Foundry-reserved
+ranges on agent subnets. It does not discover live reservations or verify peering.

@@ -21,3 +21,21 @@
 - Rollback for this un-applied reference is a source revert. Once adopted, plan
   rollback through the protected deployment job; keep `detachAll`, review
   exclusive ownership, and do not remove locks or peering implicitly.
+
+## East US (`eus`) downstream handoff
+
+The four-root catalog is `bicep-ai-spoke-network` (RG #1, connectivity),
+`bicep-ai-shared-services` (RG #2, regional platform), `bicep-ai-foundry-hub`
+(Hub RG, Foundry and shared agent stores), and `bicep-ai-workload-stamp`
+(RG #3, per use case).
+
+The East US dev platform and Hub 01 configs expect pre-provisioned spoke
+subnets (PE, ACA and an exclusive agent subnet) on a VNet globally peered to
+the East US 2 connectivity hub. Provision these from reviewed RG #1 inputs;
+the checked-in IPAM sample is a separate dedicated-workload example.
+
+Pass `--approved-supernet <CIDR>` and/or `--reserved-cidrs-file <FILE>` to
+`scripts/deploy-stack.sh` or `scripts/guard_whatif.py`. The file accepts a JSON
+array of CIDR strings or one CIDR per line with `#` comments. The guard checks
+visible VNet/subnet Create and Modify prefixes and always rejects Foundry-reserved
+ranges on agent subnets. It does not discover live reservations or verify peering.

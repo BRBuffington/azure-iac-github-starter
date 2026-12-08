@@ -15,9 +15,11 @@ Generalizes two battle-tested operator controls into one stdlib-only gate:
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +63,110 @@ def _is_cosmetic_delta(delta: dict[str, Any]) -> bool:
     return any(path == prefix or path.startswith(f"{prefix}.") for prefix in _COSMETIC_PATH_PREFIXES)
 
 
+# Delta paths can address a whole prefix array or one of its elements.
+_PREFIX_PATH = re.compile(r"(?:^|\.)addressprefix(?:es)?(?:\[[^\]]*\])?$")
+_INLINE_SUBNET_PATH = re.compile(r"(?:^|\.)subnets\[([^\]]+)\]")
+_VNET = "microsoft.network/virtualnetworks"
+_SUBNET = f"{_VNET}/subnets"
+_FOUNDRY_RESERVED = tuple(map(ipaddress.ip_network, ("172.30.0.0/16", "172.31.0.0/16", "192.168.0.0/24")))
+
+
+def _cidr(value, *, strict=True):
+    if not isinstance(value, str) or "/" not in value:
+        raise ValueError(f"Expected a CIDR string, got {value!r}")
+    return ipaddress.ip_network(value.strip(), strict=strict)
+
+
+def _agent_subnet(node):
+    return isinstance(node, dict) and any(
+        key.lower() in {"name", "id", "resourceid"} and "agent" in str(value).lower()
+        for key, value in node.items()
+    )
+
+
+def _prefixes(node, agent=False, selected=False):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            key = key.lower()
+            if key == "subnets" and isinstance(value, list):
+                for subnet in value:
+                    yield from _prefixes(subnet, _agent_subnet(subnet))
+            elif key in {"properties", "addressspace"} or _PREFIX_PATH.fullmatch(key):
+                yield from _prefixes(value, agent, bool(_PREFIX_PATH.fullmatch(key)))
+    elif isinstance(node, list):
+        for item in node:
+            yield from _prefixes(item, agent, selected)
+    elif selected and node is not None:
+        yield str(node), agent
+
+
+def _delta_entries(deltas, parent=""):
+    for item in deltas if isinstance(deltas, list) else ():
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or "").strip().lower()
+        if parent and path != parent and not path.startswith((parent + ".", parent + "[")):
+            path = parent + ("" if path.startswith("[") else ".") + path
+        yield path, item.get("after"), item.get("before")
+        yield from _delta_entries(item.get("children"), path)
+
+
+def _cidr_candidates(change, deltas, arm_type, resource_id):
+    after = change.get("after")
+    items = list(_delta_entries(deltas))
+    agent = arm_type == _SUBNET and (
+        "agent" in resource_id.lower() or _agent_subnet(after)
+        or any(p in {"name", "id", "resourceid"} and "agent" in str(v).lower() for p, v, _ in items)
+    )
+    yield from _prefixes(after, agent)
+    agent_indices = set()
+    # ARM may emit an indexed prefix without a subnet name in the same delta.
+    for state in (change.get("before"), after):
+        if isinstance(state, dict):
+            props = state.get("properties", state)
+            subnets = props.get("subnets") if isinstance(props, dict) else None
+            if isinstance(subnets, list):
+                agent_indices.update(str(i) for i, s in enumerate(subnets) if _agent_subnet(s))
+    for path, value, before in items:
+        if (match := _INLINE_SUBNET_PATH.search(path)) and (
+            _agent_subnet(value) or _agent_subnet(before)
+            or path.endswith((".name", ".id", ".resourceid")) and "agent" in str(value or before).lower()
+        ):
+            agent_indices.add(match[1])
+    for path, value, _ in items:
+        match = _INLINE_SUBNET_PATH.search(path)
+        inline_agent = bool(match and ("agent" in match[1] or match[1] in agent_indices))
+        selected = bool(_PREFIX_PATH.search(path))
+        if selected or not path or path.endswith(("properties", "addressspace", "subnets")) or match:
+            if path.endswith("subnets") and isinstance(value, list):
+                value = {"subnets": value}
+            yield from _prefixes(value, agent or inline_agent or bool(match and _agent_subnet(value)), selected)
+
+
+def _cidr_rules(value, agent, approved, reserved):
+    try:
+        network = _cidr(value, strict=False)
+    except ValueError:
+        yield "invalid_network_cidr"
+        return
+    if agent and any(network.overlaps(block) for block in _FOUNDRY_RESERVED):
+        yield "foundry_agent_reserved_cidr"
+    if any(network.overlaps(block) for block in reserved):
+        yield "reserved_cidr_overlap"
+    if approved is not None and (network.version != approved.version or not network.subnet_of(approved)):
+        yield "cidr_outside_approved_supernet"
+
+
+def _load_reserved_cidrs(path):
+    text = path.read_text(encoding="utf-8-sig")
+    if path.suffix.lower() == ".json" or text.lstrip().startswith("["):
+        cidrs = json.loads(text)
+        if not isinstance(cidrs, list):
+            raise ValueError("Expected a JSON array of CIDR strings")
+        return cidrs
+    return [cidr for line in text.splitlines() if (cidr := line.partition("#")[0].strip())]
+
+
 def evaluate_whatif(
     raw_json: str,
     *,
@@ -68,6 +174,8 @@ def evaluate_whatif(
     allow_rg_create: bool = False,
     fail_on_delete: bool = False,
     fail_on_drift: bool = False,
+    approved_supernet: str | None = None,
+    reserved_cidrs: Sequence[str] = (),
 ) -> dict[str, Any]:
     if not raw_json or not raw_json.strip():
         return {"error": "empty_whatif_payload", "detail": "what-if JSON input was empty."}
@@ -86,6 +194,12 @@ def evaluate_whatif(
             "error": "whatif_operation_failed",
             "detail": json.dumps(payload.get("error") or payload.get("status")),
         }
+
+    try:
+        approved = _cidr(approved_supernet) if approved_supernet is not None else None
+        reserved = tuple(_cidr(value) for value in reserved_cidrs)
+    except (TypeError, ValueError) as exc:
+        return {"error": "invalid_cidr_config", "detail": str(exc)}
 
     violations: list[dict[str, str]] = []
     material_changes: list[dict[str, Any]] = []
@@ -109,6 +223,16 @@ def evaluate_whatif(
 
         if change_type in {"Ignore", "NoChange", "Unsupported"}:
             continue
+
+        if arm_type in {_VNET, _SUBNET} and change_type in {"Create", "Modify"}:
+            candidates = _cidr_candidates(change, deltas, arm_type, resource_id)
+            for cidr, rule in sorted({
+                (cidr, rule) for cidr, agent in candidates for rule in _cidr_rules(cidr, agent, approved, reserved)
+            }):
+                violations.append({
+                    "resourceId": resource_id, "resourceType": arm_type, "changeType": change_type,
+                    "rule": rule, "cidr": cidr,
+                })
 
         if change_type == "Modify" and deltas and all(
             isinstance(d, dict) and _is_cosmetic_delta(d) for d in deltas
@@ -198,7 +322,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Exit non-zero when any non-cosmetic change exists (for scheduled drift checks).",
     )
+    parser.add_argument("--approved-supernet", help="Require visible network CIDRs to fit within this CIDR.")
+    parser.add_argument("--reserved-cidrs-file", type=Path, help="JSON array or # commentable CIDR lines.")
     args = parser.parse_args(argv)
+    try:
+        reserved_cidrs = _load_reserved_cidrs(args.reserved_cidrs_file) if args.reserved_cidrs_file else ()
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"error": "invalid_cidr_config", "detail": str(exc)}, indent=2), file=sys.stderr)
+        return 1
 
     raw = (
         Path(args.input).read_text(encoding="utf-8")
@@ -211,6 +342,8 @@ def main(argv: list[str] | None = None) -> int:
         allow_rg_create=args.allow_rg_create,
         fail_on_delete=args.fail_on_delete,
         fail_on_drift=args.fail_on_drift,
+        approved_supernet=args.approved_supernet,
+        reserved_cidrs=reserved_cidrs,
     )
     if "error" in result:
         print(json.dumps(result, indent=2), file=sys.stderr)

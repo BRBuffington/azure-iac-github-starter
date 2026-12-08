@@ -155,3 +155,27 @@ examples/bicep-ai-workload-stamp/
     ├── guard_whatif.py                   # Fail-closed what-if RG/VNet/delete guard & cosmetic noise filter
     └── deploy-stack.sh                   # Lint -> build-params -> what-if guard -> az stack create runner
 ```
+
+## East US (`eus`) development reference
+
+The four-root catalog is `bicep-ai-spoke-network` (RG #1, connectivity),
+`bicep-ai-shared-services` (RG #2, regional platform), `bicep-ai-foundry-hub`
+(Hub RG, Foundry and shared agent stores), and `bicep-ai-workload-stamp`
+(RG #3, per use case).
+
+[`cred-eus-dev`](configs/cred-eus-dev.bicepparam) carves PE, ACA, and PostgreSQL
+subnets in an existing workload-dedicated spoke (`vnet-coe-cred-dev-eus`). It
+creates an internal Consumption-only ACA environment with zero minimum app
+replicas ([no replica compute charge at zero replicas](https://learn.microsoft.com/azure/container-apps/billing#no-replicas-are-running);
+networking and other services can still incur charges). It creates a thin-slice project and `caphostproj` in East
+US Hub 01 and deploys Entra-only PostgreSQL 18 (`Standard_B2ms`, Burstable,
+64 GiB, HA disabled) in the delegated subnet. Provision and link the delegated
+PostgreSQL DNS zone and confirm SKU/version availability in the target subscription.
+For a cross-subscription zone, also register `Microsoft.DBforPostgreSQL` in the
+DNS subscription.
+
+Pass `--approved-supernet <CIDR>` and/or `--reserved-cidrs-file <FILE>` to
+`scripts/deploy-stack.sh` or `scripts/guard_whatif.py`. The file accepts a JSON
+array of CIDR strings or one CIDR per line with `#` comments. The guard checks
+visible VNet/subnet Create and Modify prefixes and always rejects Foundry-reserved
+ranges on agent subnets. It does not discover live reservations or verify peering.

@@ -6,6 +6,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import tempfile
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import ModuleType
 
@@ -489,7 +492,88 @@ def test_foundation_layout_and_sanitization() -> None:
         )
 
 
+def test_eastus_workload_spoke_consumption_hub_and_postgres() -> None:
+    snapshot = json.loads((STAMP_ROOT / "tests/cred-eus-dev.snapshot.json").read_text(encoding="utf-8"))
+    assert not snapshot["diagnostics"]
+    rows = snapshot["predictedResources"]
+
+    def resources(arm_type: str) -> list[dict]:
+        return [row for row in rows if row["type"].lower() == arm_type.lower()]
+
+    subnets = {r["properties"]["addressPrefix"]: r["id"] for r in resources("Microsoft.Network/virtualNetworks/subnets")}
+    assert set(subnets) == {"10.240.16.0/26", "10.240.16.64/26", "10.240.16.128/27"}
+    assert all("/resourceGroups/rg-coe-cred-net-dev-eus/" in r for r in subnets.values())
+    assert all("/virtualNetworks/vnet-coe-cred-dev-eus/" in r for r in subnets.values())
+    assert not resources("Microsoft.Network/virtualNetworks")
+    aca, = resources("Microsoft.App/managedEnvironments")
+    assert (aca["location"], aca["name"]) == ("eastus", "cae-coe-credentialing-dev-eus")
+    assert aca["properties"]["workloadProfiles"] == [{"name": "Consumption", "workloadProfileType": "Consumption"}]
+    assert aca["properties"]["vnetConfiguration"]["infrastructureSubnetId"] == subnets["10.240.16.64/26"]
+    apps = resources("Microsoft.App/containerApps")
+    assert len(apps) == 2
+    assert all(r["properties"]["environmentId"] == aca["id"] for r in apps)
+    assert all(r["properties"]["template"]["scale"]["minReplicas"] == 0 for r in apps)
+    assert not resources("Microsoft.CognitiveServices/accounts")
+    assert not resources("Microsoft.Search/searchServices")
+    assert not resources("Microsoft.DocumentDB/databaseAccounts")
+    host, = resources("Microsoft.CognitiveServices/accounts/projects/capabilityHosts")
+    hub_path = STAMP_ROOT.parent / "bicep-ai-foundry-hub/tests/hub01-eus-dev.snapshot.json"
+    hub_rows = json.loads(hub_path.read_text(encoding="utf-8"))["predictedResources"]
+    hub_account, = (r for r in hub_rows if r["type"] == "Microsoft.CognitiveServices/accounts")
+    assert host["id"].startswith(hub_account["id"] + "/projects/")
+    assert host["id"].endswith("/caphostproj")
+    assert host["properties"]["capabilityHostKind"] == "Agents"
+    postgres, = resources("Microsoft.DBforPostgreSQL/flexibleServers")
+    assert postgres["location"] == "eastus" and postgres["name"].endswith("-eus")
+    assert postgres["sku"] == {"name": "Standard_B2ms", "tier": "Burstable"}
+    props = postgres["properties"]
+    assert props["version"] == "18"
+    assert props["storage"]["storageSizeGB"] == 64
+    assert props["highAvailability"]["mode"] == "Disabled"
+    assert props["authConfig"]["activeDirectoryAuth"] == "Enabled"
+    assert props["authConfig"]["passwordAuth"] == "Disabled"
+    assert props["network"]["delegatedSubnetResourceId"] == subnets["10.240.16.128/27"]
+    assert props["network"]["publicNetworkAccess"] == "Disabled"
+    assert props["network"]["privateDnsZoneArmResourceId"].endswith("/cred-dev.postgres.database.azure.com")
+
+
+def test_workload_cidr_cli_reads_both_file_formats_and_fails_closed() -> None:
+    guard = _load_guard_module()
+    runner = (STAMP_ROOT / "scripts/deploy-stack.sh").read_text(encoding="utf-8")
+    assert "--approved-supernet|--reserved-cidrs-file)" in runner
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        preview = root / "preview.json"
+        preview.write_text(json.dumps({"changes": [{
+            "resourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-example/providers/Microsoft.Network/virtualNetworks/vnet-example/subnets/snet-app",
+            "changeType": "Create", "after": {"properties": {"addressPrefixes": ["10.240.16.64/26"]}},
+        }]}), encoding="utf-8")
+
+        def invoke(file: Path, approved: str) -> dict:
+            stdout, stderr = StringIO(), StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                status = guard.main(["--input", str(preview), "--approved-supernet", approved,
+                                     "--reserved-cidrs-file", str(file)])
+            assert status in {0, 1}
+            return json.loads(stderr.getvalue() if status else stdout.getvalue())
+
+        plain = root / "reserved ranges.txt"
+        plain.write_text("# Review address allocations\n10.240.16.64/27 # occupied\n", encoding="utf-8")
+        result = invoke(plain, "10.240.0.0/16")
+        assert {v["rule"] for v in result["violations"]} == {"reserved_cidr_overlap"}
+        json_file = root / "reserved.json"
+        json_file.write_text('["10.240.17.0/24"]', encoding="utf-8")
+        assert invoke(json_file, "10.240.16.0/24")["ok"]
+        result = invoke(json_file, "2001:db8::/32")
+        assert {v["rule"] for v in result["violations"]} == {"cidr_outside_approved_supernet"}
+        json_file.write_text('{"cidr": "10.240.17.0/24"}', encoding="utf-8")
+        assert invoke(json_file, "10.240.16.0/24")["error"] == "invalid_cidr_config"
+        assert invoke(root / "missing.txt", "10.240.16.0/24")["error"] == "invalid_cidr_config"
+
+
 def main() -> None:
+    test_eastus_workload_spoke_consumption_hub_and_postgres()
+    test_workload_cidr_cli_reads_both_file_formats_and_fails_closed()
     test_whatif_guard_fails_closed_on_malformed_or_failed_envelopes()
     test_whatif_guard_blocks_rg_and_vnet_lifecycle_while_allowing_child_subnets()
     test_whatif_guard_cli_allow_rg_create_still_blocks_vnet_delete()

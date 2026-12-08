@@ -233,7 +233,56 @@ def test_bicep_best_practices_and_client_sanitization() -> None:
         assert internal_jargon not in shared_only, f"Internal comparison jargon leaked: {internal_jargon}"
 
 
+def test_eastus_platform_reuses_connectivity_subnets_and_global_dns() -> None:
+    snapshot = json.loads((SHARED_ROOT / "tests/platform-eus-dev.snapshot.json").read_text(encoding="utf-8"))
+    rows = snapshot["predictedResources"]
+    assert not snapshot["diagnostics"]
+    assert not any(row["type"].lower().startswith("microsoft.network/virtualnetworks") for row in rows)
+    workspace, = (r for r in rows if r["type"] == "Microsoft.OperationalInsights/workspaces")
+    assert (workspace["name"], workspace["location"]) == ("log-coe-ai-platform-dev-eus", "eastus")
+    aca, = (r for r in rows if r["type"] == "Microsoft.App/managedEnvironments")
+    assert (aca["name"], aca["location"]) == ("cae-coe-ai-platform-dev-eus", "eastus")
+    spoke = "/resourceGroups/rg-coe-network-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus"
+    assert aca["properties"]["vnetConfiguration"]["infrastructureSubnetId"].endswith(f"{spoke}/subnets/snet-aca-dev")
+    endpoints = [r for r in rows if r["type"] == "Microsoft.Network/privateEndpoints"]
+    assert len(endpoints) == 2
+    assert all(r["properties"]["subnet"]["id"].endswith(f"{spoke}/subnets/snet-pe-dev") for r in endpoints)
+    zones = [
+        item["properties"]["privateDnsZoneId"]
+        for r in rows if r["type"] == "Microsoft.Network/privateEndpoints/privateDnsZoneGroups"
+        for item in r["properties"]["privateDnsZoneConfigs"]
+    ]
+    assert all("/resourceGroups/rg-connectivity-hub-eus2/" in zone for zone in zones)
+    assert {zone.rsplit("/", 1)[1] for zone in zones} == {"privatelink.azurecr.io", "privatelink.blob.core.windows.net"}
+
+
+def test_cidr_guard_checks_vnet_after_and_nested_delta() -> None:
+    guard = _load_guard_module()
+    vnet = "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-example/providers/Microsoft.Network/virtualNetworks/vnet-example"
+    payload = {"changes": [{
+        "resourceId": vnet,
+        "changeType": "Modify",
+        "after": {"properties": {"addressSpace": {"addressPrefixes": ["10.240.16.0/24"]}}},
+        "delta": [{"path": "properties.addressSpace", "children": [
+            {"path": "addressPrefixes", "children": [{"path": "[0]", "after": "10.241.0.0/24"}]}
+        ]}],
+    }]}
+    result = guard.evaluate_whatif(
+        json.dumps(payload), forbid_rg_vnet_mutations=False, approved_supernet="10.240.0.0/16",
+        reserved_cidrs=("10.240.16.128/25", "2001:db8::/32"),
+    )
+    assert result["error"] == "whatif_guard_blocked"
+    assert {(v["cidr"], v["rule"]) for v in result["violations"]} == {
+        ("10.240.16.0/24", "reserved_cidr_overlap"),
+        ("10.241.0.0/24", "cidr_outside_approved_supernet"),
+    }
+    assert guard.evaluate_whatif(json.dumps(payload), approved_supernet="")["error"] == "invalid_cidr_config"
+    assert guard.evaluate_whatif(json.dumps(payload), reserved_cidrs=("not-a-cidr",))["error"] == "invalid_cidr_config"
+
+
 def main() -> None:
+    test_eastus_platform_reuses_connectivity_subnets_and_global_dns()
+    test_cidr_guard_checks_vnet_after_and_nested_delta()
     test_whatif_guard_blocks_parent_vnet_modifications_and_counts_unsupported()
     test_production_snapshot_enforces_acr_arm_auth_telemetry_export_and_split_rg_pes()
     test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_subnet()

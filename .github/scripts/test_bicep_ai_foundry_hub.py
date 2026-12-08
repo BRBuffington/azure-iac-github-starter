@@ -3,9 +3,15 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
+from types import ModuleType
 
 REPO = Path(__file__).resolve().parents[2]
 HUB_ROOT = REPO / "examples" / "bicep-ai-foundry-hub"
@@ -92,6 +98,229 @@ def test_gateway_hub_snapshot_omits_agent_subnet_and_agent_stores() -> None:
     assert "/resourceGroups/rg-coe-ai-gw01-prd-eus2/" in pes[0]["id"]
 
 
+
+def _load_guard_module() -> ModuleType:
+    guard_path = HUB_ROOT / "scripts" / "guard_whatif.py"
+    spec = importlib.util.spec_from_file_location("foundry_hub_guard_whatif", guard_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_whatif_guard_fails_closed_and_reports_unsupported_changes() -> None:
+    guard = _load_guard_module()
+    for malformed, expected_error in (
+        ("", "empty_whatif_payload"),
+        ("{not-json", "invalid_whatif_json"),
+        ("{}", "unexpected_whatif_envelope"),
+        ('{"status": "Failed", "changes": []}', "whatif_operation_failed"),
+    ):
+        result = guard.evaluate_whatif(malformed)
+        assert result.get("error") == expected_error, result
+
+    vnet_id = (
+        "/subscriptions/00000000-0000-0000-0000-000000000101/"
+        "resourceGroups/rg-network-dev-eus2/providers/Microsoft.Network/"
+        "virtualNetworks/vnet-spoke-dev-eus2"
+    )
+    allowed = json.dumps(
+        {
+            "status": "Succeeded",
+            "changes": [
+                {
+                    "resourceId": f"{vnet_id}/subnets/snet-pe-agent-hub-dev",
+                    "changeType": "Create",
+                },
+                {
+                    "resourceId": vnet_id,
+                    "changeType": "Modify",
+                    "delta": [
+                        {"path": "etag", "propertyChangeType": "Modify"},
+                        {"path": "properties.subnets[0]", "propertyChangeType": "Create"},
+                    ],
+                },
+                {
+                    "resourceId": f"{vnet_id}/subnets/snet-unknown",
+                    "changeType": "Unsupported",
+                },
+            ],
+        }
+    )
+    result = guard.evaluate_whatif(allowed)
+    assert result.get("ok") is True and "error" not in result, result
+    assert result["unsupported_count"] == 1
+
+    address_space_modify = json.dumps(
+        {
+            "status": "Succeeded",
+            "changes": [
+                {
+                    "resourceId": vnet_id,
+                    "changeType": "Modify",
+                    "delta": [
+                        {
+                            "path": "properties.addressSpace.addressPrefixes",
+                            "propertyChangeType": "Modify",
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    blocked_modify = guard.evaluate_whatif(address_space_modify)
+    assert blocked_modify.get("error") == "whatif_guard_blocked", blocked_modify
+    assert blocked_modify["violations"][0]["rule"] == "protected_parent_vnet_modify"
+
+    for deleted_id in (
+        vnet_id,
+        "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-network-dev-eus2",
+    ):
+        blocked_delete = guard.evaluate_whatif(
+            json.dumps(
+                {
+                    "status": "Succeeded",
+                    "changes": [{"resourceId": deleted_id, "changeType": "Delete"}],
+                }
+            )
+        )
+        assert blocked_delete.get("error") == "whatif_guard_blocked", blocked_delete
+
+
+def test_deployment_stack_runner_contract() -> None:
+    runner = HUB_ROOT / "scripts" / "deploy-stack.sh"
+    assert runner.is_file()
+    content = runner.read_text(encoding="utf-8")
+    assert "if (( ${#PRINCIPAL_LIST[@]} > 5 )); then" in content
+    assert "--deny-settings-excluded-actions" in content
+    assert "--no-pretty-print |" in content
+    assert "guard_whatif.py" in content
+    assert "# ====" not in content
+    ls_stage = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "--stage", "--", "examples/bicep-ai-foundry-hub/scripts/deploy-stack.sh"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert ls_stage.startswith("100755 "), f"Expected executable mode 100755 on deploy-stack.sh, got: {ls_stage!r}"
+
+
+def _find_bicep_cli() -> list[str]:
+    az_bin_bicep = Path.home() / ".azure" / "bin" / ("bicep.exe" if os.name == "nt" else "bicep")
+    for candidate in (
+        os.environ.get("BICEP_CLI"),
+        shutil.which("bicep"),
+        shutil.which("bicep.exe"),
+        str(az_bin_bicep),
+    ):
+        if candidate and Path(candidate).is_file():
+            return [str(candidate)]
+    az_cli = shutil.which("az")
+    if az_cli:
+        return [az_cli, "bicep"]
+    raise AssertionError("Bicep CLI is required for the agent subnet negative contract test")
+
+
+def _collision_parameter_file(agent_subnet: str, pe_subnet: str, aca_subnet: str) -> str:
+    resources_path = (HUB_ROOT / "resources.bicep").as_posix()
+    lines = [
+        f"using '{resources_path}'",
+        "param environmentName = 'prd'",
+        "param hubMode = 'agentHub'",
+        "param governanceTags = {",
+        "  'Department Name': 'AI-CoE'",
+        "  CostCenter: 'CC-TEST'",
+        "  ApplicationName: 'ai-hub01'",
+        "  Environment: 'Prod'",
+        "  Owner: 'owner@example.org'",
+        "  Maintainer: 'maintainer@example.org'",
+        "  CreatedBy: 'github-oidc@example.org'",
+        "  DateCreated: '2026-01-01'",
+        "  DataClassification: 'ReviewRequired'",
+        "  DeployedByRepo: 'example-org/ai-hub01-infra'",
+        "}",
+        "param network = {",
+        f"  privateEndpointSubnetResourceId: '{pe_subnet}'",
+        f"  agentDelegatedSubnetResourceId: '{agent_subnet}'",
+        f"  acaInfrastructureSubnetResourceId: '{aca_subnet}'",
+        "  cognitiveServicesPrivateDnsZoneResourceId: '/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-dns/providers/Microsoft.Network/privateDnsZones/privatelink.cognitiveservices.azure.com'",
+        "  openAiPrivateDnsZoneResourceId: '/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-dns/providers/Microsoft.Network/privateDnsZones/privatelink.openai.azure.com'",
+        "  aiServicesPrivateDnsZoneResourceId: '/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-dns/providers/Microsoft.Network/privateDnsZones/privatelink.services.ai.azure.com'",
+        "  blobPrivateDnsZoneResourceId: '/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-dns/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net'",
+        "  searchPrivateDnsZoneResourceId: '/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-dns/providers/Microsoft.Network/privateDnsZones/privatelink.search.windows.net'",
+        "  cosmosPrivateDnsZoneResourceId: '/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-dns/providers/Microsoft.Network/privateDnsZones/privatelink.documents.azure.com'",
+        "}",
+        "param sharedPlatform = {",
+        "  logAnalyticsWorkspaceResourceId: '/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-observability/providers/Microsoft.OperationalInsights/workspaces/log-shared'",
+        "}",
+    ]
+    return '\n'.join(lines) + '\n'
+
+
+def _assert_collision_snapshot_fails(parameter_content: str, expected_message: str) -> None:
+    with tempfile.TemporaryDirectory(prefix="foundry-hub-collision-") as temp_dir:
+        parameter_file = Path(temp_dir) / "collision.bicepparam"
+        resources_relative = os.path.relpath(HUB_ROOT / "resources.bicep", temp_dir).replace("\\", "/")
+        parameter_content = parameter_content.replace(
+            (HUB_ROOT / "resources.bicep").as_posix(), resources_relative
+)
+        parameter_file.write_text(parameter_content, encoding="utf-8", newline='\n')
+        completed = subprocess.run(
+            [
+                *_find_bicep_cli(),
+                "snapshot",
+                str(parameter_file),
+                "--mode",
+                "validate",
+                "--deployment-name",
+                "agent-subnet-collision",
+                "--subscription-id",
+                "00000000-0000-0000-0000-000000000101",
+                "--resource-group",
+                "rg-coe-ai-hub01-prd-eus2",
+                "--location",
+                "eastus2",
+                "--tenant-id",
+                "00000000-0000-0000-0000-000000000001",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode != 0, output
+    assert expected_message in output, output
+
+
+def test_agent_subnet_collision_guards_fail_closed() -> None:
+    pe_subnet = "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-network/providers/Microsoft.Network/virtualNetworks/vnet-spoke/subnets/snet-pe"
+    aca_subnet = "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-network/providers/Microsoft.Network/virtualNetworks/vnet-spoke/subnets/snet-aca"
+
+    _assert_collision_snapshot_fails(
+        _collision_parameter_file(pe_subnet.upper(), pe_subnet, aca_subnet),
+        "cannot share the Private Endpoint subnet",
+    )
+    _assert_collision_snapshot_fails(
+        _collision_parameter_file(aca_subnet.upper(), pe_subnet, aca_subnet),
+        "cannot share the Container Apps Environment subnet",
+    )
+
+
+def test_budget_start_date_remains_dynamic_without_subscription_parameter_override() -> None:
+    main_content = (HUB_ROOT / "main.bicep").read_text(encoding="utf-8")
+    assert "param budgetStartDate string = '${utcNow('yyyy-MM')}-01T00:00:00Z'" in main_content
+    hardcoded_files = [
+        parameter_file.relative_to(REPO).as_posix()
+        for parameter_file in sorted(HUB_ROOT.rglob("*.sub.bicepparam"))
+        if re.search(
+            r"(?m)^\s*param\s+budgetStartDate\s*=\s*[\x27\x22]20",
+            parameter_file.read_text(encoding="utf-8"),
+        )
+    ]
+    assert hardcoded_files == [], hardcoded_files
+
+
 def test_bicep_best_practices_and_client_sanitization() -> None:
     bicep_files = sorted(HUB_ROOT.rglob("*.bicep"))
     bicepparam_files = sorted(HUB_ROOT.rglob("*.bicepparam"))
@@ -148,6 +377,10 @@ def main() -> None:
     test_agent_hub_production_snapshot_enforces_shared_stores_locks_and_split_rg_pes()
     test_agent_hub_dev_snapshot_carves_dedicated_agent_and_pe_subnets()
     test_gateway_hub_snapshot_omits_agent_subnet_and_agent_stores()
+    test_whatif_guard_fails_closed_and_reports_unsupported_changes()
+    test_deployment_stack_runner_contract()
+    test_agent_subnet_collision_guards_fail_closed()
+    test_budget_start_date_remains_dynamic_without_subscription_parameter_override()
     test_bicep_best_practices_and_client_sanitization()
     print("Bicep AI Foundry hub contracts passed")
 

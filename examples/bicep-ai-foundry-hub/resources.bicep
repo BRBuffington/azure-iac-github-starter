@@ -160,6 +160,8 @@ var effectivePeSubnetId = empty(rawPeSubnetId)
   ? fail('network.privateEndpointSubnetResourceId or network.carveSubnetsEscapeHatch.privateEndpointSubnetPrefix is required for private hub endpoints.')
   : rawPeSubnetId
 
+var configuredAcaSubnetId = network.?acaInfrastructureSubnetResourceId ?? ''
+
 var rawAgentSubnetId = !empty(network.?agentDelegatedSubnetResourceId)
   ? (network.?agentDelegatedSubnetResourceId ?? '')
   : (!empty(carveAgentPrefix)
@@ -173,7 +175,11 @@ var rawAgentSubnetId = !empty(network.?agentDelegatedSubnetResourceId)
 
 var effectiveAgentSubnetId = isAgentHub && empty(rawAgentSubnetId)
   ? fail('hubMode = agentHub requires a dedicated Microsoft.App/environments subnet via network.agentDelegatedSubnetResourceId or network.carveSubnetsEscapeHatch.agentSubnetPrefix.')
-  : rawAgentSubnetId
+  : isAgentHub && toLower(rawAgentSubnetId) == toLower(effectivePeSubnetId)
+      ? fail('hubMode = agentHub requires an exclusive Microsoft.App/environments subnet and cannot share the Private Endpoint subnet.')
+      : isAgentHub && !empty(configuredAcaSubnetId) && toLower(rawAgentSubnetId) == toLower(configuredAcaSubnetId)
+          ? fail('hubMode = agentHub requires an exclusive Microsoft.App/environments subnet and cannot share the Container Apps Environment subnet.')
+          : rawAgentSubnetId
 
 var rawBlobDnsZoneId = network.?blobPrivateDnsZoneResourceId ?? ''
 var effectiveBlobDnsZoneId = isAgentHub && empty(rawBlobDnsZoneId)

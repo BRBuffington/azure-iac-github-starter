@@ -71,6 +71,8 @@ type HubNetworkFoundationRefs = {
   privateEndpointSubnetResourceId: string
   @description('Optional pre-provisioned Microsoft.App/environments subnet ID for Foundry Agent injection (required for agentHub when carveSubnetsEscapeHatch.agentSubnetPrefix is omitted).')
   agentDelegatedSubnetResourceId: string?
+  @description('Optional Shared Container Apps Environment subnet ID passed to verify the Foundry Agent subnet does not collide with the ACA runtime subnet.')
+  acaInfrastructureSubnetResourceId: string?
   @description('Private DNS Zone ID for privatelink.cognitiveservices.azure.com.')
   cognitiveServicesPrivateDnsZoneResourceId: string
   @description('Private DNS Zone ID for privatelink.openai.azure.com.')

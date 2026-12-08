@@ -15,6 +15,9 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-08 — Own AI spoke addressing in a separate connectivity stamp
+`examples/bicep-ai-spoke-network/` owns RG #1 networking and emits a typed VNet/subnet ID handoff. Use one approved `/21` for deterministic portfolio carving or governed AVNM IPAM allocation for dedicated spokes, never both. The what-if gate checks visible CIDRs; the network owner must separately verify pool reservations and actual IPAM allocations before routing or workload attachment.
+
 ### 2026-12-08 — Keyless Foundry project AppInsights trace wiring, least-privilege project RBAC, and split release-stack guidance
 `examples/bicep-ai-workload-stamp/` now wires a single `AppInsights` project connection (`authType: 'ProjectManagedIdentity'` with `metadata.ApplicationInsightsConnectionString`) in both thin-slice and dedicated-Foundry modes while granting `Monitoring Metrics Publisher` to both the Foundry project's system-assigned managed identity and the workload runtime identity. Project connections default `isSharedToAll` to `false` and account-scoped `Cognitive Services OpenAI User` becomes opt-in (`grantAccountOpenAiUser: false`) alongside project-scoped `Azure AI User`, preventing unintended cross-project model access on shared Agent Hubs. All three `scripts/deploy-stack.sh` runners accept canonical `--deny-settings-excluded-actions` / `--deny-settings-excluded-principals` flags while documenting why stateful `denyWriteAndDelete` infrastructure stacks must stay separate from digest-only Container App release stacks.
 

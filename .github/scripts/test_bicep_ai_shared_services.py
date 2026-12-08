@@ -172,6 +172,15 @@ def test_shared_aca_and_budget_defaults_are_contractual() -> None:
     ]
     assert hardcoded_budget_files == [], hardcoded_budget_files
 
+
+def test_deployment_stack_deny_flag_contract() -> None:
+    runner = (SHARED_ROOT / "scripts" / "deploy-stack.sh").read_text(encoding="utf-8")
+    assert "(( ${#PRINCIPAL_LIST[@]} > 5 ))" in runner
+    for flag in ("actions", "principals"):
+        assert f"--deny-settings-excluded-{flag}|--excluded-{flag})" in runner
+        assert f'EXTRA_STACK_ARGS+=("--deny-settings-excluded-{flag}" ' in runner
+
+
 def test_bicep_best_practices_and_client_sanitization() -> None:
     bicep_files = sorted(SHARED_ROOT.rglob("*.bicep"))
     bicepparam_files = sorted(SHARED_ROOT.rglob("*.bicepparam"))
@@ -229,6 +238,7 @@ def main() -> None:
     test_production_snapshot_enforces_acr_arm_auth_telemetry_export_and_split_rg_pes()
     test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_subnet()
     test_shared_aca_and_budget_defaults_are_contractual()
+    test_deployment_stack_deny_flag_contract()
     test_bicep_best_practices_and_client_sanitization()
     print("Bicep AI shared services contracts passed")
 

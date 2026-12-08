@@ -14,6 +14,8 @@ Rather than duplicating a Foundry `AIServices` account, `/24` delegated agent su
    - Deploys a **model-only Foundry `AIServices` account** (`networkInjections: null`) with `DataZoneStandard` model deployments and **zero** `/24` agent subnet, AI Search, Cosmos DB, or Agent Storage resources (~`1` Private Endpoint).
    - Designed to sit behind Shared API Management (`bicep-ai-shared-services`) for applications that only need prompt/completion endpoints; when subscription/region TPM quota fills up, add another `gatewayHub` in a second subscription or region to the APIM backend pool with zero caller changes.
 
+For `agentHub`, the project `capabilityHost` bindings assume a common, co-governed trust boundary. Agent Service project identities receive service-scoped roles on the shared Search, Cosmos DB, and Blob stores. Project-only connection visibility does not isolate those roles. Use a dedicated workload hub (`foundryHub = null`) when hard data-plane RBAC isolation is required.
+
 ## Validation & Offline Snapshot Gate
 
 ```bash
@@ -53,7 +55,8 @@ Recommended environment controls:
 
 - **DEV:** `--deny-mode denyDelete` with `--action-on-unmanage deleteResources` and explicit `--allow-delete`.
 - **UAT and PRD:** `--deny-mode denyWriteAndDelete` with `--action-on-unmanage detachAll`.
-- Limit `--excluded-principals` to no more than five Microsoft Entra security-group object IDs. Consolidate identities into groups instead of listing individual users or service principals.
-- Pass required deny-setting exceptions through `--excluded-actions`, for example the approved `Microsoft.App/containerApps/write` action when image promotion is owned outside the stack.
+- Use `--deny-settings-excluded-actions` and `--deny-settings-excluded-principals` for reviewed exceptions; `--excluded-actions` and `--excluded-principals` remain CLI aliases. Limit excluded principals to five Microsoft Entra security-group object IDs.
+- **Container App releases:** Do not pass `--deny-settings-excluded-actions Microsoft.App/containerApps/write` on a UAT/PRD stateful infrastructure stack with `denyWriteAndDelete`. This exempts the entire Container App ARM write operation, including ingress, identity, secrets, and registry configuration, not just the image. Put the Container App in a separate release stack whose pipeline promotes immutable image digests only, with no overlapping stack ownership. If separation is not feasible, enforce compensating Azure Policy for the allowed private ACR login server, internal ingress, and required user-assigned managed identity (UAMI) before approving an exception.
+- **OIDC prerequisite:** Delegate `Microsoft.Authorization/roleAssignments/write` to the deploying OIDC identity at the assignment scopes, with [Azure ABAC conditions](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-overview) limiting it to approved non-admin runtime and data roles. This is separate from the permission to deploy resources. Key Vaults in this architecture use `enableRbacAuthorization: true`; their data-plane grants must be provisioned by RBAC, not access policies. The hub does not provision a vault, but provisioners that also deploy the workload must be authorized for its vault grants.
 
 The what-if guard fails on malformed or failed envelopes, Resource Group or parent-VNet deletions, and non-cosmetic parent-VNet property changes. Child subnet writes and `etag` changes are allowed, and every result reports `unsupported_count` so unexpanded entries remain visible.

@@ -192,7 +192,9 @@ def test_deployment_stack_runner_contract() -> None:
     assert runner.is_file()
     content = runner.read_text(encoding="utf-8")
     assert "if (( ${#PRINCIPAL_LIST[@]} > 5 )); then" in content
-    assert "--deny-settings-excluded-actions" in content
+    for flag in ("actions", "principals"):
+        assert f"--deny-settings-excluded-{flag}|--excluded-{flag})" in content
+        assert f'EXTRA_STACK_ARGS+=("--deny-settings-excluded-{flag}" ' in content
     assert "--no-pretty-print |" in content
     assert "guard_whatif.py" in content
     assert "# ====" not in content

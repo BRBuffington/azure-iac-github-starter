@@ -1,5 +1,5 @@
 // modules/hub-project-slice.bicep — Cross-RG Use-Case Slice Inside a Shared Foundry Hub
-// Provisions a use case's isolated Foundry Project, per-use-case tagged and
+// Provisions a use case's Foundry Project, per-use-case tagged and
 // rate-capped model deployments (`<workload>-<model>`), least-privilege RBAC,
 // and optional project-level `capabilityHost` bound to the Hub's shared
 // Foundry IQ (AI Search), Agent Cosmos DB, and Agent Blob Storage.
@@ -49,6 +49,22 @@ param agentStorageResourceId string = ''
 
 @description('Shared Hub Agent Blob Storage primary endpoint URL (derived from storage name when empty).')
 param agentStorageBlobEndpoint string = ''
+
+@description('Workload Application Insights ARM resource ID. Empty omits the project trace connection.')
+param appInsightsResourceId string = ''
+
+@secure()
+@description('Full connection string for the keyless Application Insights component.')
+param appInsightsConnectionString string = ''
+
+@description('Allow sharing project connections beyond the project.')
+param shareProjectConnectionsToAll bool = false
+
+@description('Allow account-wide Cognitive Services OpenAI User for direct account endpoint access.')
+param grantAccountOpenAiUser bool = false
+
+@description('Allow Cognitive Services Speech User on the account for Speech workloads.')
+param grantSpeechUser bool = false
 
 @description('Use-case governance and FinOps tags stamped onto the Project and per-use-case deployments.')
 param allTags { *: string }
@@ -103,11 +119,27 @@ var azureAiUserRoleId = subscriptionResourceId(
   '53ca6127-db72-4b80-b1b0-d745d6d5456d'
 )
 
-resource workloadOpenAiUserRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+resource workloadOpenAiUserRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantAccountOpenAiUser) {
   scope: hubFoundry
   name: guid(hubFoundry.id, workloadIdentityResourceId, openAiUserRoleId)
   properties: {
     roleDefinitionId: openAiUserRoleId
+    principalId: workloadIdentityPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// For other tool-specific access (for example Content Understanding Reader), grant only on the target tool resource.
+var speechUserRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  'f2dc8367-1007-4938-bd23-fe263f013447'
+)
+
+resource workloadSpeechUserRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantSpeechUser) {
+  scope: hubFoundry
+  name: guid(hubFoundry.id, workloadIdentityResourceId, speechUserRoleId)
+  properties: {
+    roleDefinitionId: speechUserRoleId
     principalId: workloadIdentityPrincipalId
     principalType: 'ServicePrincipal'
   }
@@ -221,7 +253,7 @@ resource projectStorageConnection 'Microsoft.CognitiveServices/accounts/projects
     category: 'AzureStorageAccount'
     target: resolvedBlobEndpoint
     authType: 'AAD'
-    isSharedToAll: true
+    isSharedToAll: shareProjectConnectionsToAll
     metadata: {
       ApiType: 'Azure'
       ResourceId: agentStorageResourceId
@@ -237,7 +269,7 @@ resource projectSearchConnection 'Microsoft.CognitiveServices/accounts/projects/
     category: 'CognitiveSearch'
     target: resolvedSearchEndpoint
     authType: 'AAD'
-    isSharedToAll: true
+    isSharedToAll: shareProjectConnectionsToAll
     metadata: {
       ApiType: 'Azure'
       ResourceId: aiSearchResourceId
@@ -253,7 +285,7 @@ resource projectCosmosConnection 'Microsoft.CognitiveServices/accounts/projects/
     category: 'CosmosDb'
     target: resolvedCosmosEndpoint
     authType: 'AAD'
-    isSharedToAll: true
+    isSharedToAll: shareProjectConnectionsToAll
     metadata: {
       ApiType: 'Azure'
       ResourceId: cosmosDbResourceId
@@ -262,6 +294,27 @@ resource projectCosmosConnection 'Microsoft.CognitiveServices/accounts/projects/
   }
 }
 
+// Foundry allows one AppInsights connection per project; this stable name is for greenfield ownership.
+resource projectAppInsightsConnection 'Microsoft.CognitiveServices/accounts/projects/connections@2026-09-01' = if (!empty(appInsightsResourceId)) {
+  parent: foundryProject
+  name: 'app-insights'
+  properties: {
+    category: 'AppInsights'
+    // Foundry requires this documented value; the 2026-09-01 Bicep enum has not caught up.
+    #disable-next-line BCP036
+    authType: 'ProjectManagedIdentity'
+    target: appInsightsResourceId
+    isSharedToAll: shareProjectConnectionsToAll
+    metadata: {
+      ApiType: 'Azure'
+      ResourceId: appInsightsResourceId
+      ApplicationInsightsConnectionString: appInsightsConnectionString
+    }
+  }
+}
+
+// A shared agentHub assumes a co-governed trust boundary: project identities have service-scoped
+// roles on the Hub Search, Cosmos DB and Blob stores. Use foundryHub = null for hard RBAC isolation.
 resource projectCapabilityHost 'Microsoft.CognitiveServices/accounts/projects/capabilityHosts@2026-09-01' = if (enableHostedAgents) {
   parent: foundryProject
   name: capabilityHostName
@@ -291,3 +344,4 @@ resource projectCapabilityHost 'Microsoft.CognitiveServices/accounts/projects/ca
 }
 
 output foundryProjectResourceId string = foundryProject.id
+output foundryProjectPrincipalId string = foundryProject.identity.principalId

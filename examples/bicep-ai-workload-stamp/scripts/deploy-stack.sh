@@ -11,6 +11,12 @@
 #      applying `denyDelete` / `denyWriteAndDelete` deny assignments to prevent
 #      out-of-band portal drift while excluding authorized CI/CD principals.
 # These guardrails run before any apply operation.
+# Do not exclude Microsoft.App/containerApps/write on UAT/PRD denyWriteAndDelete
+# infrastructure stacks: it permits ingress, identity, secrets, and registry drift.
+# Use a separate digest-only release stack or enforce compensating Azure Policy
+# for the allowed private ACR, internal ingress, and required UAMI.
+# Deploying OIDC identities need ABAC-constrained Microsoft.Authorization/roleAssignments/write
+# for approved non-admin runtime/data roles, including any RBAC-only Key Vault grants.
 set -euo pipefail
 
 SCOPE="rg"
@@ -36,8 +42,8 @@ while [[ $# -gt 0 ]]; do
     --parameters) PARAM_FILE="$2"; shift 2 ;;
     --deny-mode) DENY_MODE="$2"; shift 2 ;;
     --action-on-unmanage) ACTION_ON_UNMANAGE="$2"; shift 2 ;;
-    --excluded-principals) EXCLUDED_PRINCIPALS="$2"; shift 2 ;;
-    --excluded-actions) EXCLUDED_ACTIONS="$2"; shift 2 ;;
+    --deny-settings-excluded-principals|--excluded-principals) EXCLUDED_PRINCIPALS="$2"; shift 2 ;;
+    --deny-settings-excluded-actions|--excluded-actions) EXCLUDED_ACTIONS="$2"; shift 2 ;;
     --allow-delete) ALLOW_DELETE="true"; shift ;;
     --apply) APPLY="true"; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
@@ -45,7 +51,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$SUBSCRIPTION" || -z "$PARAM_FILE" || -z "$STACK_NAME" ]]; then
-  echo "Usage: $0 --subscription <sub-id> --stack-name <name> --parameters <file.bicepparam> [--scope rg|sub] [--resource-group <rg>] [--deny-mode none|denyDelete|denyWriteAndDelete] [--excluded-principals <oid1,oid2>] [--excluded-actions <action1,action2>] [--apply]" >&2
+  echo "Usage: $0 --subscription <sub-id> --stack-name <name> --parameters <file.bicepparam> [--scope rg|sub] [--resource-group <rg>] [--deny-mode none|denyDelete|denyWriteAndDelete] [--deny-settings-excluded-principals <oid1,oid2>] [--deny-settings-excluded-actions <action1,action2>] [--apply]" >&2
   exit 2
 fi
 

@@ -88,6 +88,15 @@ param postgres PostgresWorkloadSpec?
 @description('Optional BYO-VNet Foundry Standard / Hosted Agent runtime dependencies (null = model/ACA-only stamp).')
 param hostedAgents HostedAgentWorkloadSpec?
 
+@description('Dedicated Foundry: share project connections beyond the project (false by default).')
+param shareProjectConnectionsToAll bool = hostedAgents.?shareConnectionsToAll ?? false
+
+@description('Dedicated Foundry: grant account-wide Cognitive Services OpenAI User for direct account endpoint access (false by default).')
+param grantAccountOpenAiUser bool = hostedAgents.?grantAccountOpenAiUser ?? false
+
+@description('Dedicated Foundry: grant Cognitive Services Speech User on the account for Speech workloads (false by default).')
+param grantSpeechUser bool = hostedAgents.?grantSpeechUser ?? false
+
 @description('Map-keyed Container Apps specification (keyed by logical service name so services can be added or removed without array-index shifts).')
 param containerApps { *: ContainerWorkloadSpec }
 
@@ -312,6 +321,8 @@ module workloadIdentity 'br/public:avm/res/managed-identity/user-assigned-identi
 // 2. Workspace-Based Application Insights -> Shared Log Analytics Workspace (RG #2)
 //    Local auth disabled; grants Monitoring Metrics Publisher to workloadIdentity
 //    and wires APPLICATIONINSIGHTS_AUTHENTICATION_STRING for Entra telemetry ingestion.
+var appInsightsResourceId = resourceId('Microsoft.Insights/components', names.appInsights)
+
 module appInsights 'br/public:avm/res/insights/component:0.8.0' = {
   params: {
     name: names.appInsights
@@ -474,11 +485,15 @@ module foundry 'br/public:avm/res/cognitive-services/account:0.19.3' = if (creat
         }
       }
     ]
+    // Keep tool roles opt-in. For Content Understanding Reader, grant on the target tool resource.
     roleAssignments: [
-      {
+      for role in concat(
+        grantAccountOpenAiUser ? ['Cognitive Services OpenAI User'] : [],
+        grantSpeechUser ? ['f2dc8367-1007-4938-bd23-fe263f013447'] : []
+      ): {
         principalId: workloadIdentity.outputs.principalId
         principalType: 'ServicePrincipal'
-        roleDefinitionIdOrName: 'Cognitive Services OpenAI User'
+        roleDefinitionIdOrName: role
       }
     ]
     diagnosticSettings: [
@@ -536,8 +551,53 @@ resource foundryProject 'Microsoft.CognitiveServices/accounts/projects@2026-09-0
   }
 }
 
+var azureAiUserRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '53ca6127-db72-4b80-b1b0-d745d6d5456d'
+)
+
+resource workloadProjectAiUserRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (createDedicatedFoundry) {
+  scope: foundryProject
+  name: guid(
+    foundryProject.id,
+    resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', names.uami),
+    azureAiUserRoleId
+  )
+  properties: {
+    roleDefinitionId: azureAiUserRoleId
+    principalId: workloadIdentity.outputs.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// Foundry allows one AppInsights connection per project; this stable name is for greenfield ownership.
+resource projectAppInsightsConnection 'Microsoft.CognitiveServices/accounts/projects/connections@2026-09-01' = if (createDedicatedFoundry) {
+  parent: foundryProject
+  name: 'app-insights'
+  dependsOn: [
+    // Keep the dependency explicit for this cross-provider connection.
+    #disable-next-line no-unnecessary-dependson
+    appInsights
+  ]
+  properties: {
+    category: 'AppInsights'
+    // Foundry requires this documented value; the 2026-09-01 Bicep enum has not caught up.
+    #disable-next-line BCP036
+    authType: 'ProjectManagedIdentity'
+    target: appInsightsResourceId
+    isSharedToAll: shareProjectConnectionsToAll
+    metadata: {
+      ApiType: 'Azure'
+      ResourceId: appInsightsResourceId
+      ApplicationInsightsConnectionString: appInsights.outputs.connectionString
+    }
+  }
+}
+
 // 5a. Shared Functional Foundry Hub Project Slice (cross-RG when `foundryHub` is supplied)
-module hubProjectSlice './modules/hub-project-slice.bicep' = if (useSharedFoundryHub && hubRefsVerified) {
+var deployHubProjectSlice = useSharedFoundryHub && hubRefsVerified
+
+module hubProjectSlice './modules/hub-project-slice.bicep' = if (deployHubProjectSlice) {
   scope: resourceGroup(hubSubscriptionId, hubResourceGroupName)
   params: {
     location: location
@@ -554,6 +614,11 @@ module hubProjectSlice './modules/hub-project-slice.bicep' = if (useSharedFoundr
     cosmosDbResourceId: rawHubCosmosId
     agentStorageResourceId: rawHubAgentStorageId
     agentStorageBlobEndpoint: foundryHub.?agentStorageBlobEndpoint ?? ''
+    appInsightsResourceId: appInsightsResourceId
+    appInsightsConnectionString: appInsights.outputs.connectionString
+    shareProjectConnectionsToAll: foundryHub.?shareConnectionsToAll ?? false
+    grantAccountOpenAiUser: foundryHub.?grantAccountOpenAiUser ?? false
+    grantSpeechUser: foundryHub.?grantSpeechUser ?? false
     allTags: allTags
   }
 }
@@ -651,6 +716,28 @@ var storageResourceId = resourceId('Microsoft.Storage/storageAccounts', names.st
 var searchResourceId = resourceId('Microsoft.Search/searchServices', names.search)
 var cosmosResourceId = resourceId('Microsoft.DocumentDB/databaseAccounts', names.cosmos)
 var dedicatedProjectId = resourceId('Microsoft.CognitiveServices/accounts/projects', names.foundry, foundryProjectName)
+
+var monitoringMetricsPublisherRoleId = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '3913510d-42f4-4e42-8a64-420c390055eb'
+)
+
+// Separate from the workload UAMI's grant: Foundry Agent Service emits server-side spans as the project identity.
+#disable-diagnostics BCP318
+module projectAppInsightsPublisher 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (createDedicatedFoundry || deployHubProjectSlice) {
+  params: {
+    resourceId: appInsights.outputs.resourceId
+    name: guid(appInsightsResourceId, effectiveProjectResourceId, monitoringMetricsPublisherRoleId)
+    roleDefinitionId: monitoringMetricsPublisherRoleId
+    roleName: 'Monitoring Metrics Publisher'
+    principalId: createDedicatedFoundry
+      ? foundryProject.identity.principalId
+      : hubProjectSlice.outputs.foundryProjectPrincipalId
+    principalType: 'ServicePrincipal'
+    enableTelemetry: false
+  }
+}
+#restore-diagnostics BCP318
 
 var storageBlobContributorRoleId = subscriptionResourceId(
   'Microsoft.Authorization/roleDefinitions',
@@ -760,7 +847,7 @@ resource projectStorageConnection 'Microsoft.CognitiveServices/accounts/projects
     category: 'AzureStorageAccount'
     target: storage.outputs.primaryBlobEndpoint
     authType: 'AAD'
-    isSharedToAll: true
+    isSharedToAll: shareProjectConnectionsToAll
     metadata: {
       ApiType: 'Azure'
       ResourceId: storageResourceId
@@ -779,7 +866,7 @@ resource projectSearchConnection 'Microsoft.CognitiveServices/accounts/projects/
     category: 'CognitiveSearch'
     target: searchServiceEndpoint
     authType: 'AAD'
-    isSharedToAll: true
+    isSharedToAll: shareProjectConnectionsToAll
     metadata: {
       ApiType: 'Azure'
       ResourceId: searchResourceId
@@ -798,7 +885,7 @@ resource projectCosmosConnection 'Microsoft.CognitiveServices/accounts/projects/
     category: 'CosmosDb'
     target: cosmosDocumentEndpoint
     authType: 'AAD'
-    isSharedToAll: true
+    isSharedToAll: shareProjectConnectionsToAll
     metadata: {
       ApiType: 'Azure'
       ResourceId: cosmosResourceId

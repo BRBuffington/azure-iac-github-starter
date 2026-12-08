@@ -186,6 +186,15 @@ type FoundryHubRefs = {
 
   @description('Optional Shared Hub Agent Blob Storage primary endpoint URL.')
   agentStorageBlobEndpoint: string?
+
+  @description('Opt in to sharing project connections beyond the project. Defaults to false; does not change RBAC on shared Hub stores.')
+  shareConnectionsToAll: bool?
+
+  @description('Opt in to account-wide Cognitive Services OpenAI User for direct account endpoint access. Defaults to false.')
+  grantAccountOpenAiUser: bool?
+
+  @description('Opt in to Cognitive Services Speech User on the Hub account for Speech workloads. Defaults to false.')
+  grantSpeechUser: bool?
 }
 
 @export()
@@ -320,4 +329,13 @@ type HostedAgentWorkloadSpec = {
 
   @description('Project capability host name (default caphostproj; account capability host is auto-created by networkInjections.scenario=agent).')
   capabilityHostName: string?
+
+  @description('Dedicated Foundry only: opt in to sharing project connections beyond the project. Defaults to false.')
+  shareConnectionsToAll: bool?
+
+  @description('Dedicated Foundry only: opt in to account-wide Cognitive Services OpenAI User. Defaults to false.')
+  grantAccountOpenAiUser: bool?
+
+  @description('Dedicated Foundry only: opt in to Cognitive Services Speech User. Defaults to false.')
+  grantSpeechUser: bool?
 }

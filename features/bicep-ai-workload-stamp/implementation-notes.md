@@ -1,5 +1,12 @@
 # Implementation Notes — Bicep AI Workload Stamp
 
+## Keyless Foundry telemetry and least-privilege deployment
+
+- Both modes declare one project-scoped `AppInsights` connection using `ProjectManagedIdentity`, and grant Monitoring Metrics Publisher on the workload Application Insights component to the project system-assigned identity and workload UAMI. A separate hosted Agent Identity, if used, needs its own grant.
+- Connection sharing and account-wide OpenAI/Speech grants are opt-in. Shared Agent Hub store RBAC remains service-scoped; dedicated mode is the boundary for hard data-plane isolation.
+- The runner accepts the Azure CLI deny-setting flag names and preserves the old aliases. Keep broad Container App ARM writes out of UAT/PRD stateful stack exceptions; use a separate digest-only release stack or compensating Azure Policy. The OIDC deployer needs ABAC-constrained `Microsoft.Authorization/roleAssignments/write` for approved non-admin roles, including RBAC Key Vault grants.
+- Existing projects must reconcile the single App Insights connection and review legacy role assignments retained by `detachAll`. Offline DEV/PRD baselines cover dedicated and thin-slice defaults respectively.
+
 ## 2026-12-07 — Dynamic Budget Dates and Deployment Cost Attribution
 
 - Budget defaults now derive the ISO-8601 first day of the current UTC month, so

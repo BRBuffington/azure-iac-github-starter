@@ -56,6 +56,16 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
 
 ---
 
+### Foundry telemetry and isolation
+
+In both thin-slice and dedicated mode, the project gets one `AppInsights` connection to workload Application Insights with `ProjectManagedIdentity` authentication. Local ingestion auth stays disabled. `Monitoring Metrics Publisher` is scoped to that component for both the project system-assigned identity (Foundry server-side spans) and `workloadIdentity` (runtime spans). When a hosted agent runs as a separate Foundry-created Agent Identity, grant that identity the same role separately on the component. See [Microsoft Learn](https://learn.microsoft.com/azure/foundry/observability/how-to/trace-ingestion-entra-authentication).
+
+Connections are project-only by default. The workload identity gets project-scoped Azure AI User (Foundry User); it does not get account-wide Cognitive Services OpenAI User or Cognitive Services Speech User by default. A thin slice can opt in to `shareConnectionsToAll`, `grantAccountOpenAiUser`, or `grantSpeechUser` in `foundryHub`. In dedicated mode, set the same properties in `hostedAgents`, or use the corresponding RG-entrypoint parameters (`shareProjectConnectionsToAll`, `grantAccountOpenAiUser`, `grantSpeechUser`) if hosted agents are disabled. Enable an account grant only for workloads that need the corresponding direct service access. For other tool-specific permissions (such as Content Understanding Reader), grant only on the target tool resource.
+
+A shared `agentHub` is a common trust boundary: project `capabilityHost` bindings grant project identities service-scoped access to the Hub's Search, Cosmos DB, and Blob stores. Private connection visibility does not change that RBAC. Use `foundryHub = null` (Dedicated Hub) if workloads require hard data-plane RBAC isolation.
+
+**Existing projects:** Foundry accepts only one `AppInsights` connection per project. If one exists under a different name, adopt that name in the template or plan a migration before deploying the template's `app-insights` child; updating the old connection's auth type does not free the slot. Review legacy account-wide grants explicitly: `detachAll` can leave the previous OpenAI assignment in Azure even when the template stops declaring it.
+
 ## 4. Deployment Stacks, Snapshots & Drift Protection
 
 1. **Offline PR Snapshot Gate (`0` Azure credentials):**
@@ -83,7 +93,9 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
 
 3. **Greenfield Deployment Stack Apply (`DEV` vs. `UAT`/`PRD` Drift Protection):**
    - **RBAC prerequisite:** Bind **`Azure Deployment Stack Owner`** (not `Deployment Stack Contributor`, which lacks `Microsoft.Resources/deploymentStacks/manageDenySetting/action` when `deny-settings-mode != none`) to the workload OIDC identity, and place the stack at **subscription scope** (`--scope sub` via `main.bicep`) so RG-level access cannot delete the stack or strip its deny assignment.
-   - **Exclude Microsoft Entra groups (5-principal hard cap):** Azure silently ignores entries beyond **5** excluded principals (`deploy-stack.sh` enforces this limit fail-closed). Pass 1–2 **Entra Security Group Object IDs** (`Platform-BreakGlass-Admins` and `Policy-DINE-Remediation` so asynchronous Private DNS `DeployIfNotExists` policies can attach zone groups) plus `--excluded-actions "Microsoft.App/containerApps/write"` if a separate application CD workflow rolls container images.
+   - **OIDC prerequisite:** Delegate `Microsoft.Authorization/roleAssignments/write` to the deploying OIDC identity at the assignment scopes, with [Azure ABAC conditions](https://learn.microsoft.com/azure/role-based-access-control/delegate-role-assignments-overview) limiting it to approved non-admin runtime and data roles. This is separate from the permission to deploy resources. Key Vaults in this architecture use `enableRbacAuthorization: true`; their data-plane grants must be provisioned by RBAC, not access policies.
+   - Use `--deny-settings-excluded-actions` and `--deny-settings-excluded-principals` for reviewed exceptions; `--excluded-actions` and `--excluded-principals` remain CLI aliases. Limit excluded principals to five Microsoft Entra security-group object IDs. Exclude only approved groups, for example break-glass and Private DNS policy remediation.
+   - **Container App releases:** Do not pass `--deny-settings-excluded-actions Microsoft.App/containerApps/write` on a UAT/PRD stateful infrastructure stack with `denyWriteAndDelete`. This exempts the entire Container App ARM write operation, including ingress, identity, secrets, and registry configuration, not just the image. Put the Container App in a separate release stack whose pipeline promotes immutable image digests only, with no overlapping stack ownership. If separation is not feasible, enforce compensating Azure Policy for the allowed private ACR login server, internal ingress, and required user-assigned managed identity (UAMI) before approving an exception.
    - **`DEV` greenfield apply (`denyDelete` + orphan cleanup):**
      ```bash
      ./scripts/deploy-stack.sh \
@@ -95,7 +107,7 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
        --action-on-unmanage deleteResources \
        --allow-delete \
        --deny-mode denyDelete \
-       --excluded-principals "<breakglass-group-oid>,<policy-dine-group-oid>" \
+       --deny-settings-excluded-principals "<breakglass-group-oid>,<policy-dine-group-oid>" \
        --apply
      ```
    - **`UAT` / `PRD` greenfield apply (`denyWriteAndDelete` + `detachAll` stateful safety, paired with `Reader` human RG RBAC):**
@@ -108,8 +120,7 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
        --parameters configs/cred-eus2-prd.sub.bicepparam \
        --action-on-unmanage detachAll \
        --deny-mode denyWriteAndDelete \
-       --excluded-principals "<breakglass-group-oid>,<policy-dine-group-oid>" \
-       --excluded-actions "Microsoft.App/containerApps/write" \
+       --deny-settings-excluded-principals "<breakglass-group-oid>,<policy-dine-group-oid>" \
        --apply
      ```
 

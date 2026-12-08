@@ -125,6 +125,50 @@ def test_whatif_guard_cli_allow_rg_create_still_blocks_vnet_delete() -> None:
         sample.unlink(missing_ok=True)
 
 
+def _assert_foundry_telemetry_and_rbac(by_type: dict[str, list[dict]]) -> None:
+    (app_insights,) = by_type["Microsoft.Insights/components"]
+    (project,) = by_type["Microsoft.CognitiveServices/accounts/projects"]
+    (uami,) = by_type["Microsoft.ManagedIdentity/userAssignedIdentities"]
+    assert app_insights["properties"]["DisableLocalAuth"] is True
+    assert project["identity"]["type"] == "SystemAssigned"
+
+    connections = by_type["Microsoft.CognitiveServices/accounts/projects/connections"]
+    assert len(connections) == 4
+    by_category = {c["properties"]["category"]: c for c in connections}
+    assert set(by_category) == {"AppInsights", "AzureStorageAccount", "CognitiveSearch", "CosmosDb"}
+    for connection in connections:
+        props = connection["properties"]
+        assert connection["id"].startswith(project["id"] + "/connections/")
+        assert props["isSharedToAll"] is False
+        assert props["metadata"]["ApiType"] == "Azure"
+        assert props["metadata"]["ResourceId"]
+        if props["category"] != "AppInsights":
+            assert props["authType"] == "AAD"
+
+    telemetry = by_category["AppInsights"]["properties"]
+    assert telemetry["authType"] == "ProjectManagedIdentity"
+    assert telemetry["target"] == telemetry["metadata"]["ResourceId"] == app_insights["id"]
+    connection_string = telemetry["metadata"]["ApplicationInsightsConnectionString"]
+    assert app_insights["id"] in connection_string and ".ConnectionString" in connection_string
+    assert "credentials" not in telemetry
+
+    roles = by_type["Microsoft.Authorization/roleAssignments"]
+    publishers = [r for r in roles if r["properties"]["roleDefinitionId"].endswith("/3913510d-42f4-4e42-8a64-420c390055eb")]
+    assert len(publishers) == 2
+    assert all(app_insights["id"] in r["id"] for r in publishers)
+    assert all(r["properties"]["principalType"] == "ServicePrincipal" for r in publishers)
+    for identity in (project, uami):
+        assert sum(identity["id"] in r["properties"]["principalId"] for r in publishers) == 1
+
+    ai_users = [r for r in roles if r["properties"]["roleDefinitionId"].endswith("/53ca6127-db72-4b80-b1b0-d745d6d5456d")]
+    (ai_user,) = ai_users
+    assert ai_user["id"].startswith(project["id"] + "/providers/Microsoft.Authorization/roleAssignments/")
+    assert uami["id"] in ai_user["properties"]["principalId"]
+    role_ids = {r["properties"]["roleDefinitionId"].rsplit("/", 1)[-1] for r in roles}
+    assert "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd" not in role_ids  # Account-wide OpenAI User is opt-in
+    assert "f2dc8367-1007-4938-bd23-fe263f013447" not in role_ids  # Account-wide Speech User is opt-in
+
+
 def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -> None:
     snapshot_path = STAMP_ROOT / "tests" / "cred-eus2-prd.snapshot.json"
     snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
@@ -197,9 +241,7 @@ def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -
         for ra in by_type["Microsoft.Authorization/roleAssignments"]
     }
     assert "7f951dda-4ed3-4680-a7ca-43fe172d538d" in role_defs  # AcrPull on Shared ACR
-    assert "3913510d-42f4-4e42-8a64-420c390055eb" in role_defs  # Monitoring Metrics Publisher
-    assert "5e0bd9bd-7b93-4f28-af87-19fc36ad61bd" in role_defs  # Cognitive Services OpenAI User on Hub Foundry
-    assert "53ca6127-db72-4b80-b1b0-d745d6d5456d" in role_defs  # Azure AI User on Project
+    _assert_foundry_telemetry_and_rbac(by_type)
 
     # 3. Private Endpoints land in the Workload RG (`rg-coe-credentialing-prd-eus2`), NOT Network RG
     pes = by_type["Microsoft.Network/privateEndpoints"]
@@ -262,15 +304,7 @@ def test_dev_hosted_agent_snapshot_and_deploy_stack_guards() -> None:
     assert cosmos["properties"]["disableKeyBasedMetadataWriteAccess"] is True
     assert len(cosmos["name"]) <= 44
 
-    connections = by_type["Microsoft.CognitiveServices/accounts/projects/connections"]
-    assert {c["properties"]["category"] for c in connections} == {
-        "AzureStorageAccount",
-        "CognitiveSearch",
-        "CosmosDb",
-    }
-    assert all(c["properties"]["authType"] == "AAD" for c in connections)
-    assert all(c["properties"]["metadata"]["ApiType"] == "Azure" for c in connections)
-    assert all(bool(c["properties"]["metadata"]["ResourceId"]) for c in connections)
+    _assert_foundry_telemetry_and_rbac(by_type)
 
     caphost = by_type["Microsoft.CognitiveServices/accounts/projects/capabilityHosts"][0]
     assert caphost["properties"]["capabilityHostKind"] == "Agents"
@@ -286,7 +320,9 @@ def test_dev_hosted_agent_snapshot_and_deploy_stack_guards() -> None:
 
     deploy_sh = (STAMP_ROOT / "scripts" / "deploy-stack.sh").read_text(encoding="utf-8")
     assert "(( ${#PRINCIPAL_LIST[@]} > 5 ))" in deploy_sh
-    assert "--deny-settings-excluded-actions" in deploy_sh
+    for flag in ("actions", "principals"):
+        assert f"--deny-settings-excluded-{flag}|--excluded-{flag})" in deploy_sh
+        assert f'EXTRA_STACK_ARGS+=("--deny-settings-excluded-{flag}" ' in deploy_sh
 
 
 def test_bicep_mcp_best_practices_and_elegance_contracts() -> None:

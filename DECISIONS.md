@@ -15,6 +15,9 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-08 — Keyless Foundry project AppInsights trace wiring, least-privilege project RBAC, and split release-stack guidance
+`examples/bicep-ai-workload-stamp/` now wires a single `AppInsights` project connection (`authType: 'ProjectManagedIdentity'` with `metadata.ApplicationInsightsConnectionString`) in both thin-slice and dedicated-Foundry modes while granting `Monitoring Metrics Publisher` to both the Foundry project's system-assigned managed identity and the workload runtime identity. Project connections default `isSharedToAll` to `false` and account-scoped `Cognitive Services OpenAI User` becomes opt-in (`grantAccountOpenAiUser: false`) alongside project-scoped `Azure AI User`, preventing unintended cross-project model access on shared Agent Hubs. All three `scripts/deploy-stack.sh` runners accept canonical `--deny-settings-excluded-actions` / `--deny-settings-excluded-principals` flags while documenting why stateful `denyWriteAndDelete` infrastructure stacks must stay separate from digest-only Container App release stacks.
+
 ### 2026-12-07 — Functional Foundry hub Bicep stamp and thin use-case slice pattern (un-applied starter catalog, 3 PR slices)
 Adding `examples/bicep-ai-foundry-hub/` and thin-slice `foundryHub` composition across three
 `<= 800` prod LOC PR slices as client-agnostic, un-applied reference examples in this starter

@@ -160,8 +160,11 @@ type DedicatedWorkloadProfileSpec = {
 @sealed()
 @description('Shared Container Apps Environment hosting thin use-case slices across functional hubs (avoiding per-use-case delegated subnet and managed-environment sprawl).')
 type SharedAcaEnvironmentSpec = {
-  @description('Enable availability-zone redundancy (true in production on a `/23` or supported delegated subnet).')
-  zoneRedundant: bool
+  @description('Deploy the shared internal Container Apps Environment (defaults to true; set false only when product stamps isolate their own environments).')
+  enabled: bool?
+
+  @description('Enable availability-zone redundancy (defaults to true in prd).')
+  zoneRedundant: bool?
 
   @description('Optional Dedicated workload profiles appended after the default Consumption profile.')
   dedicatedProfiles: DedicatedWorkloadProfileSpec[]?

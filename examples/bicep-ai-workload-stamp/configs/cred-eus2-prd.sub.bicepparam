@@ -22,7 +22,6 @@ var hub01 = buildConventionHubRefs(prdSubId, 'coe', 'ai-hub01', env, region)
 param environmentName = env
 param enableStatefulDeleteLocks = true
 param monthlyBudgetAmountUsd = 2500
-param budgetStartDate = '2026-12-01T00:00:00Z'
 param budgetContactEmails = [
   'workload-owner@example.org'
   'ai-platform-ops@example.org'

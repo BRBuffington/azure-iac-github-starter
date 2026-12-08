@@ -100,8 +100,11 @@ param workspacePublicNetworkAccessForQuery string = 'Enabled'
 @description('Optional governed telemetry export sink (`Microsoft.OperationalInsights/workspaces/dataExports` -> private Storage Account for downstream analytics readers such as Azure Databricks Auto Loader).')
 param telemetryExport TelemetryExportSinkSpec?
 
-@description('Optional shared Container Apps Environment (`null` by default when each product workload stamps its own isolated ACA Environment).')
-param sharedAcaEnvironment SharedAcaEnvironmentSpec?
+@description('Shared internal Container Apps Environment, enabled by default with zone redundancy in prd; set `enabled: false` only when product stamps deploy isolated environments.')
+param sharedAcaEnvironment SharedAcaEnvironmentSpec = {
+  enabled: true
+  zoneRedundant: (environmentName == 'prd')
+}
 
 @description('Optional shared API Management gateway strictly for multi-consumer non-agent REST APIs (`null` by default; never auto-wired as an AI model gateway).')
 param nonAgentApim SharedNonAgentApimSpec?
@@ -208,7 +211,7 @@ var rawAcaSubnetId = shouldCarveSubnets && !empty(carveAcaPrefix)
     )
   : (network.?acaInfrastructureSubnetResourceId ?? '')
 
-var createSharedAcaEnv = sharedAcaEnvironment != null
+var createSharedAcaEnv = sharedAcaEnvironment.?enabled ?? true
 var acaWorkspaceAuthValid = !createSharedAcaEnv || !disableWorkspaceLocalAuth
   ? true
   : fail('sharedAcaEnvironment configures destination: log-analytics (which calls listKeys()) and requires disableWorkspaceLocalAuth = false.')
@@ -413,7 +416,7 @@ module containerRegistry 'br/public:avm/res/container-registry/registry:0.13.3' 
   }
 }
 
-// 4. Optional Shared Container Apps Environment (`null` when product stamps isolate their own environments)
+// 4. Shared internal Container Apps Environment (enabled by default; zoneRedundant: true in prd; set `enabled: false` only when product stamps deploy isolated environments)
 module sharedAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (createSharedAcaEnv) {
   dependsOn: [
     carvedSubnets
@@ -424,7 +427,7 @@ module sharedAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (cre
     internal: true
     infrastructureSubnetResourceId: effectiveAcaSubnetId
     publicNetworkAccess: 'Disabled'
-    zoneRedundant: sharedAcaEnvironment.?zoneRedundant ?? false
+    zoneRedundant: sharedAcaEnvironment.?zoneRedundant ?? (environmentName == 'prd')
     appLogsConfiguration: {
       destination: 'log-analytics'
       logAnalyticsWorkspaceResourceId: logAnalytics.outputs.resourceId

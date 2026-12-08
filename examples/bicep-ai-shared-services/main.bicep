@@ -103,8 +103,11 @@ param workspacePublicNetworkAccessForQuery string = 'Enabled'
 @description('Optional governed telemetry export sink.')
 param telemetryExport TelemetryExportSinkSpec?
 
-@description('Optional shared Container Apps Environment.')
-param sharedAcaEnvironment SharedAcaEnvironmentSpec?
+@description('Shared internal Container Apps Environment, enabled by default with zone redundancy in prd; set `enabled: false` only when product stamps deploy isolated environments.')
+param sharedAcaEnvironment SharedAcaEnvironmentSpec = {
+  enabled: true
+  zoneRedundant: (environmentName == 'prd')
+}
 
 @description('Optional shared API Management gateway strictly for multi-consumer non-agent REST APIs.')
 param nonAgentApim SharedNonAgentApimSpec?
@@ -138,12 +141,18 @@ resource platformRg 'Microsoft.Resources/resourceGroups@2025-04-01' = {
   tags: rgTags
 }
 
+@nullIfNotFound()
+resource existingRgBudget 'Microsoft.Consumption/budgets@2026-06-01' existing = {
+  scope: platformRg
+  name: 'budget-${resolvedRgName}'
+}
+
 module rgBudget 'br/public:avm/res/consumption/budget/rg-scope:0.1.0' = if (!empty(budgetContactEmails)) {
   scope: platformRg
   params: {
     name: 'budget-${resolvedRgName}'
     amount: monthlyBudgetAmountUsd
-    startDate: budgetStartDate
+    startDate: existingRgBudget.?properties.timePeriod.startDate ?? budgetStartDate
     operator: 'GreaterThanOrEqualTo'
     thresholds: [
       80

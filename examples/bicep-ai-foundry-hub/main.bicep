@@ -100,12 +100,18 @@ resource hubRg 'Microsoft.Resources/resourceGroups@2025-04-01' = {
   tags: rgTags
 }
 
+@nullIfNotFound()
+resource existingRgBudget 'Microsoft.Consumption/budgets@2026-06-01' existing = {
+  scope: hubRg
+  name: 'budget-${resolvedRgName}'
+}
+
 module rgBudget 'br/public:avm/res/consumption/budget/rg-scope:0.1.0' = if (!empty(budgetContactEmails)) {
   scope: hubRg
   params: {
     name: 'budget-${resolvedRgName}'
     amount: monthlyBudgetAmountUsd
-    startDate: budgetStartDate
+    startDate: existingRgBudget.?properties.timePeriod.startDate ?? budgetStartDate
     operator: 'GreaterThanOrEqualTo'
     thresholds: [
       80

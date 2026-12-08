@@ -1,5 +1,14 @@
 # Implementation Notes — Bicep AI Workload Stamp
 
+## 2026-12-07 — Dynamic Budget Dates and Deployment Cost Attribution
+
+- Budget defaults now derive the ISO-8601 first day of the current UTC month, so
+  subscription configurations do not carry a stale hardcoded month.
+- Thin-slice model deployments now add explicit `Workload` and `DeploymentMode`
+  tags while retaining the shared governance tags for cost attribution.
+- Derived storage endpoints now use the active Azure cloud's storage DNS suffix,
+  with diagnostic suppression limited to endpoints that lack an equivalent suffix property.
+
 ## 2026-12-07 — Shared Functional Foundry Hub Thin-Slice Mode (`foundryHub` + `modules/hub-project-slice.bicep`)
 
 - **3-Tier Separation (`Shared Platform` -> `Foundry Hub` -> `Thin Use-Case Slice`):**

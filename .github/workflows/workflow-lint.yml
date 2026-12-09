@@ -14,6 +14,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/**"
+      - ".github/scripts/test_bicep_cd_workflow.py"
   workflow_dispatch:
 
 permissions:
@@ -23,7 +24,7 @@ jobs:
   actionlint:
     runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
@@ -48,3 +49,11 @@ jobs:
           # also deep-checks the embedded run: scripts. -color for readable
           # annotations; with no path args it auto-discovers .github/workflows/.
           actionlint -color
+
+      - name: Test Bicep CD workflow contract (no Azure access)
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/bicep-cd-contract"
+          python="$RUNNER_TEMP/bicep-cd-contract/bin/python"
+          "$python" -m pip install --only-binary=:all: 'PyYAML==6.0.3'
+          "$python" .github/scripts/test_bicep_cd_workflow.py

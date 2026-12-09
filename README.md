@@ -19,6 +19,7 @@ names, and you have a working, opinionated pipeline on day one.
 |---|---|
 | `.github/workflows/terraform-validate.yml` | PR gate: `fmt`, `validate` (backend-free, so a template clone is green), IaC security scan; plus a speculative `plan` + **governance guardrails** when a backend is configured. |
 | `.github/workflows/bicep-validate.yml` | Bicep PR gate: compile, lint, format, snapshot validation, and contract tests for the supported Bicep reference roots. |
+| [`.github/workflows/bicep-cd.yml`](.github/workflows/bicep-cd.yml) | Manual or reusable Bicep promotion: guarded what-if, then optional environment-approved Deployment Stack update. |
 | `.github/workflows/terraform-cd.yml` | Push/dispatch: `plan` → captured artifact → **OPA state-safety + governance gate** → **gated** `apply`. |
 | `.github/workflows/terraform-drift-detect.yml` | Scheduled read-only plan that alerts when live infrastructure drifts from the committed Terraform. |
 | `.github/workflows/foundry-iq-sync.yml` | Optional: sync this repo's docs + policies to an Azure Blob container so a Foundry IQ knowledge source can ground an agent on them. Inert until configured. |
@@ -73,6 +74,46 @@ to an East US 2 hub. Offline snapshots validate the resource shape, not live
 connectivity or capacity. The roots' `scripts/deploy-stack.sh` pass optional
 `--approved-supernet <CIDR>` and `--reserved-cidrs-file <FILE>` to
 `guard_whatif.py` to check visible proposed network prefixes.
+
+## Promote Bicep deployment stacks
+
+Run **bicep-cd** from Actions, or call it from a manually dispatched promotion
+workflow (pin cross-repo calls to a reviewed commit SHA). The caller supplies
+`contents: read` and `id-token: write`; checkout, environments, and variables
+come from the caller repo. Both entry points default to preview. Choose a root,
+a `.bicepparam` relative to it, a stack name, and the target or stack-owned RG.
+Use a config that references `resources.bicep` for `resourceGroup` or `main.bicep`
+for `subscription` (also set the stack location). The ten-field dispatch form
+uses optional `BICEP_APPROVED_SUPERNET` and `BICEP_RESERVED_CIDRS_FILE` variables
+(the latter is repo-relative); reusable callers can override them with
+`approved_supernet` and `reserved_cidrs_file`.
+
+- **Repo Admin:** Create `dev`, `uat`, `prd` and their `-apply` environments in
+  the caller repo. Require independent reviewers on each `-apply` environment,
+  prevent self-review and bypass where supported, and restrict `uat-apply` and
+  `prd-apply` to `main`. Set `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` on both
+  environments for each tier (matching repo variables are a fallback). Set
+  `AZURE_CI_CLIENT_ID` on the preview environment and `AZURE_CD_CLIENT_ID` on
+  its `-apply` counterpart. These are variables, not secrets. Keep CIDR defaults
+  at repo level or identical across the two environments. GitHub-hosted Linux
+  is the default. Set repo variable `RUNNER_LABELS` to a JSON array of labels for
+  trusted ephemeral Linux runners with Bash, Git, Python 3.10+, Azure CLI 2.76+,
+  and GitHub runner support for Node.js 24 actions.
+- **Azure identity owner:** Federate CI and CD identities separately to the
+  caller repository's corresponding environment subjects and lock down Azure
+  scope. CI needs Reader plus `Microsoft.Resources/deployments/whatIf/action`,
+  with no write grants; CD needs scoped deployment and stack permissions,
+  including stack what-if result create/run and `manageDenySetting` when deny
+  settings are enabled. Grant any resource-specific permissions separately.
+- **Org Admin:** Only needed for org-managed private runners (runner group,
+  network configuration, and caller-repo access); not for the standard workflow.
+
+Review the target, code changes, and counts-only preview before approving. CD
+then checks out the reviewed commit, rechecks Azure what-if, and previews stack changes before applying
+with detach-only unmanaged settings. What-if is not a saved deployment plan;
+keep other writers coordinated. The official stack action prints a formatted
+stack diff in the apply logs. Restrict log access and never put plaintext secrets
+in Bicep parameters or outputs. See [Microsoft's Bicep deployment gates guidance](https://learn.microsoft.com/azure/azure-resource-manager/bicep/validation-deployment-gates).
 
 ## The decisions this repo encodes (one-liners — full rationale + citations in `docs/`)
 

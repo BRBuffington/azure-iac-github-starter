@@ -15,6 +15,16 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-09 — Separate read-only Bicep preview from approved stack changes
+
+Use `bicep-cd.yml` for manual and reusable promotion, not push or PR applies.
+The Repo Admin owns `<env>` and `<env>-apply`, their OIDC variables, independent
+apply reviewers, and `main`-only UAT/PRD apply policy; the Org Admin is needed only
+for org-managed private runners. The `-apply` job refreshes the guarded preview at
+the reviewed SHA with a separate identity before running stack what-if and a
+detach-only update. Stack what-if needs write access to stored preview results,
+so it stays on the approved side of the gate.
+
 ### 2026-12-09 — Prefer the official ACA image and split Plan/Apply OIDC identity
 
 For `acaJob`, recommend Microsoft's official `Azure/avm-container-images-cicd-agents-and-runners`

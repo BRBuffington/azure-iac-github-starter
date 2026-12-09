@@ -56,6 +56,10 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
 
 ---
 
+### Container Apps logging
+
+When this stamp creates a workload Container Apps environment, it uses `azure-monitor` with a diagnostic setting that sends `ContainerAppConsoleLogs`, `ContainerAppSystemLogs`, and supported platform metrics to `sharedPlatform.logAnalyticsWorkspaceResourceId` without workspace keys. When the stamp reuses the shared environment, its owner manages logging.
+
 ### Foundry telemetry and isolation
 
 In both thin-slice and dedicated mode, the project gets one `AppInsights` connection to workload Application Insights with `ProjectManagedIdentity` authentication. Local ingestion auth stays disabled. `Monitoring Metrics Publisher` is scoped to that component for both the project system-assigned identity (Foundry server-side spans) and `workloadIdentity` (runtime spans). When a hosted agent runs as a separate Foundry-created Agent Identity, grant that identity the same role separately on the component. See [Microsoft Learn](https://learn.microsoft.com/azure/foundry/observability/how-to/trace-ingestion-entra-authentication).

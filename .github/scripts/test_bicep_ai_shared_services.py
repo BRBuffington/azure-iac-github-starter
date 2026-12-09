@@ -151,6 +151,26 @@ def test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_su
     assert len(by_type["Microsoft.Storage/storageAccounts"]) == 1
 
 
+def test_shared_aca_logs_route_to_the_workspace_without_keys() -> None:
+    for baseline in sorted((SHARED_ROOT / "tests").glob("platform-*.snapshot.json")):
+        resources = json.loads(baseline.read_text(encoding="utf-8"))["predictedResources"]
+        env, = (r for r in resources if r["type"] == "Microsoft.App/managedEnvironments")
+        workspace, = (r for r in resources if r["type"] == "Microsoft.OperationalInsights/workspaces")
+        assert env["properties"]["appLogsConfiguration"] == {"destination": "azure-monitor"}, baseline
+        assert "listkeys(" not in json.dumps(env).casefold(), baseline
+        diagnostic, = (
+            r for r in resources if r["type"] == "Microsoft.Insights/diagnosticSettings"
+            and r["id"].startswith(env["id"] + "/providers/Microsoft.Insights/diagnosticSettings/")
+        )
+        props = diagnostic["properties"]
+        assert props["workspaceId"] == workspace["id"], baseline
+        assert props["logAnalyticsDestinationType"] == "Dedicated", baseline
+        assert {log["category"] for log in props["logs"] if log["enabled"]} == {
+            "ContainerAppConsoleLogs", "ContainerAppSystemLogs",
+        }, baseline
+        assert {metric["category"] for metric in props["metrics"] if metric["enabled"]} == {"AllMetrics"}, baseline
+
+
 def test_shared_aca_and_budget_defaults_are_contractual() -> None:
     shared_default_re = re.compile(
         r"param sharedAcaEnvironment SharedAcaEnvironmentSpec = \{\s*"
@@ -287,6 +307,7 @@ def main() -> None:
     test_production_snapshot_enforces_acr_arm_auth_telemetry_export_and_split_rg_pes()
     test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_subnet()
     test_shared_aca_and_budget_defaults_are_contractual()
+    test_shared_aca_logs_route_to_the_workspace_without_keys()
     test_deployment_stack_deny_flag_contract()
     test_bicep_best_practices_and_client_sanitization()
     print("Bicep AI shared services contracts passed")

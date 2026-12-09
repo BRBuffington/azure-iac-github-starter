@@ -6,7 +6,7 @@ Production-ready Azure Bicep reference for **Domain 1 (`RG #2`) — Shared AI Pl
 
 1. **Shared Environment Log Analytics Workspace (`br/public:avm/res/operational-insights/workspace:0.16.2`):**
    - Consolidates environment observability into one `PerGB2018` workspace per tier (`enableLogAccessUsingOnlyResourcePermissions: true`, configurable `logRetentionInDays` and `logDailyQuotaGb`).
-   - Keeps `disableWorkspaceLocalAuth = false` by default when downstream Container Apps Environments configure `appLogsConfiguration.destination: 'log-analytics'` (`listKeys()`), with opt-in `true` once all consumers emit via Azure Monitor diagnostic settings.
+   - ACA logging no longer requires workspace keys. Set `disableWorkspaceLocalAuth = true` after confirming that any consumers outside this catalog no longer use shared-key ingestion. The default remains `false` for those existing consumers.
 2. **Governed Telemetry Export Sink (`br/public:avm/res/storage/storage-account:0.33.3` + `workspaces/dataExports`):**
    - Provisions a private Standard GPv2 Storage Account (`publicNetworkAccess: 'Disabled'`, `allowSharedKeyAccess: false`, `Standard_ZRS` in `prd`) with `networkAcls.bypass: 'AzureServices'` so Azure Monitor Workspace Data Export can write `am-*` append blobs while downstream analytics readers (such as Azure Databricks Auto Loader) read strictly over Private Link using `Storage Blob Data Reader`.
    - Separates storage creation from rule activation via `telemetryExport.enableExportRule` (`false` in `dev` until source `App*` tables and subscription policy are verified; `true` once qualified).
@@ -14,6 +14,7 @@ Production-ready Azure Bicep reference for **Domain 1 (`RG #2`) — Shared AI Pl
    - Disables admin users, anonymous pulls, and public network access (`publicNetworkAccess: 'Disabled'`), provisions a split-RG Private Endpoint (`resourceGroupResourceId: resourceGroup().id`) bound to Central Hub `privatelink.azurecr.io`, and enables **`azureADAuthenticationAsArmPolicyStatus: 'enabled'`** with `LegacyRegistryPermissions` so Container Apps User-Assigned Managed Identity `AcrPull` grants succeed over Private Link.
 4. **Centralized Shared ACA Environment (Default) & Optional Shared APIM:**
    - Standardizes on one internal Workload-Profiles Container Apps Environment per tier (`sharedAcaEnvironment` enabled in `configs/platform-eus2-*.bicepparam`, `zoneRedundant: true` in `prd`, optional `dedicatedProfiles` for Envelope 4 Performance isolation) so thin use-case slices deploy apps without burning extra delegated subnets; dedicated-stamp callers can still set `sharedAcaEnvironment = null`.
+   - Uses `azure-monitor` with Azure Monitor diagnostic settings to route `ContainerAppConsoleLogs`, `ContainerAppSystemLogs`, and supported platform metrics to the shared workspace without fetching its keys. For existing environments, follow the [Azure Monitor migration guidance](https://learn.microsoft.com/azure/container-apps/migrate-logs-azure-monitor) and update any queries or alerts that use the old `_CL` tables.
    - `nonAgentApim` (`null` by default) fronts model-only Gateway Hubs (`explicitSharedAiGatewayUrl`) or multi-consumer non-agent REST APIs while Foundry Agent runtimes connect directly to regional Agent Hubs.
 
 ## Dual Deployment Entrypoints

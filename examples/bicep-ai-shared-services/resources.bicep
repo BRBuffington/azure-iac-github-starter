@@ -80,7 +80,7 @@ param logRetentionInDays int = (environmentName == 'prd' ? 90 : 30)
 @description('Daily Log Analytics ingestion cap in GB (-1 for uncapped).')
 param logDailyQuotaGb int = (environmentName == 'prd' ? 20 : 5)
 
-@description('Disable shared-key/local authentication on the Log Analytics workspace. Defaults to false when downstream Container Apps Environments use `destination: log-analytics` (`listKeys()`); set true only once all consumers emit via Azure Monitor diagnostic settings.')
+@description('Disable shared-key/local authentication on the Log Analytics workspace. ACA logging in this stamp is keyless. Enable this after migrating any other shared-key workspace consumers.')
 param disableWorkspaceLocalAuth bool = false
 
 @description('Public network access for Log Analytics ingestion (`Enabled` by default; set `Disabled` only after linking the workspace to a Hub Azure Monitor Private Link Scope).')
@@ -212,9 +212,12 @@ var rawAcaSubnetId = shouldCarveSubnets && !empty(carveAcaPrefix)
   : (network.?acaInfrastructureSubnetResourceId ?? '')
 
 var createSharedAcaEnv = sharedAcaEnvironment.?enabled ?? true
-var acaWorkspaceAuthValid = !createSharedAcaEnv || !disableWorkspaceLocalAuth
+var acaAppLogsConfiguration = {
+  destination: 'azure-monitor'
+}
+var acaWorkspaceAuthValid = !createSharedAcaEnv || !disableWorkspaceLocalAuth || acaAppLogsConfiguration.destination == 'azure-monitor'
   ? true
-  : fail('sharedAcaEnvironment configures destination: log-analytics (which calls listKeys()) and requires disableWorkspaceLocalAuth = false.')
+  : fail('sharedAcaEnvironment requires the azure-monitor logging destination when workspace local authentication is disabled.')
 var effectiveAcaSubnetId = createSharedAcaEnv && acaWorkspaceAuthValid && empty(rawAcaSubnetId)
   ? fail('sharedAcaEnvironment requires network.acaInfrastructureSubnetResourceId or network.carveSubnetsEscapeHatch.acaSubnetPrefix.')
   : rawAcaSubnetId
@@ -428,10 +431,20 @@ module sharedAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (cre
     infrastructureSubnetResourceId: effectiveAcaSubnetId
     publicNetworkAccess: 'Disabled'
     zoneRedundant: sharedAcaEnvironment.?zoneRedundant ?? (environmentName == 'prd')
-    appLogsConfiguration: {
-      destination: 'log-analytics'
-      logAnalyticsWorkspaceResourceId: logAnalytics.outputs.resourceId
-    }
+    appLogsConfiguration: acaAppLogsConfiguration
+    diagnosticSettings: [
+      {
+        workspaceResourceId: logAnalytics.outputs.resourceId
+        logAnalyticsDestinationType: 'Dedicated'
+        logCategoriesAndGroups: [
+          { category: 'ContainerAppConsoleLogs' }
+          { category: 'ContainerAppSystemLogs' }
+        ]
+        metricCategories: [
+          { category: 'AllMetrics' }
+        ]
+      }
+    ]
     workloadProfiles: [
       {
         name: 'Consumption'

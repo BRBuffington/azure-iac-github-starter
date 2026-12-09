@@ -979,9 +979,21 @@ module workloadAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (c
     infrastructureSubnetResourceId: effectiveAcaSubnetId
     publicNetworkAccess: 'Disabled'
     appLogsConfiguration: {
-      destination: 'log-analytics'
-      logAnalyticsWorkspaceResourceId: sharedPlatform.logAnalyticsWorkspaceResourceId
+      destination: 'azure-monitor'
     }
+    diagnosticSettings: [
+      {
+        workspaceResourceId: sharedPlatform.logAnalyticsWorkspaceResourceId
+        logAnalyticsDestinationType: 'Dedicated'
+        logCategoriesAndGroups: [
+          { category: 'ContainerAppConsoleLogs' }
+          { category: 'ContainerAppSystemLogs' }
+        ]
+        metricCategories: [
+          { category: 'AllMetrics' }
+        ]
+      }
+    ]
     workloadProfiles: [
       {
         name: 'Consumption'

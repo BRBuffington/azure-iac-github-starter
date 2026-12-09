@@ -65,10 +65,14 @@ if ($ExistingNsgName) {
 }
 
 if ($RunnerMode -eq 'apnHosted') {
-    $state = [string](Invoke-AzureCli provider show --namespace GitHub.Network --query registrationState --output tsv)
-    $providerRegistrationNeeded = $state.Trim() -ne 'Registered'
-    if (-not $Apply -and $providerRegistrationNeeded) {
-        Write-Warning "GitHub.Network registration state is '$($state.Trim())'; apply will register it."
+    $state = ([string](Invoke-AzureCli provider show --namespace GitHub.Network --query registrationState --output tsv)).Trim()
+    if ($state -ne 'Registered') {
+        if (-not $Apply) {
+            Write-Warning "GitHub.Network registration state is '$state'; register it or re-run with -Apply to register it before deployment."
+        }
+        else {
+            Invoke-AzureCli provider register --namespace GitHub.Network --wait --output none
+        }
     }
 }
 
@@ -99,7 +103,6 @@ finally {
 
 $gitHubId = ''
 if ($Apply) {
-    if ($RunnerMode -eq 'apnHosted') { Invoke-AzureCli provider register --namespace GitHub.Network --wait --output none }
     $createArgs = @('stack', $cliScope, 'create', '--name', $StackName, '--subscription', $SubscriptionId) + $scopeArgs + @('--template-file', $templateFile, '--parameters', $ParametersFile,
         '--action-on-unmanage', 'detachAll', '--deny-settings-mode', $DenySettingsMode)
     if ($DenySettingsMode -ne 'none') { $createArgs += '--deny-settings-apply-to-child-scopes' }

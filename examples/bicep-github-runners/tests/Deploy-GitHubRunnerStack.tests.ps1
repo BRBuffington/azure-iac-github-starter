@@ -17,6 +17,7 @@ $global:guardInput = ''
 $global:guardExitCode = 0
 $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
 $global:resourceGitHubId = 'github-id-from-resource'
+$global:providerRegistrationState = 'Registered'
 $global:blankNetworkCommand = ''
 $oldPythonBin = $env:PYTHON_BIN
 $oldBicepBin = $env:BICEP_BIN
@@ -36,7 +37,7 @@ function Get-CallIndex {
 function Reset-Mocks {
     $global:azCalls.Clear(); $global:bicepCalls.Clear(); $global:guardArgs=$null; $global:guardInput=''; $global:guardExitCode=0
     $global:stackJson='{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123","githubNetworkSettingsResourceId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-runners-eus/providers/GitHub.Network/networkSettings/network-settings"}}}}'
-    $global:resourceGitHubId='github-id-from-resource'; $global:blankNetworkCommand=''; $env:BICEP_BIN='bicep'
+    $global:resourceGitHubId='github-id-from-resource'; $global:providerRegistrationState='Registered'; $global:blankNetworkCommand=''; $env:BICEP_BIN='bicep'
 }
 function az {
     $arguments = [string[]]$args
@@ -46,7 +47,7 @@ function az {
     switch -Regex ($command) {
         '^account set ' { return }
         '^bicep (lint|build-params) ' { return }
-        '^provider show ' { return 'Registered' }
+        '^provider show ' { return $global:providerRegistrationState }
         '^provider register ' { return }
         '^network (vnet show|vnet subnet show|nsg show) ' {
             if ($blankNetworkCommand -and $command.StartsWith($blankNetworkCommand)) { return '' }
@@ -111,15 +112,14 @@ try {
     Assert-True (-not (Get-Call '^provider register ')) 'Never register provider after guard failure'
     Assert-True (-not (Get-Call '^stack .* create ')) 'Do not apply after guard failure'
 
-    # 5. Apply registers provider, uses Provider what-if, creates safely, and requires GitHubId.
+    # 5. Case A: an already Registered provider is never registered again during apply.
     Reset-Mocks
+    $global:providerRegistrationState = 'Registered'
     $applied = & $scriptPath @base -Apply -DenySettingsMode denyDelete
     Assert-Equal $applied.applied $true 'Applied summary'
     Assert-Equal $applied.gitHubId $resourceGitHubId 'Return live resource GitHubId'
     Assert-True ((Get-Call '^provider show --namespace GitHub\.Network ') -ne $null) 'Check provider before apply what-if'
-    $registerIndex = Get-CallIndex '^provider register --namespace GitHub\.Network '
-    Assert-True ($registerIndex -gt (Get-CallIndex '^deployment group what-if ')) 'Register provider only after what-if and guard'
-    Assert-True ($registerIndex -lt (Get-CallIndex '^stack group create ')) 'Register provider immediately before stack create'
+    Assert-True (-not (Get-Call '^provider register ')) 'Never register an already Registered provider'
     $liveShow = Get-Call '^resource show '
     Assert-True ((Get-CallIndex '^resource show ') -gt (Get-CallIndex '^stack group create ')) 'Read live provider tag after stack create'
     Assert-True ($liveShow -contains '--ids') 'Use stack output resource ID for live verification'
@@ -149,7 +149,25 @@ try {
         & $scriptPath @base -Apply -DenySettingsMode denyDelete
     }
 
-    # 6. Subscription scope owns the RG boundary and 'none' omits child deny flag.
+    # 6. Case B: apply registers a NotRegistered provider before Provider-level what-if.
+    Reset-Mocks
+    $global:providerRegistrationState = 'NotRegistered'
+    & $scriptPath @base -Apply -DenySettingsMode denyDelete | Out-Null
+    $registerIndex = Get-CallIndex '^provider register --namespace GitHub\.Network --wait --output none'
+    Assert-True ($registerIndex -ge 0) 'Register a NotRegistered provider during apply'
+    Assert-True ($registerIndex -lt (Get-CallIndex '^deployment group what-if ')) 'Register provider before Provider-level what-if'
+    $applyWhatIf = Get-Call '^deployment group what-if '
+    Assert-True ($applyWhatIf -contains '--validation-level' -and $applyWhatIf -contains 'Provider') 'Apply uses Provider-level what-if'
+
+    # 7. Case C: dry-run warns for a NotRegistered provider and never mutates subscriptions.
+    Reset-Mocks
+    $global:providerRegistrationState = 'NotRegistered'
+    $registrationWarnings = @()
+    & $scriptPath @base -RunnerMode apnHosted -WarningVariable registrationWarnings 3>$null | Out-Null
+    Assert-True (-not (Get-Call '^provider register ')) 'Dry-run never registers the provider'
+    Assert-Equal ([string]$registrationWarnings[0]) "GitHub.Network registration state is 'NotRegistered'; register it or re-run with -Apply to register it before deployment." 'Warn with registration guidance'
+
+    # 8. Subscription scope owns the RG boundary and 'none' omits child deny flag.
     Reset-Mocks
     & $scriptPath @base -Scope sub -Apply -DenySettingsMode none -RunnerMode acaJob | Out-Null
     Assert-True ($guardArgs -contains '--owned-rg-id') 'Pass owned RG to guard'
@@ -162,7 +180,7 @@ try {
     Assert-ContainsPair $subCreate '--subscription' $subscriptionId 'Subscription stack create explicitly selects subscription'
     Assert-True (-not ($subCreate -contains '--deny-settings-apply-to-child-scopes')) 'Omit child deny flag for none'
 
-    # 7. Existing VNet/subnet/NSG preflights all fail closed on blank results.
+    # 9. Existing VNet/subnet/NSG preflights all fail closed on blank results.
     foreach ($case in @(
         @{ Blank='network vnet show '; Args=@{ ExistingVNetName='vnet-existing' } },
         @{ Blank='network vnet subnet show '; Args=@{ ExistingVNetName='vnet-existing'; ExistingSubnetName='snet-existing' } },

@@ -1,16 +1,25 @@
 # Implementation notes
 
-- Bicep treats tracked-resource tags as deployment-start values (`BCP120`).
-  The runner entrypoint reads APN `GitHubId` via `@nullIfNotFound()` and passes
-  `existingGitHubId` into `modules/apn-network-settings.bicep` in the runner RG.
-  `modules/spoke-subnets.bicep` stays single-purpose and targets only the spoke RG;
-  when carving an `acaJob` environment subnet without a supplied NSG, `runnerNsg`
-  adds `AllowAzureLoadBalancerProbeInBound` (`30000-32767`) ahead of `DenyAllInBound`.
-- KEDA uses `githubApiURL` and `noDefaultLabels: 'true'` and takes the GitHub App
-  key through `appKey` auth; a missing secret URL defers the job rather than
-  creating an unauthenticated event scaler.
-- Snapshot validation covers both modes and exercises the subscription wrapper
-  in a temporary copy. Runtime fields such as an identity principal ID or the
-  APN provider tag are not asserted as live values.
-- Slice 2 adds the `what-if`-guarded Deployment Stack runner and PowerShell 7
-  GitHub REST control-plane synchronization (`Sync-GitHubPrivateRunner.ps1`).
+## Bicep stamp
+
+- Bicep treats tracked-resource tags as deployment-start values (`BCP120`). The APN entrypoint reads `GitHubId` through an existing full reference and passes `existingGitHubId` into `modules/apn-network-settings.bicep`; the provider-stamped post-apply tag remains the authoritative APN handoff.
+- `modules/spoke-subnets.bicep` targets only the explicitly named spoke resource group. For a carved `acaJob` subnet, `runnerNsg` adds Azure Load Balancer and infrastructure-subnet allowances ahead of the final deny-all rule.
+- KEDA uses `githubApiURL`, `noDefaultLabels: 'true'`, and GitHub App `appKey` authentication. A missing Key Vault secret URL defers the Container Apps job instead of creating an unauthenticated scaler.
+- Snapshot validation covers both modes and the subscription wrapper. Runtime fields such as managed-identity principal IDs and provider stamps are not asserted as live values.
+- For ACA images, reuse the Microsoft `github-runner-aca` image design and pin a private-ACR digest. Keep Plan and Apply OIDC identities separate from image execution and registry pull identities.
+
+## Guarded stack deployment
+
+- `scripts/deploy-stack.sh` selects `resources.bicep` for resource-group scope or `main.bicep` for subscription scope, lints, compiles parameters, and previews before any stack create. It defaults to dry-run and requires an explicit deny mode for `--apply`.
+- `scripts/Deploy-GitHubRunnerStack.ps1` adds the PowerShell 7 preflight and `GitHub.Network` provider-registration flow. It is dry-run by default, requires `-Apply` and `-DenySettingsMode` together, creates stacks with detach-on-unmanage behavior, and verifies APN `tags.GitHubId` from the provisioned resource.
+- `scripts/guard_whatif.py` rejects incomplete previews, resource deletes, Deploy/Unsupported change types, any parent VNet change, and foreign resource-group changes. For visible subnet Create/Modify payloads it checks address prefixes against the approved supernet and reserved CIDRs. It does not replace live IPAM or peering verification.
+
+## GitHub control plane
+
+- `scripts/Sync-GitHubPrivateRunner.ps1` separates `ResolveOrg`, `Ensure`, and `Remove`. Every mutating operation is hidden behind `-Apply`; Org Admin-scoped `GH_TOKEN` access is required for the organization.
+- `Ensure` restricts repository and workflow reach, rejects default/inherited or drifted runner-group adoption, creates or updates APN network configuration bindings, and keeps hosted runner public networking disabled.
+- The APN path consumes the verified Azure `GitHubId`; ACA uses this script only for the governed runner-group policy while the job image performs ephemeral self-hosted runner registration.
+
+## CI
+
+The `validate-bicep-github-runners` job formats, lints, and compiles Bicep, validates Bash syntax, executes both PowerShell 7 suites, and runs the Python snapshot plus guard/deployment contracts. CI is offline and never authorizes an Azure or GitHub mutation.

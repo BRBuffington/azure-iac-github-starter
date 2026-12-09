@@ -1,24 +1,154 @@
 #!/usr/bin/env python3
-"""Offline runner resource and Bicep snapshot contracts."""
+"""Offline runner resource and guarded deployment contracts."""
 
+import importlib.util
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2] / 'examples/bicep-github-runners'
+GUARD = ROOT / 'scripts/guard_whatif.py'
+SPEC = importlib.util.spec_from_file_location('runner_guard', GUARD)
+assert SPEC and SPEC.loader
+guard = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(guard)
 APN = 'runners-apn-eus-prd'
 ACA = 'runners-aca-eus-dev'
 PRD_SUB = '00000000-0000-0000-0000-000000000103'
 DEV_SUB = '00000000-0000-0000-0000-000000000101'
 TENANT = '00000000-0000-0000-0000-000000000001'
 RG = f'/subscriptions/{PRD_SUB}/resourceGroups/rg-coe-network-prd-eus'
+RUNNER_RG = f'/subscriptions/{PRD_SUB}/resourceGroups/rg-coe-runners-prd-eus'
 VNET = f'{RG}/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus'
 SUBNET = f'{VNET}/subnets/snet-runners-prd'
 
+
+def preview(rid, kind, **content):
+    return json.dumps({'status': 'Succeeded', 'changes': [{'resourceId': rid, 'changeType': kind, **content}]})
+
+
+def violations(result):
+    return {v['rule'] for v in result['violations']}
+
+
+class GuardTests(unittest.TestCase):
+    def test_parent_vnet_and_foreign_rg_are_never_written(self):
+        for rid, rule in ((RG, 'protected_resource_group'), (VNET, 'protected_parent_vnet')):
+            for kind in ('Create', 'Modify', 'Delete', 'Deploy'):
+                with self.subTest(rid=rid, kind=kind):
+                    result = guard.evaluate_whatif(preview(rid, kind, delta=[{'path': 'tags.Name'}]),
+                                                   owned_rg_id=RUNNER_RG)
+                    self.assertEqual(violations(result), {rule})
+
+    def test_wrapper_only_allows_owned_rg_create_and_tags(self):
+        self.assertTrue(guard.evaluate_whatif(preview(RUNNER_RG, 'Create'), owned_rg_id=RUNNER_RG)['ok'])
+        for path, allowed in (('tags.DateModified', True), ('location', False)):
+            with self.subTest(path=path):
+                result = guard.evaluate_whatif(preview(RUNNER_RG, 'Modify', delta=[{'path': path}]),
+                                               owned_rg_id=RUNNER_RG)
+                self.assertEqual(result.get('ok', False), allowed)
+        self.assertEqual(violations(guard.evaluate_whatif(preview(RUNNER_RG, 'Delete'), owned_rg_id=RUNNER_RG)),
+                         {'protected_resource_group'})
+
+    def test_subnet_create_and_nested_modify_check_prefixes(self):
+        after = {'properties': {'addressPrefix': '10.240.20.0/23'}}
+        self.assertTrue(guard.evaluate_whatif(preview(SUBNET, 'Create', after=after),
+                                             approved_supernet='10.240.16.0/20')['ok'])
+        result = guard.evaluate_whatif(preview(SUBNET, 'Create', after=after),
+                                       approved_supernet='10.240.16.0/22', reserved_cidrs=['10.240.21.0/24', 'fd00::/8'])
+        self.assertEqual(violations(result), {'cidr_outside_approved_supernet', 'reserved_cidr_overlap'})
+        delta = [{'path': 'properties.addressPrefixes', 'children': [{'path': '[0]', 'after': 'fd01::/64'}]}]
+        result = guard.evaluate_whatif(preview(SUBNET, 'Modify', delta=delta), approved_supernet='10.240.16.0/20')
+        self.assertEqual(violations(result), {'cidr_outside_approved_supernet'})
+
+    def test_subnet_modify_requires_approval_for_visible_prefixes(self):
+        delta = [{'path': 'properties.addressPrefix', 'after': '10.240.20.0/23'}]
+        result = guard.evaluate_whatif(preview(SUBNET, 'Modify', delta=delta))
+        self.assertEqual(violations(result), {'missing_approved_supernet'})
+        self.assertTrue(guard.evaluate_whatif(preview(SUBNET, 'Modify', delta=delta),
+                                              approved_supernet='10.240.16.0/20')['ok'])
+        self.assertTrue(guard.evaluate_whatif(
+            preview(SUBNET, 'Modify', delta=[{'path': 'tags.Name'}])
+        )['ok'])
+
+    def test_subnet_create_requires_approved_supernet_but_other_creates_do_not(self):
+        after = {'properties': {'addressPrefix': '10.240.20.0/23'}}
+        result = guard.evaluate_whatif(preview(SUBNET, 'Create', after=after))
+        self.assertEqual(violations(result), {'missing_approved_supernet'})
+        network_settings = (
+            f'{RUNNER_RG}/providers/GitHub.Network/networkSettings/example'
+        )
+        self.assertTrue(guard.evaluate_whatif(preview(network_settings, 'Create'))['ok'])
+
+    def test_nonreviewable_preview_is_blocked(self):
+        self.assertIn('error', guard.evaluate_whatif('{"status":"Failed", "changes":[]}'))
+        self.assertIn('error', guard.evaluate_whatif('{"changes":[],"diagnostics":[{"code":"Skipped"}]}'))
+        for kind, rule in (('Delete', 'delete_or_unevaluated_change'), ('Deploy', 'delete_or_unevaluated_change'),
+                           ('Unsupported', 'unsupported_whatif_change'),
+                           ('Create', {'missing_approved_supernet', 'missing_subnet_prefix'})):
+            with self.subTest(kind=kind):
+                result = guard.evaluate_whatif(preview(SUBNET, kind))
+                expected = rule if isinstance(rule, set) else {rule}
+                self.assertEqual(violations(result), expected)
+                self.assertEqual(result['unsupported_count'], int(kind == 'Unsupported'))
+
+    def test_cli_checks_json_and_text_reservations(self):
+        raw = preview(SUBNET, 'Create', after={'properties': {'addressPrefix': '10.240.20.0/23'}})
+        with tempfile.TemporaryDirectory() as directory:
+            for name, content in (('reserved.json', '["10.240.20.0/24"]'), ('reserved.txt', '10.240.20.0/24 # route')):
+                with self.subTest(name=name):
+                    path = Path(directory) / name
+                    path.write_text(content, encoding='utf-8')
+                    result = subprocess.run([sys.executable, str(GUARD), '--reserved-cidrs-file', str(path),
+                                             '--approved-supernet', '10.240.16.0/20'],
+                                            input=raw, text=True, capture_output=True, check=False)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(violations(json.loads(result.stderr)), {'reserved_cidr_overlap'})
+
+    def wrapper(self, *flags, command=None, **env):
+        git_bash = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Git/bin/bash.exe'
+        bash = str(git_bash) if os.name == 'nt' and git_bash.is_file() else shutil.which('bash')
+        self.assertIsNotNone(bash, 'Bash is required to exercise the stack wrapper')
+        entry = ['-c', command, 'wrapper-test'] if command else []
+        return subprocess.run([bash, *entry, 'scripts/deploy-stack.sh', '--subscription', PRD_SUB,
+                               '--resource-group', 'rg-coe-runners-prd-eus', '--stack-name', 'example',
+                               '--parameters', f'configs/{APN}.bicepparam', *flags], cwd=ROOT,
+                              env={**os.environ, **env}, text=True, capture_output=True, check=False)
+
+    def test_apply_requires_explicit_deny_mode_before_tools_run(self):
+        result = self.wrapper('--apply')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('--apply requires an explicit --deny-mode', result.stderr)
+
+    def test_wrapper_previews_before_apply_and_never_applies_blocked_preview(self):
+        mock_az = r"""
+          az() {
+            case "$1:$3" in
+              deployment:what-if) printf '%s\n' "$PREVIEW" ;;
+              stack:create) printf 'STACK %s\n' "$*" ;;
+              *) return 3 ;;
+            esac
+          }
+          export -f az
+          bash "$@"
+        """
+        clean = '{"status":"Succeeded","changes":[]}'
+        denied = preview(VNET, 'Modify')
+        for raw, flags, status, applied in ((clean, (), 0, False),
+                                             (clean, ('--apply', '--deny-mode', 'none'), 0, True),
+                                             (denied, ('--apply', '--deny-mode', 'none'), 1, False)):
+            with self.subTest(flags=flags, status=status):
+                result = self.wrapper(*flags, command=mock_az, PREVIEW=raw, BICEP_BIN='true', PYTHON_BIN=sys.executable)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual('STACK ' in result.stdout, applied)
+                if applied:
+                    self.assertIn('--action-on-unmanage detachAll', result.stdout)
+                    self.assertNotIn('--deny-settings-apply-to-child-scopes', result.stdout)
 
 class SnapshotTests(unittest.TestCase):
     @classmethod

@@ -183,3 +183,10 @@ Pass `--approved-supernet <CIDR>` and/or `--reserved-cidrs-file <FILE>` to
 array of CIDR strings or one CIDR per line with `#` comments. The guard checks
 visible VNet/subnet Create and Modify prefixes and always rejects Foundry-reserved
 ranges on agent subnets. It does not discover live reservations or verify peering.
+
+## Optional Azure HorizonDB
+
+- Keep the existing PostgreSQL 18 Flexible Server configs as-is. For HorizonDB, start from [`msgpt-horizondb-eus-dev.bicepparam`](configs/msgpt-horizondb-eus-dev.bicepparam): set `horizonDb` with an Entra administrator and omit `postgres`.
+- Use a pre-provisioned PE subnet via `network.privateEndpointSubnetResourceId`, or leave that ID empty (`''`) and set `network.carveSubnetsEscapeHatch` with `privateEndpointSubnetPrefix` to carve the PE subnet.
+- Pass `network.horizonDbPrivateDnsZoneResourceId` for `privatelink.horizondb.azure.com` and link the zone to the client VNet. No delegated database subnet is required.
+- The read-write endpoint uses `<cluster-name>` as its group ID; the optional read-only endpoint uses `<pool-name>` (`defaultpool`). Register `Microsoft.HorizonDb` in the deployment subscription before opting in.

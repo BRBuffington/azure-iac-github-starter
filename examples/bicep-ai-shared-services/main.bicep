@@ -22,6 +22,7 @@ import {
   TelemetryExportSinkSpec
   SharedAcaEnvironmentSpec
   SharedNonAgentApimSpec
+  HorizonDbSpec
   SharedPlatformOutputs
 } from './types.bicep'
 
@@ -112,6 +113,9 @@ param sharedAcaEnvironment SharedAcaEnvironmentSpec = {
 @description('Optional shared API Management gateway strictly for multi-consumer non-agent REST APIs.')
 param nonAgentApim SharedNonAgentApimSpec?
 
+@description('Optional private-only Azure HorizonDB cluster (null = disabled).')
+param horizonDb HorizonDbSpec?
+
 @description('Optional explicit AI Gateway base URL.')
 param explicitSharedAiGatewayUrl string = ''
 
@@ -186,6 +190,7 @@ module platform './resources.bicep' = {
     telemetryExport: telemetryExport
     sharedAcaEnvironment: sharedAcaEnvironment
     nonAgentApim: nonAgentApim
+    horizonDb: horizonDb
     explicitSharedAiGatewayUrl: explicitSharedAiGatewayUrl
   }
 }

@@ -85,3 +85,10 @@ Pass `--approved-supernet <CIDR>` and/or `--reserved-cidrs-file <FILE>` to
 array of CIDR strings or one CIDR per line with `#` comments. The guard checks
 visible VNet/subnet Create and Modify prefixes and always rejects Foundry-reserved
 ranges on agent subnets. It does not discover live reservations or verify peering.
+
+## Optional Azure HorizonDB
+
+- To add shared grounding, set `param horizonDb = { ... }` with `principalObjectId`, `principalName`, and `principalType`. Existing platform configs leave HorizonDB off.
+- Use a pre-provisioned PE subnet via `network.privateEndpointSubnetResourceId`, or leave that ID empty (`''`) and set `network.carveSubnetsEscapeHatch` with `privateEndpointSubnetPrefix` to carve the PE subnet.
+- Pass `network.horizonDbPrivateDnsZoneResourceId` for `privatelink.horizondb.azure.com` and link the zone to the client VNet.
+- The read-write endpoint group ID is `<cluster-name>`; the optional read-only group ID is `<pool-name>` (`defaultpool`). Register `Microsoft.HorizonDb` in the deployment subscription before opting in.

@@ -20,6 +20,7 @@ import {
   TelemetryExportSinkSpec
   SharedAcaEnvironmentSpec
   SharedNonAgentApimSpec
+  HorizonDbSpec
   SharedPlatformOutputs
 } from './types.bicep'
 
@@ -108,6 +109,9 @@ param sharedAcaEnvironment SharedAcaEnvironmentSpec = {
 
 @description('Optional shared API Management gateway strictly for multi-consumer non-agent REST APIs (`null` by default; never auto-wired as an AI model gateway).')
 param nonAgentApim SharedNonAgentApimSpec?
+
+@description('Optional private-only Azure HorizonDB cluster (null = disabled).')
+param horizonDb HorizonDbSpec?
 
 @description('Optional explicit AI Gateway base URL passed through to `sharedPlatformRefs.sharedAiGatewayUrl` (defaults to empty string).')
 param explicitSharedAiGatewayUrl string = ''
@@ -215,10 +219,7 @@ var createSharedAcaEnv = sharedAcaEnvironment.?enabled ?? true
 var acaAppLogsConfiguration = {
   destination: 'azure-monitor'
 }
-var acaWorkspaceAuthValid = !createSharedAcaEnv || !disableWorkspaceLocalAuth || acaAppLogsConfiguration.destination == 'azure-monitor'
-  ? true
-  : fail('sharedAcaEnvironment requires the azure-monitor logging destination when workspace local authentication is disabled.')
-var effectiveAcaSubnetId = createSharedAcaEnv && acaWorkspaceAuthValid && empty(rawAcaSubnetId)
+var effectiveAcaSubnetId = createSharedAcaEnv && empty(rawAcaSubnetId)
   ? fail('sharedAcaEnvironment requires network.acaInfrastructureSubnetResourceId or network.carveSubnetsEscapeHatch.acaSubnetPrefix.')
   : rawAcaSubnetId
 
@@ -248,6 +249,21 @@ var rawDfsDnsZoneId = network.?dfsPrivateDnsZoneResourceId ?? ''
 var effectiveDfsDnsZoneId = enableTelemetrySink && useTelemetryHns && empty(rawDfsDnsZoneId)
   ? fail('telemetryExport.enableHierarchicalNamespace = true requires network.dfsPrivateDnsZoneResourceId for the ADLS Gen2 DFS Private DNS Zone.')
   : rawDfsDnsZoneId
+
+module horizonDbCluster './modules/horizondb.bicep' = if (horizonDb != null) {
+  dependsOn: [
+    carvedSubnets
+  ]
+  params: {
+    clusterName: 'hdb-${take(nameStem, 53)}-${take(uniqueString(uniqueSeed), 5)}'
+    location: location
+    tags: allTags
+    spec: horizonDb ?? fail('HorizonDB settings are required when enabled.')
+    privateEndpointSubnetResourceId: effectivePeSubnetId
+    horizonDbPrivateDnsZoneResourceId: network.?horizonDbPrivateDnsZoneResourceId ?? ''
+    enableStatefulDeleteLocks: enableStatefulDeleteLocks
+  }
+}
 
 // 1. Shared Environment Log Analytics Workspace
 module logAnalytics 'br/public:avm/res/operational-insights/workspace:0.16.2' = {

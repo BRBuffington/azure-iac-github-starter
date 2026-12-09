@@ -24,6 +24,7 @@ import {
   FoundryModelDeploymentSpec
   ContainerWorkloadSpec
   PostgresWorkloadSpec
+  HorizonDbSpec
   HostedAgentWorkloadSpec
 } from './types.bicep'
 
@@ -88,6 +89,9 @@ param enableStatefulDeleteLocks bool = (environmentName == 'prd')
 
 @description('Optional workload PostgreSQL 18 Flexible Server.')
 param postgres PostgresWorkloadSpec?
+
+@description('Optional private-only Azure HorizonDB cluster (null = disabled).')
+param horizonDb HorizonDbSpec?
 
 @description('Optional BYO-VNet Foundry Standard / Hosted Agent runtime dependencies.')
 param hostedAgents HostedAgentWorkloadSpec?
@@ -162,6 +166,7 @@ module workload './resources.bicep' = {
     foundryModels: foundryModels
     enableStatefulDeleteLocks: enableStatefulDeleteLocks
     postgres: postgres
+    horizonDb: horizonDb
     hostedAgents: hostedAgents
     containerApps: containerApps
   }

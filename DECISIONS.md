@@ -15,13 +15,31 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-09 — Prefer the official ACA image and split Plan/Apply OIDC identity
+
+For `acaJob`, recommend Microsoft's official `Azure/avm-container-images-cicd-agents-and-runners`
+`github-runner-aca` image, optionally built or mirrored into private ACR by a separately
+governed ACR Task and always pinned by digest. Pair the runner stamp with distinct
+least-privilege Plan and Apply user-assigned managed identities plus GitHub federated
+credentials from `avm/res/managed-identity/user-assigned-identity:0.6.0`; the runner
+execution identity is not either deployment identity.
+
+Do not consume `avm/ptn/dev-ops/cicd-agents-and-runners:0.3.2` directly: its inline PAT
+handling, organization-wide polling when `repos` is `null`, and resource-group
+`Contributor` grant are unnecessarily broad. The checked-in stamp instead keeps image,
+GitHub control plane, runner execution, and Azure deployment permissions separate.
+
 ### 2026-12-08 — Separate runner infrastructure from GitHub runner ownership
 
-Use `examples/bicep-github-runners/` to stamp either APN Azure NetworkSettings
-or an ephemeral ACA job and its identity; GitHub groups, pool bindings, and
-private network policy remain separately governed. ACA bootstrap defers the
-job until a Key Vault reference is available, and guarded stack updates detach
-unmanaged resources rather than deleting them.
+Use `examples/bicep-github-runners/` to stamp either APN Azure NetworkSettings or an
+ephemeral ACA job and its identity; GitHub groups, pool bindings, and private network
+policy remain separately governed. Slice 2 ships both Bash and PowerShell 7 guarded
+stack entrypoints plus `guard_whatif.py`: previews are dry-run by default, apply requires
+an explicit deny mode, and unmanaged resources are detached rather than deleted. The
+PowerShell stack runner registers `GitHub.Network`, performs preflight checks, verifies
+post-deploy `tags.GitHubId`, and hands that value to the separately governed
+`Sync-GitHubPrivateRunner.ps1` control-plane flow. ACA bootstrap defers the job until a
+Key Vault reference is available.
 
 ### Use East US reference configurations without moving connectivity ownership
 

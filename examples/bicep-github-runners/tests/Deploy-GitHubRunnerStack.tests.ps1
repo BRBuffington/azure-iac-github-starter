@@ -1,0 +1,159 @@
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$scriptPath = Join-Path $PSScriptRoot '../scripts/Deploy-GitHubRunnerStack.ps1'
+$parametersFile = Join-Path $PSScriptRoot '../configs/runners-apn-eus-prd.bicepparam'
+$subscriptionId = '11111111-1111-1111-1111-111111111111'
+$base = @{
+    SubscriptionId = $subscriptionId
+    ResourceGroupName = 'rg-runners-eus'
+    StackName = 'stack-runners-eus'
+    ParametersFile = $parametersFile
+}
+$global:azCalls = [Collections.Generic.List[string[]]]::new()
+$global:bicepCalls = [Collections.Generic.List[string[]]]::new()
+$global:guardArgs = $null
+$global:guardInput = ''
+$global:guardExitCode = 0
+$global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
+$global:resourceGitHubId = 'github-id-from-resource'
+$global:blankNetworkCommand = ''
+$oldPythonBin = $env:PYTHON_BIN
+$oldBicepBin = $env:BICEP_BIN
+$env:PYTHON_BIN = 'python'
+$env:BICEP_BIN = 'bicep'
+
+function Assert-True { param([object] $Condition, [string] $Message) if (-not ([bool]$Condition)) { throw $Message } }
+function Assert-Equal { param($Actual, $Expected, [string] $Message) if ($Actual -cne $Expected) { throw "$Message. Expected '$Expected', got '$Actual'." } }
+function Assert-ContainsPair { param([string[]] $Call, [string] $Name, [string] $Value, [string] $Message) $i=[Array]::IndexOf($Call, $Name); Assert-True ($i -ge 0 -and $Call[$i + 1] -ceq $Value) $Message }
+function Assert-Throws { param([scriptblock] $Action, [string] $Pattern) $hit=$false; $actual=""; try { & $Action } catch { $actual=$_.Exception.Message; $hit=$actual -like $Pattern }; Assert-True $hit "Expected throw matching '$Pattern'; actual: $actual" }
+function Get-Call { param([string] $Pattern) $found = @($azCalls | Where-Object { ($_ -join ' ') -match $Pattern }); if ($found.Count) { return ,$found[0] } }
+function Reset-Mocks {
+    $global:azCalls.Clear(); $global:bicepCalls.Clear(); $global:guardArgs=$null; $global:guardInput=''; $global:guardExitCode=0
+    $global:stackJson='{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
+    $global:resourceGitHubId='github-id-from-resource'; $global:blankNetworkCommand=''; $env:BICEP_BIN='bicep'
+}
+function az {
+    $arguments = [string[]]$args
+    $global:azCalls.Add($arguments)
+    $global:LASTEXITCODE = 0
+    $command = $arguments -join ' '
+    switch -Regex ($command) {
+        '^account set ' { return }
+        '^bicep (lint|build-params) ' { return }
+        '^provider show ' { return 'Registered' }
+        '^provider register ' { return }
+        '^network (vnet show|vnet subnet show|nsg show) ' {
+            if ($blankNetworkCommand -and $command.StartsWith($blankNetworkCommand)) { return '' }
+            if ($command -match '^network vnet show ') { return 'vnet-id' }
+            if ($command -match 'nsg show') { return 'nsg-id' }
+            return 'subnet-id'
+        }
+        '^deployment (group|sub) what-if ' { return '{"changes":[]}' }
+        '^stack (group|sub) create ' { return $stackJson }
+        '^resource show ' { return $resourceGitHubId }
+        default { throw "Unexpected Azure CLI command: $command" }
+    }
+}
+function bicep { $global:bicepCalls.Add([string[]]$args); $global:LASTEXITCODE=0 }
+function python {
+    $global:guardArgs = [string[]]$args
+    $i = [Array]::IndexOf($global:guardArgs, '--input')
+    $global:guardInput = $global:guardArgs[$i + 1]
+    Assert-True (Test-Path -LiteralPath $global:guardInput) 'guard_whatif.py input must exist during invocation'
+    $global:LASTEXITCODE = $global:guardExitCode
+}
+
+try {
+    # 1. Apply fails before any Azure call without deny settings.
+    Reset-Mocks
+    Assert-Throws -Pattern '*-DenySettingsMode is required with -Apply.*' -Action { & $scriptPath @base -Apply }
+    Assert-Equal $azCalls.Count 0 'Reject apply without deny settings before Azure calls'
+
+    # 2. RG dry-run validates, guards, cleans up, and never creates a stack.
+    Reset-Mocks
+    $result = & $scriptPath @base -RunnerMode apnHosted
+    Assert-Equal $result.dryRun $true 'Dry-run summary'
+    Assert-Equal $result.whatIfGuarded $true 'Guarded summary'
+    Assert-Equal $result.applied $false 'Not applied'
+    Assert-True ((Get-Call '^account set ') -ne $null) 'Select subscription'
+    Assert-True ((Get-Call '^provider show --namespace GitHub\.Network ') -ne $null) 'Check provider in dry-run'
+    $whatIf = Get-Call '^deployment group what-if '
+    Assert-True ($whatIf -contains '--validation-level' -and $whatIf -contains 'ProviderNoRbac') 'Use ProviderNoRbac dry-run'
+    Assert-ContainsPair $whatIf '--template-file' ((Resolve-Path (Join-Path $PSScriptRoot '../resources.bicep')).Path) 'RG what-if uses resource-group template'
+    Assert-ContainsPair $whatIf '--subscription' $subscriptionId 'RG what-if explicitly selects subscription'
+    Assert-True ($guardArgs -contains '--input') 'Invoke guard with temp file'
+    Assert-True (-not (Test-Path -LiteralPath $guardInput)) 'Clean temp file after guard'
+    Assert-True (-not (Get-Call '^stack .* create ')) 'Never create stack during dry-run'
+    Assert-Equal $bicepCalls.Count 2 'Lint and build params'
+
+    # 3. az bicep fallback uses file flags and stdout.
+    Reset-Mocks
+    $env:BICEP_BIN = ''
+    & $scriptPath @base | Out-Null
+    $fallbackLint = Get-Call '^bicep lint '
+    $fallbackParams = Get-Call '^bicep build-params '
+    Assert-True ($fallbackLint -ne $null) 'Fallback runs az bicep lint'
+    Assert-ContainsPair $fallbackLint '--file' ((Resolve-Path (Join-Path $PSScriptRoot '../resources.bicep')).Path) 'Fallback lint passes --file'
+    Assert-True ($fallbackParams -contains '--stdout') 'Fallback build-params passes --stdout'
+    Assert-ContainsPair $fallbackParams '--file' $parametersFile 'Fallback build-params passes --file'
+
+    # 4. A failed guard is fail-closed and still cleans up.
+    Reset-Mocks
+    $global:guardExitCode = 9
+    Assert-Throws -Pattern '*guard_whatif.py failed with exit code 9.*' -Action { & $scriptPath @base }
+    Assert-True (-not (Test-Path -LiteralPath $guardInput)) 'Clean temp file after guard failure'
+    Assert-True (-not (Get-Call '^stack .* create ')) 'Do not apply after guard failure'
+
+    # 5. Apply registers provider, uses Provider what-if, creates safely, and requires GitHubId.
+    Reset-Mocks
+    $applied = & $scriptPath @base -Apply -DenySettingsMode denyDelete
+    Assert-Equal $applied.applied $true 'Applied summary'
+    Assert-Equal $applied.gitHubId 'github-id-123' 'Return stack GitHubId'
+    Assert-True ((Get-Call '^provider register --namespace GitHub\.Network ') -ne $null) 'Register provider on apply'
+    $applyWhatIf = Get-Call '^deployment group what-if '
+    Assert-True ($applyWhatIf -contains 'Provider') 'Use Provider validation on apply'
+    $create = Get-Call '^stack group create '
+    Assert-ContainsPair $create '--template-file' ((Resolve-Path (Join-Path $PSScriptRoot '../resources.bicep')).Path) 'RG stack create uses resource-group template'
+    Assert-ContainsPair $create '--subscription' $subscriptionId 'RG stack create explicitly selects subscription'
+    foreach ($expected in @('--action-on-unmanage','detachAll','--deny-settings-mode','denyDelete','--deny-settings-apply-to-child-scopes','--yes')) {
+        Assert-True ($create -contains $expected) "Stack create must include $expected"
+    }
+    Reset-Mocks
+    $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":""}}}}'
+    $resourceApplied = & $scriptPath @base -Apply -DenySettingsMode denyDelete -NetworkSettingsName 'network-settings'
+    Assert-Equal $resourceApplied.gitHubId $resourceGitHubId 'Resolve GitHubId from resource fallback'
+    $resourceShow = Get-Call '^resource show '
+    Assert-ContainsPair $resourceShow '--subscription' $subscriptionId 'Resource show explicitly selects subscription'
+    Assert-Throws -Pattern '*non-empty GitHubId*' -Action { & $scriptPath @base -Apply -DenySettingsMode denyDelete }
+
+    # 6. Subscription scope owns the RG boundary and 'none' omits child deny flag.
+    Reset-Mocks
+    & $scriptPath @base -Scope sub -Apply -DenySettingsMode none -RunnerMode acaJob | Out-Null
+    Assert-True ($guardArgs -contains '--owned-rg-id') 'Pass owned RG to guard'
+    Assert-Equal $guardArgs[[Array]::IndexOf($guardArgs, '--owned-rg-id') + 1] "/subscriptions/$subscriptionId/resourceGroups/rg-runners-eus" 'Owned RG value'
+    $subWhatIf = Get-Call '^deployment sub what-if '
+    $subCreate = Get-Call '^stack sub create '
+    Assert-ContainsPair $subWhatIf '--template-file' ((Resolve-Path (Join-Path $PSScriptRoot '../main.bicep')).Path) 'Subscription what-if uses subscription template'
+    Assert-ContainsPair $subWhatIf '--subscription' $subscriptionId 'Subscription what-if explicitly selects subscription'
+    Assert-ContainsPair $subCreate '--template-file' ((Resolve-Path (Join-Path $PSScriptRoot '../main.bicep')).Path) 'Subscription stack create uses subscription template'
+    Assert-ContainsPair $subCreate '--subscription' $subscriptionId 'Subscription stack create explicitly selects subscription'
+    Assert-True (-not ($subCreate -contains '--deny-settings-apply-to-child-scopes')) 'Omit child deny flag for none'
+
+    # 7. Existing VNet/subnet/NSG preflights all fail closed on blank results.
+    foreach ($case in @(
+        @{ Blank='network vnet show '; Args=@{ ExistingVNetName='vnet-existing' } },
+        @{ Blank='network vnet subnet show '; Args=@{ ExistingVNetName='vnet-existing'; ExistingSubnetName='snet-existing' } },
+        @{ Blank='network nsg show '; Args=@{ ExistingNsgName='nsg-existing' } }
+    )) {
+        Reset-Mocks
+        $global:blankNetworkCommand = $case.Blank
+        $extra = $case.Args
+        Assert-Throws -Pattern '*did not resolve*' -Action { & $scriptPath @base @extra }
+    }
+}
+finally {
+    $env:PYTHON_BIN = $oldPythonBin
+    $env:BICEP_BIN = $oldBicepBin
+}
+Write-Output 'All Deploy-GitHubRunnerStack.ps1 unit tests passed.'

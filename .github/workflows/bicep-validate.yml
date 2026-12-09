@@ -339,6 +339,12 @@ jobs:
               "$bicep" build "$f" --stdout >/dev/null
             fi
           done
+          bash -n scripts/deploy-stack.sh
           git diff --exit-code -- .
+      - name: Test PowerShell runner stack and GitHub control-plane scripts
+        shell: pwsh
+        run: |
+          ./examples/bicep-github-runners/tests/Sync-GitHubPrivateRunner.tests.ps1
+          ./examples/bicep-github-runners/tests/Deploy-GitHubRunnerStack.tests.ps1
       - name: Validate runner snapshots
         run: python3 .github/scripts/test_bicep_github_runners.py

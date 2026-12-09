@@ -66,6 +66,16 @@ class GuardTests(unittest.TestCase):
         result = guard.evaluate_whatif(preview(SUBNET, 'Modify', delta=delta), approved_supernet='10.240.16.0/20')
         self.assertEqual(violations(result), {'cidr_outside_approved_supernet'})
 
+    def test_subnet_modify_requires_approval_for_visible_prefixes(self):
+        delta = [{'path': 'properties.addressPrefix', 'after': '10.240.20.0/23'}]
+        result = guard.evaluate_whatif(preview(SUBNET, 'Modify', delta=delta))
+        self.assertEqual(violations(result), {'missing_approved_supernet'})
+        self.assertTrue(guard.evaluate_whatif(preview(SUBNET, 'Modify', delta=delta),
+                                              approved_supernet='10.240.16.0/20')['ok'])
+        self.assertTrue(guard.evaluate_whatif(
+            preview(SUBNET, 'Modify', delta=[{'path': 'tags.Name'}])
+        )['ok'])
+
     def test_subnet_create_requires_approved_supernet_but_other_creates_do_not(self):
         after = {'properties': {'addressPrefix': '10.240.20.0/23'}}
         result = guard.evaluate_whatif(preview(SUBNET, 'Create', after=after))

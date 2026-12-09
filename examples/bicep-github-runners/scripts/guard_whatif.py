@@ -75,9 +75,9 @@ def evaluate_whatif(raw, *, owned_rg_id='', approved_supernet=None, reserved_cid
             elif kind not in {'Create', 'Modify'}:
                 raise ValueError(f'Unexpected change type: {kind}')
             elif re.fullmatch(SUBNET, rid_lower):
-                if kind == 'Create' and approved is None:
-                    block('missing_approved_supernet')
                 visible = set(prefixes(change.get('after'))) | set(delta_prefixes(deltas))
+                if (kind == 'Create' or visible) and approved is None:
+                    block('missing_approved_supernet')
                 if kind == 'Create' and not visible:
                     block('missing_subnet_prefix')
                 for value in sorted(visible):

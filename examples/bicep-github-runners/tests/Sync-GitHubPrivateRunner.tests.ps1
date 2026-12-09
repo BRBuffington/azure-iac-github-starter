@@ -185,4 +185,20 @@ Assert-Eq -Actual @($removeOrder) -Expected @(
     "DELETE /orgs/example-org/actions/runner-groups/42"
 ) -Message "Teardown order"
 
+# 8. Remove refuses deletion when the target group is missing and ownership cannot be verified
+Assert-ThrowsLike -Message "Reject hosted runner deletion without group ownership" -Pattern "*runner group 'ghrg-missing' was not found to verify ownership*" -Action {
+    Invoke-RunnerControlPlaneSync -Mode Remove -RunnerMode apnHosted -Organization "example-org" `
+        -RunnerGroupName "ghrg-missing" -NetworkConfigurationName "ghnet-coe-eus-prd" `
+        -NetworkSettingsId "azure-ghid-001" -RunnerName "ghr-orphaned" -Apply:$true -ApiInvoker {
+        param($M, $P, $B, $A)
+        switch -Wildcard ("$M $P") {
+            "GET */runner-groups?*" { return [pscustomobject]@{ runner_groups = @() } }
+            "GET */hosted-runners?*" {
+                return [pscustomobject]@{ runners = @([pscustomobject]@{ id = 88; name = "ghr-orphaned"; runner_group_id = 42 }) }
+            }
+            default { throw "Unexpected orphan removal call: $M $P" }
+        }
+    }
+}
+
 Write-Output "All Sync-GitHubPrivateRunner.ps1 unit tests passed."

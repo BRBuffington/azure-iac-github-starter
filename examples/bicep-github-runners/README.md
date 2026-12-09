@@ -31,6 +31,8 @@ The runner identity and private network are privileged surfaces. Never run untru
 
 ## Guarded Azure deployment toolchain
 
+This toolchain requires Azure CLI 2.76.0 or newer. Carving a new subnet requires an explicit `--approved-supernet` / `-ApprovedSupernet` CIDR boundary; existing-subnet deployments do not require it.
+
 [`scripts/deploy-stack.sh`](scripts/deploy-stack.sh) is the Bash entrypoint. It is dry-run by default, lints the selected Bicep root, compiles the parameter file, runs a full-payload `what-if`, and pipes the preview to `guard_whatif.py`. Apply mode requires an explicit deny mode and creates a Deployment Stack with `detachAll` unmanage behavior.
 
 ```bash

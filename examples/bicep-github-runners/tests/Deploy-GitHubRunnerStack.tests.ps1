@@ -28,9 +28,14 @@ function Assert-Equal { param($Actual, $Expected, [string] $Message) if ($Actual
 function Assert-ContainsPair { param([string[]] $Call, [string] $Name, [string] $Value, [string] $Message) $i=[Array]::IndexOf($Call, $Name); Assert-True ($i -ge 0 -and $Call[$i + 1] -ceq $Value) $Message }
 function Assert-Throws { param([scriptblock] $Action, [string] $Pattern) $hit=$false; $actual=""; try { & $Action } catch { $actual=$_.Exception.Message; $hit=$actual -like $Pattern }; Assert-True $hit "Expected throw matching '$Pattern'; actual: $actual" }
 function Get-Call { param([string] $Pattern) $found = @($azCalls | Where-Object { ($_ -join ' ') -match $Pattern }); if ($found.Count) { return ,$found[0] } }
+function Get-CallIndex {
+    param([string] $Pattern)
+    for ($i = 0; $i -lt $azCalls.Count; $i++) { if (($azCalls[$i] -join ' ') -match $Pattern) { return $i } }
+    return -1
+}
 function Reset-Mocks {
     $global:azCalls.Clear(); $global:bicepCalls.Clear(); $global:guardArgs=$null; $global:guardInput=''; $global:guardExitCode=0
-    $global:stackJson='{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
+    $global:stackJson='{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123","githubNetworkSettingsResourceId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-runners-eus/providers/GitHub.Network/networkSettings/network-settings"}}}}'
     $global:resourceGitHubId='github-id-from-resource'; $global:blankNetworkCommand=''; $env:BICEP_BIN='bicep'
 }
 function az {
@@ -101,16 +106,23 @@ try {
     # 4. A failed guard is fail-closed and still cleans up.
     Reset-Mocks
     $global:guardExitCode = 9
-    Assert-Throws -Pattern '*guard_whatif.py failed with exit code 9.*' -Action { & $scriptPath @base }
+    Assert-Throws -Pattern '*guard_whatif.py failed with exit code 9.*' -Action { & $scriptPath @base -Apply -DenySettingsMode denyDelete }
     Assert-True (-not (Test-Path -LiteralPath $guardInput)) 'Clean temp file after guard failure'
+    Assert-True (-not (Get-Call '^provider register ')) 'Never register provider after guard failure'
     Assert-True (-not (Get-Call '^stack .* create ')) 'Do not apply after guard failure'
 
     # 5. Apply registers provider, uses Provider what-if, creates safely, and requires GitHubId.
     Reset-Mocks
     $applied = & $scriptPath @base -Apply -DenySettingsMode denyDelete
     Assert-Equal $applied.applied $true 'Applied summary'
-    Assert-Equal $applied.gitHubId 'github-id-123' 'Return stack GitHubId'
-    Assert-True ((Get-Call '^provider register --namespace GitHub\.Network ') -ne $null) 'Register provider on apply'
+    Assert-Equal $applied.gitHubId $resourceGitHubId 'Return live resource GitHubId'
+    Assert-True ((Get-Call '^provider show --namespace GitHub\.Network ') -ne $null) 'Check provider before apply what-if'
+    $registerIndex = Get-CallIndex '^provider register --namespace GitHub\.Network '
+    Assert-True ($registerIndex -gt (Get-CallIndex '^deployment group what-if ')) 'Register provider only after what-if and guard'
+    Assert-True ($registerIndex -lt (Get-CallIndex '^stack group create ')) 'Register provider immediately before stack create'
+    $liveShow = Get-Call '^resource show '
+    Assert-True ((Get-CallIndex '^resource show ') -gt (Get-CallIndex '^stack group create ')) 'Read live provider tag after stack create'
+    Assert-True ($liveShow -contains '--ids') 'Use stack output resource ID for live verification'
     $applyWhatIf = Get-Call '^deployment group what-if '
     Assert-True ($applyWhatIf -contains 'Provider') 'Use Provider validation on apply'
     $create = Get-Call '^stack group create '
@@ -120,12 +132,22 @@ try {
         Assert-True ($create -contains $expected) "Stack create must include $expected"
     }
     Reset-Mocks
-    $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":""}}}}'
+    $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
     $resourceApplied = & $scriptPath @base -Apply -DenySettingsMode denyDelete -NetworkSettingsName 'network-settings'
-    Assert-Equal $resourceApplied.gitHubId $resourceGitHubId 'Resolve GitHubId from resource fallback'
+    Assert-Equal $resourceApplied.gitHubId $resourceGitHubId 'Resolve GitHubId from named resource fallback'
     $resourceShow = Get-Call '^resource show '
     Assert-ContainsPair $resourceShow '--subscription' $subscriptionId 'Resource show explicitly selects subscription'
-    Assert-Throws -Pattern '*non-empty GitHubId*' -Action { & $scriptPath @base -Apply -DenySettingsMode denyDelete }
+
+    Reset-Mocks
+    $global:resourceGitHubId = ''
+    Assert-Throws -Pattern '*non-empty tags.GitHubId*' -Action { & $scriptPath @base -Apply -DenySettingsMode denyDelete }
+    Assert-True ((Get-CallIndex '^resource show ') -gt (Get-CallIndex '^stack group create ')) 'Blank live tag is checked after stack create'
+
+    Reset-Mocks
+    $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
+    Assert-Throws -Pattern '*requires githubNetworkSettingsResourceId output or -NetworkSettingsName*' -Action {
+        & $scriptPath @base -Apply -DenySettingsMode denyDelete
+    }
 
     # 6. Subscription scope owns the RG boundary and 'none' omits child deny flag.
     Reset-Mocks

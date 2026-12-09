@@ -66,14 +66,25 @@ class GuardTests(unittest.TestCase):
         result = guard.evaluate_whatif(preview(SUBNET, 'Modify', delta=delta), approved_supernet='10.240.16.0/20')
         self.assertEqual(violations(result), {'cidr_outside_approved_supernet'})
 
+    def test_subnet_create_requires_approved_supernet_but_other_creates_do_not(self):
+        after = {'properties': {'addressPrefix': '10.240.20.0/23'}}
+        result = guard.evaluate_whatif(preview(SUBNET, 'Create', after=after))
+        self.assertEqual(violations(result), {'missing_approved_supernet'})
+        network_settings = (
+            f'{RUNNER_RG}/providers/GitHub.Network/networkSettings/example'
+        )
+        self.assertTrue(guard.evaluate_whatif(preview(network_settings, 'Create'))['ok'])
+
     def test_nonreviewable_preview_is_blocked(self):
         self.assertIn('error', guard.evaluate_whatif('{"status":"Failed", "changes":[]}'))
         self.assertIn('error', guard.evaluate_whatif('{"changes":[],"diagnostics":[{"code":"Skipped"}]}'))
         for kind, rule in (('Delete', 'delete_or_unevaluated_change'), ('Deploy', 'delete_or_unevaluated_change'),
-                           ('Unsupported', 'unsupported_whatif_change'), ('Create', 'missing_subnet_prefix')):
+                           ('Unsupported', 'unsupported_whatif_change'),
+                           ('Create', {'missing_approved_supernet', 'missing_subnet_prefix'})):
             with self.subTest(kind=kind):
                 result = guard.evaluate_whatif(preview(SUBNET, kind))
-                self.assertEqual(violations(result), {rule})
+                expected = rule if isinstance(rule, set) else {rule}
+                self.assertEqual(violations(result), expected)
                 self.assertEqual(result['unsupported_count'], int(kind == 'Unsupported'))
 
     def test_cli_checks_json_and_text_reservations(self):
@@ -83,7 +94,8 @@ class GuardTests(unittest.TestCase):
                 with self.subTest(name=name):
                     path = Path(directory) / name
                     path.write_text(content, encoding='utf-8')
-                    result = subprocess.run([sys.executable, str(GUARD), '--reserved-cidrs-file', str(path)],
+                    result = subprocess.run([sys.executable, str(GUARD), '--reserved-cidrs-file', str(path),
+                                             '--approved-supernet', '10.240.16.0/20'],
                                             input=raw, text=True, capture_output=True, check=False)
                     self.assertEqual(result.returncode, 1, result.stderr)
                     self.assertEqual(violations(json.loads(result.stderr)), {'reserved_cidr_overlap'})

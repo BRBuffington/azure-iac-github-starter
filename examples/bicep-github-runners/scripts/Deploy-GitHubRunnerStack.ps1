@@ -65,10 +65,10 @@ if ($ExistingNsgName) {
 }
 
 if ($RunnerMode -eq 'apnHosted') {
-    if ($Apply) { Invoke-AzureCli provider register --namespace GitHub.Network --wait --output none }
-    else {
-        $state = [string](Invoke-AzureCli provider show --namespace GitHub.Network --query registrationState --output tsv)
-        if ($state.Trim() -ne 'Registered') { Write-Warning "GitHub.Network registration state is '$($state.Trim())'; apply will register it." }
+    $state = [string](Invoke-AzureCli provider show --namespace GitHub.Network --query registrationState --output tsv)
+    $providerRegistrationNeeded = $state.Trim() -ne 'Registered'
+    if (-not $Apply -and $providerRegistrationNeeded) {
+        Write-Warning "GitHub.Network registration state is '$($state.Trim())'; apply will register it."
     }
 }
 
@@ -99,6 +99,7 @@ finally {
 
 $gitHubId = ''
 if ($Apply) {
+    if ($RunnerMode -eq 'apnHosted') { Invoke-AzureCli provider register --namespace GitHub.Network --wait --output none }
     $createArgs = @('stack', $cliScope, 'create', '--name', $StackName, '--subscription', $SubscriptionId) + $scopeArgs + @('--template-file', $templateFile, '--parameters', $ParametersFile,
         '--action-on-unmanage', 'detachAll', '--deny-settings-mode', $DenySettingsMode)
     if ($DenySettingsMode -ne 'none') { $createArgs += '--deny-settings-apply-to-child-scopes' }
@@ -107,12 +108,26 @@ if ($Apply) {
     $stack = if ($stackRaw.Count -eq 1 -and $stackRaw[0] -isnot [string]) { $stackRaw[0] } else { ($stackRaw -join [Environment]::NewLine) | ConvertFrom-Json }
     $runnerStamp = Get-Prop (Get-Prop $stack 'outputs') 'runnerStamp'
     $runnerValue = Get-Prop $runnerStamp 'value'
-    $gitHubId = [string](Get-Prop $(if ($runnerValue) { $runnerValue } else { $runnerStamp }) 'githubNetworkSettingsId')
-    if ($RunnerMode -eq 'apnHosted' -and [string]::IsNullOrWhiteSpace($gitHubId) -and $NetworkSettingsName) {
-        $gitHubId = [string](Invoke-AzureCli resource show --subscription $SubscriptionId --resource-group $ResourceGroupName --name $NetworkSettingsName `
-            --resource-type GitHub.Network/networkSettings --api-version 2024-04-02 --query tags.GitHubId --output tsv)
+    if ($RunnerMode -eq 'apnHosted') {
+        $runnerOutput = if ($runnerValue) { $runnerValue } else { $runnerStamp }
+        $networkSettingsResourceId = [string](Get-Prop $runnerOutput 'githubNetworkSettingsResourceId')
+        if (-not [string]::IsNullOrWhiteSpace($networkSettingsResourceId)) {
+            $gitHubId = [string](Invoke-AzureCli resource show --ids $networkSettingsResourceId.Trim() `
+                --api-version 2024-04-02 --query tags.GitHubId --output tsv)
+        }
+        elseif (-not [string]::IsNullOrWhiteSpace($NetworkSettingsName)) {
+            $gitHubId = [string](Invoke-AzureCli resource show --subscription $SubscriptionId --resource-group $ResourceGroupName `
+                --name $NetworkSettingsName --resource-type GitHub.Network/networkSettings --api-version 2024-04-02 `
+                --query tags.GitHubId --output tsv)
+        }
+        else {
+            throw 'apnHosted apply requires githubNetworkSettingsResourceId output or -NetworkSettingsName to verify live tags.GitHubId.'
+        }
+        $gitHubId = $gitHubId.Trim()
+        if ([string]::IsNullOrWhiteSpace($gitHubId)) {
+            throw 'Live GitHub.Network/networkSettings resource did not return a non-empty tags.GitHubId.'
+        }
     }
-    if ($RunnerMode -eq 'apnHosted' -and [string]::IsNullOrWhiteSpace($gitHubId)) { throw 'Deployment did not return a non-empty GitHubId.' }
 }
 
 [pscustomobject]@{

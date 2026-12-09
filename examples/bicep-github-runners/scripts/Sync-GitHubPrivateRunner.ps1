@@ -320,6 +320,9 @@ function Invoke-RunnerControlPlaneSync {
             $runner = $matchedRunners[0]
             $rId = [int64](Get-RequiredProp -Obj $runner -Name "id")
             $ownerGroup = Get-PropValue -Obj $runner -Name "runner_group_id"
+            if ($null -eq $group) {
+                throw "Refusing to delete hosted runner '$RunnerName' because runner group '$RunnerGroupName' was not found to verify ownership."
+            }
             if ($null -ne $group -and $null -ne $ownerGroup -and [int64]$ownerGroup -ne [int64](Get-RequiredProp -Obj $group -Name "id")) {
                 throw "Refusing to delete hosted runner '$RunnerName' because it belongs to another runner group."
             }

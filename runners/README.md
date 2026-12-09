@@ -6,6 +6,9 @@ private network reachability. This repository supports two patterns: self-hosted
 Container Apps job runners inside the VNet, and GitHub-hosted larger runners attached
 to a delegated Azure subnet through Azure Private Networking (APN).
 
+For the Azure infrastructure for either option, see the
+[private runners Bicep stamp](../examples/bicep-github-runners/).
+
 Choose the ownership boundary deliberately. Self-hosting gives the organization direct
 control of the image and runtime. APN transfers runner lifecycle and base-image
 operations to GitHub while keeping network policy, routing, private dependencies, and

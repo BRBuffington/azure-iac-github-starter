@@ -36,6 +36,7 @@ names, and you have a working, opinionated pipeline on day one.
 | `examples/bicep-ai-shared-services/` | Companion Bicep (`v0.49+`) **RG #2 Shared AI Platform** foundation (environment Log Analytics workspace, governed `workspaces/dataExports` -> private Standard GPv2 Blob sink for downstream analytics readers, ARM-token-enabled Premium ACR for keyless ACA `AcrPull`, and shared ACA Env / non-agent APIM) emitting `sharedPlatformRefs` directly into `bicep-ai-workload-stamp`. |
 | `examples/bicep-ai-foundry-hub/` | Companion Bicep (`v0.49+`) **Functional Foundry Hub** stamp (`agentHub` with exclusive `/24` agent subnet + shared Hub Foundry IQ, Cosmos DB, and Agent Blob stores, or `gatewayHub` model-only endpoints behind Shared APIM) emitting `foundryHubRefs` into thin use-case slices. |
 | `examples/bicep-ai-workload-stamp/` | Modern Bicep (`v0.46+`) AI workload landing-zone stamp (`main.bicep` + central-IT RG-blocked `resources.bicep` escape hatch) with `@export() func` DRY naming (`functions.bicep`), `extends` `.bicepparam` configs, pinned AVM modules, offline `az bicep snapshot` gating, and an Azure Deployment Stacks runner + fail-closed `what-if` guard. |
+| [`examples/bicep-github-runners/`](examples/bicep-github-runners/) | Azure Bicep stamp for private GitHub-hosted larger runners or self-hosted ephemeral Container Apps jobs. |
 | `.github/workflows/foundry-agent-data-plane.yml` | Human-gated OIDC workflow that versions/promotes the checked-in Toolbox, creates the Prompt Agent, emits the Terraform principal-ID handoff, and publishes to Microsoft 365 only after Bot Service apply. |
 | `infra/locals.tf` | **Provenance tags** — `DeployedByRepo` (from `github.repository`) on every resource via `local.common_tags`, plus a `LastApplied` stamp the CD job writes post-apply. Lets an agent — or a human weeks later — trace what deployed a resource and when. |
 | `runners/README.md` | Decision guide for private, ephemeral runners: self-hosted Container Apps jobs or GitHub-hosted larger runners with Azure Private Networking. |
@@ -57,10 +58,11 @@ names, and you have a working, opinionated pipeline on day one.
 
 ## East US AI Bicep catalog
 
-The four-root catalog is `bicep-ai-spoke-network` (RG #1, connectivity),
+The five-root catalog is `bicep-ai-spoke-network` (RG #1, connectivity),
 `bicep-ai-shared-services` (RG #2, regional platform), `bicep-ai-foundry-hub`
-(Hub RG, Foundry and shared agent stores), and `bicep-ai-workload-stamp`
-(RG #3, per use case).
+(Hub RG, Foundry and shared agent stores), `bicep-ai-workload-stamp`
+(RG #3, per use case), and [`bicep-github-runners`](examples/bicep-github-runners/)
+(runner RG, private CI/CD runners).
 
 The East US dev references are
 [`platform-eus-dev`](examples/bicep-ai-shared-services/configs/platform-eus-dev.bicepparam),

@@ -15,6 +15,14 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-08 — Separate runner infrastructure from GitHub runner ownership
+
+Use `examples/bicep-github-runners/` to stamp either APN Azure NetworkSettings
+or an ephemeral ACA job and its identity; GitHub groups, pool bindings, and
+private network policy remain separately governed. ACA bootstrap defers the
+job until a Key Vault reference is available, and guarded stack updates detach
+unmanaged resources rather than deleting them.
+
 ### Use East US reference configurations without moving connectivity ownership
 
 The four-root catalog is `bicep-ai-spoke-network` (RG #1, connectivity),

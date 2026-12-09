@@ -1,0 +1,313 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-runners-dev-eus",
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "name": "nsg-coe-runners-dev-eus",
+      "apiVersion": "2025-05-01",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "Platform Engineering",
+        "CostCenter": "example",
+        "ApplicationName": "Private GitHub Runners",
+        "Owner": "platform@example.org",
+        "Maintainer": "platform@example.org",
+        "CreatedBy": "platform@example.org",
+        "DateCreated": "2026-12-08",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/platform-infra",
+        "Environment": "Dev",
+        "DateModified": "2026-12-08",
+        "ModifiedBy": "platform@example.org"
+      },
+      "properties": {
+        "securityRules": [
+          {
+            "name": "AllowAzureLoadBalancerProbeInBound",
+            "properties": {
+              "priority": 100,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "AzureLoadBalancer",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "VirtualNetwork",
+              "destinationPortRange": "30000-32767"
+            }
+          },
+          {
+            "name": "DenyAllInBound",
+            "properties": {
+              "priority": 4096,
+              "direction": "Inbound",
+              "access": "Deny",
+              "protocol": "*",
+              "sourceAddressPrefix": "*",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRange": "*"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus/subnets/snet-runners-aca-dev",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "name": "vnet-coe-spoke-dev-eus/snet-runners-aca-dev",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "addressPrefix": "10.240.20.0/23",
+        "defaultOutboundAccess": false,
+        "privateEndpointNetworkPolicies": "Enabled",
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-runners-dev-eus"
+        },
+        "routeTable": null,
+        "delegations": [
+          {
+            "name": "Microsoft.App.environments",
+            "properties": {
+              "serviceName": "Microsoft.App/environments"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-runners-dev-eus",
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "name": "id-coe-runners-dev-eus",
+      "apiVersion": "2024-11-30",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "Platform Engineering",
+        "CostCenter": "example",
+        "ApplicationName": "Private GitHub Runners",
+        "Owner": "platform@example.org",
+        "Maintainer": "platform@example.org",
+        "CreatedBy": "platform@example.org",
+        "DateCreated": "2026-12-08",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/platform-infra",
+        "Environment": "Dev",
+        "DateModified": "2026-12-08",
+        "ModifiedBy": "platform@example.org"
+      },
+      "properties": {}
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.ContainerRegistry/registries/crexamplerunners/providers/Microsoft.Authorization/roleAssignments/19e9e677-d24b-50fc-a231-35eec1573f47",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "19e9e677-d24b-50fc-a231-35eec1573f47",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/7f951dda-4ed3-4680-a7ca-43fe172d538d",
+        "principalId": "[coalesce(reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-runners-dev-eus', '2024-11-30').principalId, '')]",
+        "principalType": "ServicePrincipal",
+        "description": ""
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.App/managedEnvironments/cae-coe-runners-dev-eus",
+      "type": "Microsoft.App/managedEnvironments",
+      "name": "cae-coe-runners-dev-eus",
+      "apiVersion": "2026-01-01",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "Platform Engineering",
+        "CostCenter": "example",
+        "ApplicationName": "Private GitHub Runners",
+        "Owner": "platform@example.org",
+        "Maintainer": "platform@example.org",
+        "CreatedBy": "platform@example.org",
+        "DateCreated": "2026-12-08",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/platform-infra",
+        "Environment": "Dev",
+        "DateModified": "2026-12-08",
+        "ModifiedBy": "platform@example.org"
+      },
+      "properties": {
+        "daprConfiguration": null,
+        "ingressConfiguration": null,
+        "kedaConfiguration": null,
+        "peerAuthentication": null,
+        "appLogsConfiguration": {
+          "destination": "log-analytics",
+          "logAnalyticsConfiguration": {
+            "customerId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus', '2025-02-01').customerId]",
+            "sharedKey": "[listKeys('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus', '2025-02-01').primarySharedKey]"
+          }
+        },
+        "daprAIConnectionString": "",
+        "daprAIInstrumentationKey": "",
+        "customDomainConfiguration": {
+          "certificatePassword": "",
+          "certificateValue": null,
+          "dnsSuffix": "",
+          "certificateKeyVaultProperties": null
+        },
+        "peerTrafficConfiguration": {
+          "encryption": {
+            "enabled": true
+          }
+        },
+        "publicNetworkAccess": "Disabled",
+        "vnetConfiguration": {
+          "internal": true,
+          "infrastructureSubnetId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus/subnets/snet-runners-aca-dev",
+          "dockerBridgeCidr": "",
+          "platformReservedCidr": null,
+          "platformReservedDnsIP": null
+        },
+        "workloadProfiles": [
+          {
+            "name": "Consumption",
+            "workloadProfileType": "Consumption"
+          }
+        ],
+        "zoneRedundant": false,
+        "infrastructureResourceGroup": "ME_cae-coe-runners-dev-eus"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.App/jobs/caj-coe-runners-dev-eus",
+      "type": "Microsoft.App/jobs",
+      "name": "caj-coe-runners-dev-eus",
+      "apiVersion": "2026-01-01",
+      "location": "eastus",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-runners-dev-eus": {}
+        }
+      },
+      "tags": {
+        "Department Name": "Platform Engineering",
+        "CostCenter": "example",
+        "ApplicationName": "Private GitHub Runners",
+        "Owner": "platform@example.org",
+        "Maintainer": "platform@example.org",
+        "CreatedBy": "platform@example.org",
+        "DateCreated": "2026-12-08",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/platform-infra",
+        "Environment": "Dev",
+        "DateModified": "2026-12-08",
+        "ModifiedBy": "platform@example.org"
+      },
+      "properties": {
+        "environmentId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.App/managedEnvironments/cae-coe-runners-dev-eus",
+        "configuration": {
+          "triggerType": "Event",
+          "eventTriggerConfig": {
+            "parallelism": 1,
+            "replicaCompletionCount": 1,
+            "scale": {
+              "minExecutions": 0,
+              "maxExecutions": 10,
+              "pollingInterval": 30,
+              "rules": [
+                {
+                  "name": "github-runner",
+                  "type": "github-runner",
+                  "metadata": {
+                    "githubApiURL": "https://api.github.com",
+                    "owner": "example-org",
+                    "runnerScope": "org",
+                    "repos": "ai-platform-infra,ai-hub01-infra,credentialing-infra",
+                    "applicationID": "123456",
+                    "installationID": "12345678",
+                    "labels": "self-hosted,aca-runner,linux,x64",
+                    "noDefaultLabels": "true"
+                  },
+                  "auth": [
+                    {
+                      "secretRef": "github-app-private-key",
+                      "triggerParameter": "appKey"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "manualTriggerConfig": null,
+          "scheduleTriggerConfig": null,
+          "replicaRetryLimit": 0,
+          "replicaTimeout": 3600,
+          "registries": [
+            {
+              "server": "crexamplerunners.azurecr.io",
+              "identity": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-runners-dev-eus"
+            }
+          ],
+          "secrets": [
+            {
+              "name": "github-app-private-key",
+              "keyVaultUrl": "https://kv-coe-runners-dev-eus.vault.azure.net/secrets/github-app-private-key",
+              "identity": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-runners-dev-eus"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "runner",
+              "image": "crexamplerunners.azurecr.io/github-runner@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+              "resources": {
+                "cpu": "2.0",
+                "memory": "4Gi"
+              },
+              "env": [
+                {
+                  "name": "EPHEMERAL",
+                  "value": "1"
+                },
+                {
+                  "name": "DISABLE_AUTO_UPDATE",
+                  "value": "1"
+                },
+                {
+                  "name": "RUNNER_SCOPE",
+                  "value": "org"
+                },
+                {
+                  "name": "ORG_NAME",
+                  "value": "example-org"
+                },
+                {
+                  "name": "RUNNER_GROUP",
+                  "value": "example-private-runners"
+                },
+                {
+                  "name": "LABELS",
+                  "value": "self-hosted,aca-runner,linux,x64"
+                },
+                {
+                  "name": "GITHUB_APP_ID",
+                  "value": "123456"
+                },
+                {
+                  "name": "GITHUB_APP_INSTALLATION_ID",
+                  "value": "12345678"
+                },
+                {
+                  "name": "GITHUB_APP_PRIVATE_KEY",
+                  "secretRef": "github-app-private-key"
+                }
+              ]
+            }
+          ],
+          "initContainers": null,
+          "volumes": null
+        },
+        "workloadProfileName": "Consumption"
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "runnerStamp": "[createObject('runnerMode', 'acaJob', 'runnerSubnetResourceId', '/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus/subnets/snet-runners-aca-dev', 'githubNetworkSettingsResourceId', '', 'githubNetworkSettingsId', '', 'runnerManagedIdentityResourceId', '/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-runners-dev-eus', 'runnerManagedIdentityPrincipalId', coalesce(reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-runners-dev-eus', '2024-11-30').principalId, ''), 'containerAppsEnvironmentResourceId', '/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.App/managedEnvironments/cae-coe-runners-dev-eus', 'containerAppsJobResourceId', '/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-runners-dev-eus/providers/Microsoft.App/jobs/caj-coe-runners-dev-eus')]"
+  }
+}

@@ -280,7 +280,6 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(environment['properties']['publicNetworkAccess'], 'Disabled')
         self.assertTrue(environment['properties']['vnetConfiguration']['internal'])
         self.assertEqual(environment['properties']['vnetConfiguration']['infrastructureSubnetId'], subnet['id'])
-        self.assertEqual(environment['properties']['appLogsConfiguration']['destination'], 'log-analytics')
         job = resources['microsoft.app/jobs']['properties']
         self.assertEqual(job['environmentId'], environment['id'])
         config = job['configuration']
@@ -304,6 +303,23 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(env['LABELS']['value'], rule['metadata']['labels'])
         self.assertEqual(env['EPHEMERAL']['value'], '1')
         self.assertEqual(env['GITHUB_APP_PRIVATE_KEY']['secretRef'], secret['name'])
+
+    def test_aca_logs_route_to_the_workspace_without_keys(self):
+        snapshot, resources = self.load(ACA, baseline=True)
+        env = resources['microsoft.app/managedenvironments']
+        self.assertEqual(env['properties']['appLogsConfiguration'], {'destination': 'azure-monitor'})
+        self.assertNotIn('listkeys(', json.dumps(env).casefold())
+        diagnostic, = (
+            r for r in snapshot['predictedResources'] if r['type'] == 'Microsoft.Insights/diagnosticSettings'
+            and r['id'].startswith(env['id'] + '/providers/Microsoft.Insights/diagnosticSettings/')
+        )
+        props = diagnostic['properties']
+        self.assertEqual(props['workspaceId'], f'/subscriptions/{DEV_SUB}/resourceGroups/rg-coe-ai-platform-dev-eus'
+                         '/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus')
+        self.assertEqual(props['logAnalyticsDestinationType'], 'Dedicated')
+        self.assertEqual({log['category'] for log in props['logs'] if log['enabled']},
+                         {'ContainerAppConsoleLogs', 'ContainerAppSystemLogs'})
+        self.assertEqual({metric['category'] for metric in props['metrics'] if metric['enabled']}, {'AllMetrics'})
 
     def test_aca_registry_server_defaults_from_resource_id(self):
         name = 'aca-default-registry'

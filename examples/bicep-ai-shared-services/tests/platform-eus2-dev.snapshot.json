@@ -449,11 +449,7 @@
         "kedaConfiguration": null,
         "peerAuthentication": null,
         "appLogsConfiguration": {
-          "destination": "log-analytics",
-          "logAnalyticsConfiguration": {
-            "customerId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus2', '2025-02-01').customerId]",
-            "sharedKey": "[listKeys('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus2', '2025-02-01').primarySharedKey]"
-          }
+          "destination": "azure-monitor"
         },
         "daprAIConnectionString": "",
         "daprAIInstrumentationKey": "",
@@ -484,6 +480,39 @@
         ],
         "zoneRedundant": false,
         "infrastructureResourceGroup": "ME_cae-coe-ai-platform-dev-eus2"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-dev-eus2/providers/Microsoft.Insights/diagnosticSettings/cae-coe-ai-platform-dev-eus2-diagnosticSettings",
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "name": "cae-coe-ai-platform-dev-eus2-diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "properties": {
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true,
+            "timeGrain": null
+          }
+        ],
+        "logs": [
+          {
+            "categoryGroup": null,
+            "category": "ContainerAppConsoleLogs",
+            "enabled": true
+          },
+          {
+            "categoryGroup": null,
+            "category": "ContainerAppSystemLogs",
+            "enabled": true
+          }
+        ],
+        "storageAccountId": null,
+        "workspaceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus2/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus2",
+        "eventHubAuthorizationRuleId": null,
+        "eventHubName": null,
+        "marketplacePartnerId": null,
+        "logAnalyticsDestinationType": "Dedicated"
       }
     }
   ],

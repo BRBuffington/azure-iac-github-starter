@@ -165,7 +165,22 @@ module acaEnvironment 'br/public:avm/res/app/managed-environment:0.17.1' = if (c
     zoneRedundant: environmentName == 'prd'
     infrastructureSubnetResourceId: effectiveRunnerSubnetId
     workloadProfiles: [{ name: 'Consumption', workloadProfileType: 'Consumption' }]
-    appLogsConfiguration: { destination: 'log-analytics', logAnalyticsWorkspaceResourceId: workspaceId }
+    appLogsConfiguration: {
+      destination: 'azure-monitor'
+    }
+    diagnosticSettings: [
+      {
+        workspaceResourceId: workspaceId
+        logAnalyticsDestinationType: 'Dedicated'
+        logCategoriesAndGroups: [
+          { category: 'ContainerAppConsoleLogs' }
+          { category: 'ContainerAppSystemLogs' }
+        ]
+        metricCategories: [
+          { category: 'AllMetrics' }
+        ]
+      }
+    ]
   }
 }
 var environmentId = createEnvironment ? (acaEnvironment.?outputs.resourceId ?? '') : existingEnvironmentId

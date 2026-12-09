@@ -492,6 +492,27 @@ def test_foundation_layout_and_sanitization() -> None:
         )
 
 
+def test_workload_aca_logs_route_to_the_shared_workspace_without_keys() -> None:
+    for name in ("cred-eus-dev", "cred-eus2-dev"):
+        baseline = STAMP_ROOT / "tests" / f"{name}.snapshot.json"
+        resources = json.loads(baseline.read_text(encoding="utf-8"))["predictedResources"]
+        env, = (r for r in resources if r["type"] == "Microsoft.App/managedEnvironments")
+        app_insights, = (r for r in resources if r["type"] == "Microsoft.Insights/components")
+        assert env["properties"]["appLogsConfiguration"] == {"destination": "azure-monitor"}, name
+        assert "listkeys(" not in json.dumps(env).casefold(), name
+        diagnostic, = (
+            r for r in resources if r["type"] == "Microsoft.Insights/diagnosticSettings"
+            and r["id"].startswith(env["id"] + "/providers/Microsoft.Insights/diagnosticSettings/")
+        )
+        props = diagnostic["properties"]
+        assert props["workspaceId"] == app_insights["properties"]["WorkspaceResourceId"], name
+        assert props["logAnalyticsDestinationType"] == "Dedicated", name
+        assert {log["category"] for log in props["logs"] if log["enabled"]} == {
+            "ContainerAppConsoleLogs", "ContainerAppSystemLogs",
+        }, name
+        assert {metric["category"] for metric in props["metrics"] if metric["enabled"]} == {"AllMetrics"}, name
+
+
 def test_eastus_workload_spoke_consumption_hub_and_postgres() -> None:
     snapshot = json.loads((STAMP_ROOT / "tests/cred-eus-dev.snapshot.json").read_text(encoding="utf-8"))
     assert not snapshot["diagnostics"]
@@ -573,6 +594,7 @@ def test_workload_cidr_cli_reads_both_file_formats_and_fails_closed() -> None:
 
 def main() -> None:
     test_eastus_workload_spoke_consumption_hub_and_postgres()
+    test_workload_aca_logs_route_to_the_shared_workspace_without_keys()
     test_workload_cidr_cli_reads_both_file_formats_and_fails_closed()
     test_whatif_guard_fails_closed_on_malformed_or_failed_envelopes()
     test_whatif_guard_blocks_rg_and_vnet_lifecycle_while_allowing_child_subnets()

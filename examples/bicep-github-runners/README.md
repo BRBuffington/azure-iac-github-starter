@@ -34,9 +34,11 @@ traffic. Only one stack should own each subnet.
 - **ACA:** Use an organization, a restricted runner group, and named repository
   basenames. For a new environment, use an exclusive `Microsoft.App/environments`
   subnet and a Log Analytics workspace that permits the shared-key authentication
-  the AVM uses. For environment reuse, pass its existing subnet ID and verify
-  the environment's network posture; carving a subnet does not attach it to a
-  reused environment. For ACR, ensure managed-identity image pulls and registry
+  the AVM uses. If the stamp carves the subnet and creates its NSG, it allows Azure
+  Load Balancer probes and traffic within the infrastructure subnet before denying
+  all other inbound traffic. For environment reuse, pass its existing subnet ID
+  and verify the environment's network posture; carving a subnet does not attach
+  it to a reused environment. For ACR, ensure managed-identity image pulls and registry
   network access work; use registry RBAC mode compatible with `AcrPull` if this
   stamp owns the grant. Set `containerRegistryServer` explicitly for a nonstandard
   login server.

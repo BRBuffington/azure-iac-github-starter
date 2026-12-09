@@ -28,8 +28,11 @@ var isApnMode = runnerMode == 'apnHosted'
   : (acaJob != null && apnHosted == null && (!empty(existingEnvironmentId) || !empty(workspaceId))
       ? false
       : fail('acaJob requires only the acaJob spec and an existing environment ID or Log Analytics workspace ID.'))
+var runnerSubnetPrefix = carveRunnerSubnet.?runnerSubnetPrefix ?? ''
 var shouldCarve = empty(runnerSubnetResourceId) == (carveRunnerSubnet != null)
-  ? carveRunnerSubnet != null
+  ? (carveRunnerSubnet == null
+      ? false
+      : (empty(trim(runnerSubnetPrefix)) ? fail('carveRunnerSubnet.runnerSubnetPrefix must not be empty.') : true))
   : fail('Provide exactly one of runnerSubnetResourceId or carveRunnerSubnet.')
 var createEnvironment = !isApnMode && empty(existingEnvironmentId)
 var keyUrl = acaJob.?githubAppKeyVaultSecretUrl ?? ''
@@ -37,7 +40,7 @@ var deployJob = !isApnMode && !empty(keyUrl)
 var regionShort = resolveRegionShort(location, locationShortOverride)
 var tags = union(governanceTags, { DateModified: dateModified, ModifiedBy: modifiedBy })
 var configuredNsgId = carveRunnerSubnet.?networkSecurityGroupResourceId ?? ''
-var acaProbeRules = createEnvironment
+var acaInboundRules = createEnvironment
   ? [
       {
         name: 'AllowAzureLoadBalancerProbeInBound'
@@ -52,6 +55,19 @@ var acaProbeRules = createEnvironment
           destinationPortRange: '30000-32767'
         }
       }
+      {
+        name: 'AllowAcaInfraSubnetInBound'
+        properties: {
+          priority: 110
+          direction: 'Inbound'
+          access: 'Allow'
+          protocol: '*'
+          sourceAddressPrefix: runnerSubnetPrefix
+          sourcePortRange: '*'
+          destinationAddressPrefix: runnerSubnetPrefix
+          destinationPortRange: '*'
+        }
+      }
     ]
   : []
 resource runnerNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = if (shouldCarve && empty(configuredNsgId)) {
@@ -60,7 +76,7 @@ resource runnerNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = if (sh
   tags: tags
   properties: {
     securityRules: [
-      ...acaProbeRules
+      ...acaInboundRules
       {
         name: 'DenyAllInBound'
         properties: {
@@ -82,7 +98,7 @@ module carve './modules/spoke-subnets.bicep' = if (shouldCarve) {
   params: {
     vnetName: carveRunnerSubnet.?vnetName ?? ''
     subnetName: carveRunnerSubnet.?runnerSubnetName ?? 'snet-runners-${environmentName}'
-    subnetPrefix: carveRunnerSubnet.?runnerSubnetPrefix ?? ''
+    subnetPrefix: runnerSubnetPrefix
     delegation: isApnMode ? 'GitHub.Network/networkSettings' : (createEnvironment ? 'Microsoft.App/environments' : '')
     networkSecurityGroupResourceId: empty(configuredNsgId) ? runnerNsg.id : configuredNsgId
     routeTableResourceId: carveRunnerSubnet.?routeTableResourceId ?? ''

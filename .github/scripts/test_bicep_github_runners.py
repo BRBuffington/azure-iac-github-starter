@@ -81,6 +81,28 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(resources['microsoft.authorization/locks']['properties']['level'], 'CanNotDelete')
         self.assertEqual(snapshot['outputs']['runnerStamp']['githubNetworkSettingsResourceId'], settings['id'])
 
+    def test_apn_carved_nsg_is_deny_only(self):
+        name = 'apn-carved'
+        carved_subnet = """param carveRunnerSubnet = {
+  vnetResourceGroupName: 'rg-coe-network-prd-eus'
+  vnetName: 'vnet-coe-spoke-prd-eus'
+  runnerSubnetPrefix: '10.240.22.0/24'
+}"""
+        self.variant(APN, name, lambda s: s.replace('buildConventionSpokeRunnerSubnetId, ', '')
+                     .replace(f"var prdSubId = '{PRD_SUB}'\n", '')
+                     .replace("param runnerSubnetResourceId = "
+                              "buildConventionSpokeRunnerSubnetId(prdSubId, 'coe', env, region)", carved_subnet))
+        self.assert_snapshot_ok(self.snapshot(name, 'Overwrite'))
+        _, resources = self.load(name)
+        subnet = resources['microsoft.network/virtualnetworks/subnets']['properties']
+        nsg = resources['microsoft.network/networksecuritygroups']
+        self.assertEqual(subnet['networkSecurityGroup']['id'], nsg['id'])
+        self.assertEqual(subnet['delegations'][0]['properties']['serviceName'], 'GitHub.Network/networkSettings')
+        rule, = nsg['properties']['securityRules']
+        self.assertEqual(rule['name'], 'DenyAllInBound')
+        self.assertEqual(rule['properties']['priority'], 4096)
+        self.assertEqual(rule['properties']['access'], 'Deny')
+
     def test_aca_network_identity_and_scaler_contract(self):
         _, resources = self.load(ACA, baseline=True)
         self.assertNotIn('microsoft.network/virtualnetworks', resources)
@@ -93,7 +115,20 @@ class SnapshotTests(unittest.TestCase):
         nsg = resources['microsoft.network/networksecuritygroups']
         self.assertEqual(network['networkSecurityGroup']['id'], nsg['id'])
         rules = {r['name']: r['properties'] for r in nsg['properties']['securityRules']}
-        self.assertEqual(rules['AllowAzureLoadBalancerProbeInBound']['destinationPortRange'], '30000-32767')
+        probe = rules['AllowAzureLoadBalancerProbeInBound']
+        self.assertEqual(probe['priority'], 100)
+        self.assertEqual(probe['destinationPortRange'], '30000-32767')
+        self.assertEqual(rules['AllowAcaInfraSubnetInBound'], {
+            'priority': 110,
+            'direction': 'Inbound',
+            'access': 'Allow',
+            'protocol': '*',
+            'sourceAddressPrefix': network['addressPrefix'],
+            'sourcePortRange': '*',
+            'destinationAddressPrefix': network['addressPrefix'],
+            'destinationPortRange': '*',
+        })
+        self.assertEqual(rules['DenyAllInBound']['priority'], 4096)
         self.assertEqual(rules['DenyAllInBound']['access'], 'Deny')
         environment = resources['microsoft.app/managedenvironments']
         self.assertEqual(environment['properties']['publicNetworkAccess'], 'Disabled')
@@ -143,6 +178,8 @@ class SnapshotTests(unittest.TestCase):
              'existing environment ID or Log Analytics workspace ID'),
             (ACA, 'aca-two-subnets', lambda s: s + f"\nparam runnerSubnetResourceId = '{SUBNET}'\n",
              'Provide exactly one of runnerSubnetResourceId or carveRunnerSubnet'),
+            (ACA, 'aca-empty-subnet-prefix', lambda s: s.replace("'10.240.20.0/23'", "' '"),
+             'carveRunnerSubnet.runnerSubnetPrefix must not be empty'),
             (ACA, 'aca-bad-repos', lambda s: s.replace("'ai-platform-infra'", "'example-org/ai-platform-infra'"),
              'scalerRepositories must contain repository basenames'),
         )

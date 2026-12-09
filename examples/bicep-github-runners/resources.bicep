@@ -20,7 +20,7 @@ param enableStatefulDeleteLocks bool = environmentName == 'prd'
 var businessId = apnHosted.?githubBusinessId ?? ''
 var existingEnvironmentId = acaJob.?existingManagedEnvironmentResourceId ?? ''
 var workspaceId = acaJob.?logAnalyticsWorkspaceResourceId ?? ''
-var invalidDigits = filter(split(businessId, ''), digit => !contains('0123456789', digit))
+var invalidDigits = filter(range(0, length(businessId)), idx => !contains('0123456789', substring(businessId, idx, 1)))
 var isApnMode = runnerMode == 'apnHosted'
   ? (apnHosted != null && acaJob == null && !empty(businessId) && empty(invalidDigits)
       ? true

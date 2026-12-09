@@ -10,5 +10,5 @@ param environmentName = env
 param governanceTags = union(exampleGovernanceTags, { Environment: 'Prod' })
 param runnerMode = 'apnHosted'
 param runnerSubnetResourceId = buildConventionSpokeRunnerSubnetId(prdSubId, 'coe', env, region)
-param apnHosted = { githubBusinessId: '123456789' }
+param apnHosted = { githubBusinessId: '904827163' }
 param enableStatefulDeleteLocks = true

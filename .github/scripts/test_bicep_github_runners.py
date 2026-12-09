@@ -75,7 +75,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(set(resources), {'github.network/networksettings', 'microsoft.authorization/locks'})
         settings = resources['github.network/networksettings']
         self.assertEqual(settings['properties']['subnetId'], SUBNET)
-        self.assertEqual(settings['properties']['businessId'], '123456789')
+        self.assertEqual(settings['properties']['businessId'], '904827163')
         self.assertIn("'GitHubId'", settings['tags'])
         self.assertIn('union(', settings['tags'])
         self.assertEqual(resources['microsoft.authorization/locks']['properties']['level'], 'CanNotDelete')
@@ -136,7 +136,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_fail_closed_input_combinations(self):
         cases = (
-            (APN, 'apn-unicode', lambda s: s.replace('123456789', '123\uff199'), 'ASCII decimal githubBusinessId'),
+            (APN, 'apn-unicode', lambda s: s.replace('904827163', '904\uff193'), 'ASCII decimal githubBusinessId'),
             (APN, 'apn-wrong-mode', lambda s: s.replace("= 'apnHosted'", "= 'acaJob'"), 'requires only the acaJob spec'),
             (ACA, 'aca-no-workspace', lambda s: '\n'.join(line for line in s.split('\n')
                                                           if 'logAnalyticsWorkspaceResourceId:' not in line),

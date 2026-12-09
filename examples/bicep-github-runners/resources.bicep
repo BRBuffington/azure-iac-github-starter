@@ -174,7 +174,10 @@ var keyName = 'github-app-private-key'
 var repos = acaJob.?scalerRepositories ?? []
 var badRepos = filter(repos, repo => empty(trim(repo)) || contains(repo, ',') || contains(repo, '/'))
 var labels = join(acaJob.?runnerLabels ?? ['self-hosted', 'aca-runner', 'linux', 'x64'], ',')
-var defaultRegistry = grantAcrPull ? '${acr[8]}.${environment().suffixes.acrLoginServer}' : ''
+var acrLoginServerSuffix = environment().suffixes.acrLoginServer
+var defaultRegistry = grantAcrPull
+  ? '${acr[8]}${startsWith(acrLoginServerSuffix, '.') ? '' : '.'}${acrLoginServerSuffix}'
+  : ''
 var registryServer = acaJob.?containerRegistryServer ?? defaultRegistry
 var githubOrg = acaJob.?githubOrganization ?? ''
 var appId = acaJob.?githubAppId ?? ''

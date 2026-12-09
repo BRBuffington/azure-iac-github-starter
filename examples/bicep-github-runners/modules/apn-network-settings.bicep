@@ -26,5 +26,10 @@ resource networkSettingsLock 'Microsoft.Authorization/locks@2020-05-01' = if (en
   }
 }
 
+// Read provider-stamped tags through an existing-resource reference that depends on the deployment.
+resource provisionedNetworkSettings 'GitHub.Network/networkSettings@2024-04-02' existing = {
+  name: networkSettings.name
+}
+
 output resourceId string = networkSettings.id
-output githubId string = networkSettings.?tags.?GitHubId ?? ''
+output githubId string = provisionedNetworkSettings.?tags.?GitHubId ?? ''

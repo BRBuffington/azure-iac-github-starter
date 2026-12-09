@@ -81,6 +81,22 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(resources['microsoft.authorization/locks']['properties']['level'], 'CanNotDelete')
         self.assertEqual(snapshot['outputs']['runnerStamp']['githubNetworkSettingsResourceId'], settings['id'])
 
+    def test_apn_github_id_reads_provisioned_resource(self):
+        result = subprocess.run([self.bicep, 'build', 'modules/apn-network-settings.bicep', '--stdout'],
+                                cwd=self.stamp, text=True, encoding='utf-8', capture_output=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        template = json.loads(result.stdout)
+        output = template['outputs']['githubId']['value']
+        self.assertIn("reference('provisionedNetworkSettings', '2024-04-02', 'full')", output)
+        self.assertIn("'tags'), 'GitHubId'", output)
+        self.assertNotIn('parameters(', output)
+        deployed = template['resources']['networkSettings']
+        read = template['resources']['provisionedNetworkSettings']
+        self.assertIs(read['existing'], True)
+        self.assertEqual(read['dependsOn'], ['networkSettings'])
+        for field in ('type', 'apiVersion', 'name'):
+            self.assertEqual(read[field], deployed[field])
+
     def test_apn_carved_nsg_is_deny_only(self):
         name = 'apn-carved'
         carved_subnet = """param carveRunnerSubnet = {
@@ -158,6 +174,24 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(env['LABELS']['value'], rule['metadata']['labels'])
         self.assertEqual(env['EPHEMERAL']['value'], '1')
         self.assertEqual(env['GITHUB_APP_PRIVATE_KEY']['secretRef'], secret['name'])
+
+    def test_aca_registry_server_defaults_from_resource_id(self):
+        name = 'aca-default-registry'
+        fixture = self.stamp / 'resources-azure-cloud.bicep'
+        self.variant(ACA, name, lambda s: '\n'.join(
+            line for line in s.replace("using '../resources.bicep'", f"using '../{fixture.name}'").split('\n')
+            if not line.lstrip().startswith('containerRegistryServer:')))
+        source = (self.stamp / 'resources.bicep').read_text(encoding='utf-8')
+        cloud_suffix = 'environment().suffixes.acrLoginServer'
+        self.assertEqual(source.count(cloud_suffix), 1)
+        # Offline snapshots cannot evaluate environment(); supply only the cloud suffix.
+        for suffix in ('.azurecr.io', 'azurecr.io'):
+            with self.subTest(suffix=suffix):
+                fixture.write_text(source.replace(cloud_suffix, repr(suffix)), encoding='utf-8')
+                self.assert_snapshot_ok(self.snapshot(name, 'Overwrite', aca=True))
+                _, resources = self.load(name)
+                registries = resources['microsoft.app/jobs']['properties']['configuration']['registries']
+                self.assertEqual(registries[0]['server'], 'crexamplerunners.azurecr.io')
 
     def test_bootstrap_does_not_deploy_unauthenticated_job(self):
         name = 'aca-bootstrap'

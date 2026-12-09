@@ -13,7 +13,13 @@ from io import StringIO
 from pathlib import Path
 from types import ModuleType
 
-from test_bicep_ai_shared_services import HORIZON_CLUSTER_TYPE, HORIZON_DNS_ZONE, _bicep_cli, _snapshot
+from test_bicep_ai_shared_services import (
+    HORIZON_CLUSTER_TYPE,
+    HORIZON_DNS_ZONE,
+    _assert_horizondb_uses_carved_pe_subnet,
+    _bicep_cli,
+    _snapshot,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 STAMP_ROOT = REPO / "examples" / "bicep-ai-workload-stamp"
@@ -646,6 +652,19 @@ def test_workload_horizondb_snapshot_proves_private_link_contract() -> None:
     assert "defaultPool" in template["resources"]["endpoints"]["dependsOn"]
 
 
+def test_workload_horizondb_uses_carved_pe_subnet() -> None:
+    def carve_pe_subnet(text: str) -> str:
+        return text.replace("privateEndpointSubnetResourceId: platform.peSubnetId", """privateEndpointSubnetResourceId: ''
+  carveSubnetsEscapeHatch: {
+    vnetResourceGroupName: 'rg-example-workload-network-dev-eus'
+    vnetName: 'vnet-example-workload-dev-eus'
+    privateEndpointSubnetPrefix: '10.240.16.0/26'
+  }""")
+
+    resources = _snapshot(STAMP_ROOT, "msgpt-horizondb-eus-dev", "rg-coe-msgpt-dev-eus", edit=carve_pe_subnet)
+    _assert_horizondb_uses_carved_pe_subnet(STAMP_ROOT, resources, "snet-pe-msgpt-dev", "10.240.16.0/26")
+
+
 def test_workload_horizondb_guards_fail_closed() -> None:
     name, rg = "msgpt-horizondb-eus-dev", "rg-coe-msgpt-dev-eus"
     for mode in ("ZoneRedundant", "AnyZone"):
@@ -676,6 +695,7 @@ def test_workload_horizondb_guards_fail_closed() -> None:
 def main() -> None:
     test_existing_workload_snapshots_keep_postgres_selection()
     test_workload_horizondb_snapshot_proves_private_link_contract()
+    test_workload_horizondb_uses_carved_pe_subnet()
     test_workload_horizondb_guards_fail_closed()
     test_eastus_workload_spoke_consumption_hub_and_postgres()
     test_workload_aca_logs_route_to_the_shared_workspace_without_keys()

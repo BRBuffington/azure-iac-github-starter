@@ -976,12 +976,15 @@ module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16
 }
 
 module horizonDbCluster './modules/horizondb.bicep' = if (horizonDb != null && databaseSelectionValid) {
+  dependsOn: [
+    carvedSubnets
+  ]
   params: {
     clusterName: 'hdb-${take(nameStem, 53)}-${take(uniqueString(uniqueSeed), 5)}'
     location: location
     tags: allTags
     spec: horizonDb ?? fail('HorizonDB settings are required when enabled.')
-    privateEndpointSubnetResourceId: network.privateEndpointSubnetResourceId
+    privateEndpointSubnetResourceId: effectivePeSubnetId
     horizonDbPrivateDnsZoneResourceId: network.?horizonDbPrivateDnsZoneResourceId ?? ''
     enableStatefulDeleteLocks: enableStatefulDeleteLocks
   }

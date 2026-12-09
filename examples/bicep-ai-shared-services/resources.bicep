@@ -251,12 +251,15 @@ var effectiveDfsDnsZoneId = enableTelemetrySink && useTelemetryHns && empty(rawD
   : rawDfsDnsZoneId
 
 module horizonDbCluster './modules/horizondb.bicep' = if (horizonDb != null) {
+  dependsOn: [
+    carvedSubnets
+  ]
   params: {
     clusterName: 'hdb-${take(nameStem, 53)}-${take(uniqueString(uniqueSeed), 5)}'
     location: location
     tags: allTags
     spec: horizonDb ?? fail('HorizonDB settings are required when enabled.')
-    privateEndpointSubnetResourceId: network.privateEndpointSubnetResourceId
+    privateEndpointSubnetResourceId: effectivePeSubnetId
     horizonDbPrivateDnsZoneResourceId: network.?horizonDbPrivateDnsZoneResourceId ?? ''
     enableStatefulDeleteLocks: enableStatefulDeleteLocks
   }

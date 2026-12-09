@@ -361,6 +361,32 @@ def _snapshot(
         return payload["predictedResources"]
 
 
+def _assert_horizondb_uses_carved_pe_subnet(
+    root: Path, resources: list[dict], subnet_name: str, subnet_prefix: str,
+) -> None:
+    (subnet,) = (
+        r for r in resources if r["type"] == "Microsoft.Network/virtualNetworks/subnets"
+        and r["name"].endswith(f"/{subnet_name}")
+    )
+    assert subnet["properties"]["addressPrefix"] == subnet_prefix
+    (cluster,) = (r for r in resources if r["type"] == HORIZON_CLUSTER_TYPE)
+    endpoints = {
+        r["name"]: r["properties"]["subnet"]["id"]
+        for r in resources if r["type"] == "Microsoft.Network/privateEndpoints"
+        and r["name"].startswith(f"pe-{cluster['name']}-")
+    }
+    assert endpoints == {f"pe-{cluster['name']}-{kind}": subnet["id"] for kind in ("rw", "ro")}
+
+    # Flattened snapshots don't retain dependencies between modules.
+    result = subprocess.run(
+        [_bicep_cli(), "build", str(root / "resources.bicep"), "--stdout"],
+        capture_output=True, text=True, check=True, timeout=120,
+    )
+    assert not result.stderr.strip(), result.stderr
+    template = json.loads(result.stdout)
+    assert "carvedSubnets" in template["resources"]["horizonDbCluster"]["dependsOn"]
+
+
 def test_shared_horizondb_is_off_in_existing_platform_snapshots() -> None:
     for location, env in (("eus", "dev"), ("eus2", "dev"), ("eus2", "prd")):
         resources = _snapshot(SHARED_ROOT, f"platform-{location}-{env}", f"rg-coe-ai-platform-{env}-{location}")
@@ -418,9 +444,33 @@ param horizonDb = {
     )
 
 
+def test_shared_horizondb_uses_carved_pe_subnet() -> None:
+    def enable_horizon_db(text: str) -> str:
+        assert "privateEndpointSubnetResourceId: ''" in text
+        assert "privateEndpointSubnetPrefix: '10.240.12.0/27'" in text
+        dns_zone_id = (
+            "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2"
+            f"/providers/Microsoft.Network/privateDnsZones/{HORIZON_DNS_ZONE}"
+        )
+        return text.replace(
+            "param network = {", f"param network = {{\n  horizonDbPrivateDnsZoneResourceId: '{dns_zone_id}'"
+        ) + """
+param horizonDb = {
+  principalObjectId: '00000000-0000-0000-0000-000000000502'
+  principalName: 'example-db-admins'
+  principalType: 'Group'
+  enableReadOnlyPrivateEndpoint: true
+}
+"""
+
+    resources = _snapshot(SHARED_ROOT, "platform-eus2-dev", "rg-coe-ai-platform-dev-eus2", edit=enable_horizon_db)
+    _assert_horizondb_uses_carved_pe_subnet(SHARED_ROOT, resources, "snet-pe-ai-platform-dev", "10.240.12.0/27")
+
+
 def main() -> None:
     test_shared_horizondb_is_off_in_existing_platform_snapshots()
     test_shared_horizondb_opt_in_and_network_guard()
+    test_shared_horizondb_uses_carved_pe_subnet()
     test_eastus_platform_reuses_connectivity_subnets_and_global_dns()
     test_cidr_guard_checks_vnet_after_and_nested_delta()
     test_whatif_guard_blocks_parent_vnet_modifications_and_counts_unsupported()

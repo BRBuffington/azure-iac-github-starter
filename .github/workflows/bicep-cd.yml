@@ -1,0 +1,464 @@
+name: bicep-cd
+
+on:
+  workflow_dispatch:
+    # Keep the operator UI at 10 inputs. CIDR policy defaults come from vars.
+    inputs:
+      stack_root:
+        description: Bicep stack root
+        type: choice
+        required: true
+        options:
+          - examples/bicep-ai-spoke-network
+          - examples/bicep-ai-shared-services
+          - examples/bicep-ai-foundry-hub
+          - examples/bicep-ai-workload-stamp
+          - examples/bicep-github-runners
+      parameters_file:
+        description: .bicepparam file relative to the stack root
+        type: string
+        required: true
+      environment:
+        description: Target environment
+        type: choice
+        default: dev
+        options: [dev, uat, prd]
+      scope:
+        description: Azure stack scope
+        type: choice
+        default: resourceGroup
+        options: [resourceGroup, subscription]
+      stack_name:
+        description: Azure Deployment Stack name
+        type: string
+        required: true
+      resource_group_name:
+        description: Target or stack-owned resource group
+        type: string
+        required: true
+      location:
+        description: Azure region for a subscription-scoped stack
+        type: string
+        default: eastus
+      apply:
+        description: Request an approved apply (unchecked is preview only)
+        type: boolean
+        default: false
+      deny_settings_mode:
+        description: Stack deny settings mode
+        type: choice
+        default: denyDelete
+        options: [none, denyDelete, denyWriteAndDelete]
+      deny_settings_excluded_actions:
+        description: Optional comma-separated Azure actions exempt from deny settings
+        type: string
+        default: ''
+  workflow_call:
+    inputs:
+      stack_root:
+        type: string
+        required: true
+      parameters_file:
+        type: string
+        required: true
+      environment:
+        type: string
+        default: dev
+      scope:
+        type: string
+        default: resourceGroup
+      stack_name:
+        type: string
+        required: true
+      resource_group_name:
+        type: string
+        required: true
+      location:
+        type: string
+        default: eastus
+      apply:
+        type: boolean
+        default: false
+      deny_settings_mode:
+        type: string
+        default: denyDelete
+      deny_settings_excluded_actions:
+        type: string
+        default: ''
+      approved_supernet:
+        type: string
+        default: ''
+      reserved_cidrs_file:
+        type: string
+        default: ''
+
+permissions: {}
+
+concurrency:
+  # Use a fixed prefix so callers and direct dispatches lock the same target.
+  group: bicep-cd-${{ inputs.environment }}-${{ inputs.stack_name }}
+  cancel-in-progress: false
+
+env:
+  STACK_ROOT: ${{ inputs.stack_root }}
+  PARAM_FILE: ${{ inputs.stack_root }}/${{ inputs.parameters_file }}
+  TARGET_ENV: ${{ inputs.environment }}
+  SCOPE: ${{ inputs.scope }}
+  STACK_NAME: ${{ inputs.stack_name }}
+  RESOURCE_GROUP: ${{ inputs.resource_group_name }}
+  LOCATION: ${{ inputs.location }}
+  REQUEST_APPLY: ${{ inputs.apply }}
+  DENY_MODE: ${{ inputs.deny_settings_mode }}
+  DENY_EXCLUSIONS: ${{ inputs.deny_settings_excluded_actions }}
+  AZURE_CORE_OUTPUT: none
+  AZURE_BICEP_CHECK_VERSION: 'false'
+  AZURE_BICEP_USE_BINARY_FROM_PATH: 'false'
+
+jobs:
+  preview:
+    # Avoid creating a GitHub Environment for an arbitrary reusable input.
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && contains(fromJSON('["dev", "uat", "prd"]'), inputs.environment) }}
+    environment: ${{ inputs.environment }}
+    runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VALIDATION_LEVEL: ProviderNoRbac
+    outputs:
+      reviewed_sha: ${{ steps.validate.outputs.reviewed_sha }}
+      target_hash: ${{ steps.check_identity.outputs.target_hash }}
+      ci_identity_hash: ${{ steps.check_identity.outputs.identity_hash }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - &validate_inputs
+        name: Validate inputs and checkout
+        id: validate
+        shell: bash
+        env:
+          APPROVED_SUPERNET: ${{ inputs.approved_supernet || vars.BICEP_APPROVED_SUPERNET }}
+          RESERVED_CIDRS_FILE: ${{ inputs.reserved_cidrs_file || vars.BICEP_RESERVED_CIDRS_FILE }}
+        run: |
+          python3 - <<'PY'
+          import ipaddress
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+          from tempfile import mkdtemp
+
+          env = os.environ
+          roots = {
+              "examples/bicep-ai-spoke-network",
+              "examples/bicep-ai-shared-services",
+              "examples/bicep-ai-foundry-hub",
+              "examples/bicep-ai-workload-stamp",
+              "examples/bicep-github-runners",
+          }
+          path_pattern = r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*"
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          def checked_file(base, relative, label):
+              require(".." not in relative and re.fullmatch(path_pattern, relative), f"Invalid {label} path.")
+              path = (base / relative).resolve()
+              require(path == base / relative and path.is_file(), f"{label} must be a regular file within its root.")
+              return path
+
+          require(env["STACK_ROOT"] in roots, "Unsupported Bicep stack root.")
+          require(env["TARGET_ENV"] in {"dev", "uat", "prd"}, "Invalid environment.")
+          require(env["SCOPE"] in {"resourceGroup", "subscription"}, "Invalid Azure deployment scope.")
+          require(env["REQUEST_APPLY"] in {"true", "false"}, "Apply must be an explicit boolean.")
+          applying = env["VALIDATION_LEVEL"] == "Provider"
+          require(not applying or env["REQUEST_APPLY"] == "true", "Apply was not requested.")
+          if env["REQUEST_APPLY"] == "true" and env["TARGET_ENV"] in {"uat", "prd"}:
+              require(env["GITHUB_REF"] == "refs/heads/main", "UAT and PRD apply require refs/heads/main.")
+          require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", env["STACK_NAME"]), "Invalid stack name.")
+          require(re.fullmatch(r"[A-Za-z0-9_()][A-Za-z0-9_.()-]{0,89}", env["RESOURCE_GROUP"])
+                  and not env["RESOURCE_GROUP"].endswith("."), "Invalid resource group name.")
+          require((not env["LOCATION"] and env["SCOPE"] == "resourceGroup")
+                  or re.fullmatch(r"[a-z][a-z0-9]{0,63}", env["LOCATION"]), "Invalid Azure location.")
+          require(env["DENY_MODE"] in {"none", "denyDelete", "denyWriteAndDelete"}, "Invalid deny settings mode.")
+          if env["DENY_EXCLUSIONS"]:
+              require(env["DENY_MODE"] != "none" and all(
+                  re.fullmatch(r"[A-Za-z0-9]+(?:\.[A-Za-z0-9]+)+(?:/[A-Za-z0-9_-]+)+", action.strip())
+                  for action in env["DENY_EXCLUSIONS"].split(",")
+              ), "Deny exclusions require an enabled deny mode and explicit Azure actions.")
+
+          workspace = Path.cwd().resolve()
+          root = workspace / env["STACK_ROOT"]
+          require(root.resolve() == root, "Stack root must not be a symlink.")
+          param = checked_file(root, env["PARAM_FILE"].removeprefix(f'{env["STACK_ROOT"]}/'), "parameters_file")
+          require(param.suffix == ".bicepparam", "parameters_file must be a .bicepparam file.")
+          entry = "main.bicep" if env["SCOPE"] == "subscription" else "resources.bicep"
+          template = checked_file(root, entry, "Bicep entrypoint")
+          using = re.search(r"(?m)^[ \t]*using[ \t]+'([^'\r\n]+)'[ \t]*(?://[^\r\n]*)?$",
+                            param.read_text(encoding="utf-8-sig"))
+          require(using and (param.parent / using[1]).resolve() == template,
+                  f"parameters_file must use the stack root's {entry}.")
+          checked_file(root, "scripts/guard_whatif.py", "what-if guard")
+          if env["RESERVED_CIDRS_FILE"]:
+              checked_file(workspace, env["RESERVED_CIDRS_FILE"], "reserved_cidrs_file")
+          if env["APPROVED_SUPERNET"]:
+              try:
+                  ipaddress.ip_network(env["APPROVED_SUPERNET"])
+              except ValueError:
+                  raise SystemExit("approved_supernet must be a canonical CIDR.") from None
+
+          sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          require(re.fullmatch(r"[a-f0-9]{40}", sha) and sha == env["GITHUB_SHA"], "Unexpected checkout SHA.")
+          with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+              print(f"reviewed_sha={sha}", file=outputs)
+          with open(env["GITHUB_ENV"], "a", encoding="utf-8") as gh_env:
+              print(f"TEMPLATE_FILE={env['STACK_ROOT']}/{entry}", file=gh_env)
+              print(f"AZURE_CONFIG_DIR={mkdtemp(prefix='bicep-cd-azure-', dir=env['RUNNER_TEMP'])}", file=gh_env)
+          PY
+
+      - &check_identity
+        name: Verify Azure identity and preview target
+        id: check_identity
+        shell: bash
+        env:
+          AZURE_TENANT: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          CI_CLIENT_ID: ${{ vars.AZURE_CI_CLIENT_ID }}
+          CD_CLIENT_ID: ${{ vars.AZURE_CD_CLIENT_ID }}
+          APPROVED_SUPERNET: ${{ inputs.approved_supernet || vars.BICEP_APPROVED_SUPERNET }}
+          RESERVED_CIDRS_FILE: ${{ inputs.reserved_cidrs_file || vars.BICEP_RESERVED_CIDRS_FILE }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+
+          env = os.environ
+          applying = env["VALIDATION_LEVEL"] == "Provider"
+          uuid_pattern = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          identity = env["CD_CLIENT_ID"] if applying else env["CI_CLIENT_ID"]
+          for value, label in (
+              (identity, "AZURE_CD_CLIENT_ID" if applying else "AZURE_CI_CLIENT_ID"),
+              (env["AZURE_TENANT"], "AZURE_TENANT_ID"),
+              (env["AZURE_SUBSCRIPTION"], "AZURE_SUBSCRIPTION_ID"),
+          ):
+              require(re.fullmatch(uuid_pattern, value), f"Set {label} to a UUID in GitHub variables.")
+          target = [env["AZURE_TENANT"].lower(), env["AZURE_SUBSCRIPTION"].lower(),
+                    env["APPROVED_SUPERNET"], env["RESERVED_CIDRS_FILE"]]
+          target_hash = hashlib.sha256(json.dumps(target).encode()).hexdigest()
+          identity_hash = hashlib.sha256(identity.lower().encode()).hexdigest()
+          if applying:
+              require(target_hash == env["PREVIEW_TARGET_HASH"], "Azure target or CIDR policy differs from preview.")
+              require(env["PREVIEW_IDENTITY_HASH"] and identity_hash != env["PREVIEW_IDENTITY_HASH"],
+                      "Apply requires a different Azure identity from preview.")
+
+          with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as outputs:
+              print(f"target_hash={target_hash}\nidentity_hash={identity_hash}", file=outputs)
+          PY
+
+      - &install_bicep
+        name: Install pinned Bicep CLI
+        shell: bash
+        run: az bicep install --version v0.49.2
+
+      - name: Lint template and compile parameters
+        shell: bash
+        run: |
+          az bicep lint --file "$TEMPLATE_FILE"
+          az bicep lint --file "$PARAM_FILE"
+          az bicep build-params --file "$PARAM_FILE" --stdout >/dev/null
+
+      - name: Azure login (read-only OIDC)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CI_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - &guarded_what_if
+        name: Run guarded ARM what-if
+        shell: bash
+        env:
+          AZURE_SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          APPROVED_SUPERNET: ${{ inputs.approved_supernet || vars.BICEP_APPROVED_SUPERNET }}
+          RESERVED_CIDRS_FILE: ${{ inputs.reserved_cidrs_file || vars.BICEP_RESERVED_CIDRS_FILE }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from collections import Counter
+          from pathlib import Path
+
+          env = os.environ
+          subscription = env["AZURE_SUBSCRIPTION"]
+          group = env["RESOURCE_GROUP"]
+          is_sub = env["SCOPE"] == "subscription"
+          owned_rg = f"/subscriptions/{subscription}/resourceGroups/{group}"
+          target = ["sub", "what-if", "--location", env["LOCATION"]] if is_sub else [
+              "group", "what-if", "--resource-group", group,
+          ]
+          arm = subprocess.run(
+              ["az", "deployment", *target, "--subscription", subscription,
+               "--template-file", env["TEMPLATE_FILE"], "--parameters", env["PARAM_FILE"],
+               "--validation-level", env["VALIDATION_LEVEL"], "--result-format", "FullResourcePayloads",
+               "--no-pretty-print", "--output", "json"],
+              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+          )
+          if arm.returncode:
+              sys.exit("ARM what-if failed; check target, parameters, and Azure permissions.")
+
+          # Only the runner guard accepts --owned-rg-id; check ownership for all roots.
+          guard = [sys.executable, f'{env["STACK_ROOT"]}/scripts/guard_whatif.py']
+          if env["STACK_ROOT"] == "examples/bicep-github-runners":
+              if is_sub:
+                  guard += ["--owned-rg-id", owned_rg]
+          else:
+              guard += ["--fail-on-delete"]
+              if is_sub:
+                  guard += ["--allow-rg-create"]
+              if env["STACK_ROOT"] == "examples/bicep-ai-spoke-network":
+                  guard += ["--allow-vnet-create"]
+          for variable, flag in (("APPROVED_SUPERNET", "--approved-supernet"),
+                                 ("RESERVED_CIDRS_FILE", "--reserved-cidrs-file")):
+              if env[variable]:
+                  guard += [flag, env[variable]]
+
+          kinds = ("Create", "Modify", "Delete", "Deploy", "Ignore", "NoChange", "Unsupported")
+          try:
+              payload = json.loads(arm.stdout)
+              if payload.get("status", "Succeeded") != "Succeeded" or payload.get("error"):
+                  raise ValueError
+              changes = payload["changes"]
+              if not isinstance(changes, list):
+                  raise ValueError
+              counts = Counter()
+              for change in changes:
+                  kind, rid = change["changeType"], change["resourceId"]
+                  if kind not in kinds or not rid.startswith("/"):
+                      raise ValueError
+                  counts[kind] += 1
+                  if kind == "Delete":
+                      sys.exit("ARM what-if proposed a resource deletion; deployment blocked.")
+                  if (is_sub and kind not in {"Ignore", "NoChange"}
+                      and re.fullmatch(r"/subscriptions/[^/]+/resourcegroups/[^/]+", rid, re.IGNORECASE)
+                      and rid.lower() != owned_rg.lower()):
+                      sys.exit("ARM what-if proposed a change to a resource group this stack doesn't own.")
+          except (AttributeError, KeyError, TypeError, ValueError):
+              sys.exit("Invalid ARM what-if result.")
+
+          result = subprocess.run(guard, input=arm.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+          if result.returncode:
+              sys.exit("Stack guard blocked ARM what-if; check resource and CIDR boundaries.")
+          try:
+              guarded = json.loads(result.stdout)
+              if guarded.get("ok") is not True or not isinstance(guarded.get("material_changes"), list):
+                  raise ValueError
+          except (AttributeError, ValueError):
+              sys.exit("The stack guard did not return a valid success summary.")
+
+          summary = {
+              "scope": env["SCOPE"],
+              "commit_sha": env["GITHUB_SHA"],
+              "validation_level": env["VALIDATION_LEVEL"],
+              "change_counts": {kind: counts[kind] for kind in kinds},
+              "guard_material_count": len(guarded["material_changes"]),
+          }
+          (Path(env["RUNNER_TEMP"]) / "bicep-cd-preview.json").write_text(
+              json.dumps(summary, indent=2) + "\n", encoding="utf-8",
+          )
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as md:
+              print(f'### Guarded ARM what-if ({summary["validation_level"]})\n', file=md)
+              print(f'- Target scope: `{summary["scope"]}`\n- Commit: `{summary["commit_sha"]}`', file=md)
+              print("- Changes: " + ", ".join(f"{kind}: {counts[kind]}" for kind in kinds), file=md)
+              print(f'- Material changes per guard: {summary["guard_material_count"]}', file=md)
+          PY
+
+      - name: Upload sanitized preview summary
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bicep-cd-preview-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bicep-cd-preview.json
+          retention-days: 5
+          if-no-files-found: error
+
+  apply:
+    needs: preview
+    if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') && inputs.apply == true && needs.preview.result == 'success' }}
+    environment: ${{ inputs.environment }}-apply
+    runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VALIDATION_LEVEL: Provider
+      PREVIEW_TARGET_HASH: ${{ needs.preview.outputs.target_hash }}
+      PREVIEW_IDENTITY_HASH: ${{ needs.preview.outputs.ci_identity_hash }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.preview.outputs.reviewed_sha }}
+          persist-credentials: false
+
+      - *validate_inputs
+      - *check_identity
+      - *install_bicep
+
+      - name: Azure login (deployment OIDC)
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - *guarded_what_if
+
+      # The pinned action treats empty optional strings as unset, requires only
+      # the scope's target, and accepts an explicit false for child scopes.
+      - name: Preview stack detach and delete actions
+        uses: azure/bicep-deploy@c66bb161da87636b24a64aa8e0a427645d846c57 # v2
+        with:
+          type: deploymentStack
+          operation: whatIf
+          bicep-version: '0.49.2'
+          scope: ${{ inputs.scope }}
+          name: ${{ inputs.stack_name }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          resource-group-name: ${{ inputs.scope == 'resourceGroup' && inputs.resource_group_name || '' }}
+          location: ${{ inputs.scope == 'subscription' && inputs.location || '' }}
+          parameters-file: ${{ env.PARAM_FILE }}
+          action-on-unmanage-resources: detach
+          action-on-unmanage-resourcegroups: detach
+          deny-settings-mode: ${{ inputs.deny_settings_mode }}
+          deny-settings-apply-to-child-scopes: ${{ inputs.deny_settings_mode != 'none' }}
+          deny-settings-excluded-actions: ${{ inputs.deny_settings_excluded_actions }}
+
+      - name: Create or update deployment stack
+        uses: azure/bicep-deploy@c66bb161da87636b24a64aa8e0a427645d846c57 # v2
+        with:
+          type: deploymentStack
+          operation: create
+          bicep-version: '0.49.2'
+          scope: ${{ inputs.scope }}
+          name: ${{ inputs.stack_name }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          resource-group-name: ${{ inputs.scope == 'resourceGroup' && inputs.resource_group_name || '' }}
+          location: ${{ inputs.scope == 'subscription' && inputs.location || '' }}
+          parameters-file: ${{ env.PARAM_FILE }}
+          action-on-unmanage-resources: detach
+          action-on-unmanage-resourcegroups: detach
+          deny-settings-mode: ${{ inputs.deny_settings_mode }}
+          deny-settings-apply-to-child-scopes: ${{ inputs.deny_settings_mode != 'none' }}
+          deny-settings-excluded-actions: ${{ inputs.deny_settings_excluded_actions }}

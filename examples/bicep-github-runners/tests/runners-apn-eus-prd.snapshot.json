@@ -1,0 +1,38 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/GitHub.Network/networkSettings/ghns-coe-runners-prd-eus",
+      "type": "GitHub.Network/networkSettings",
+      "name": "ghns-coe-runners-prd-eus",
+      "apiVersion": "2024-04-02",
+      "location": "eastus",
+      "tags": "[if(empty(coalesce(tryGet(tryGet(reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/GitHub.Network/networkSettings/ghns-coe-runners-prd-eus', '2024-04-02', 'full'), 'tags'), 'GitHubId'), '')), parameters('baseTags'), union(parameters('baseTags'), createObject('GitHubId', parameters('existingGitHubId'))))]",
+      "properties": {
+        "businessId": "904827163",
+        "subnetId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus/subnets/snet-runners-prd"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/GitHub.Network/networkSettings/ghns-coe-runners-prd-eus/providers/Microsoft.Authorization/locks/protect-network-settings",
+      "type": "Microsoft.Authorization/locks",
+      "name": "protect-network-settings",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete"
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "runnerStamp": {
+      "runnerMode": "apnHosted",
+      "runnerSubnetResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus/subnets/snet-runners-prd",
+      "githubNetworkSettingsResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/GitHub.Network/networkSettings/ghns-coe-runners-prd-eus",
+      "githubNetworkSettingsId": "",
+      "runnerManagedIdentityResourceId": "",
+      "runnerManagedIdentityPrincipalId": "",
+      "containerAppsEnvironmentResourceId": "",
+      "containerAppsJobResourceId": ""
+    }
+  }
+}

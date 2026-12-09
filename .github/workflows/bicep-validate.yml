@@ -8,12 +8,14 @@ on:
       - "examples/bicep-ai-shared-services/**"
       - "examples/bicep-ai-foundry-hub/**"
       - "examples/bicep-ai-workload-stamp/**"
+      - "examples/bicep-github-runners/**"
       - ".github/scripts/test_foundry_agent_teams_bicep.py"
       - ".github/scripts/test_foundry_agent_teams_bicep.ps1"
       - ".github/scripts/test_bicep_ai_spoke_network.py"
       - ".github/scripts/test_bicep_ai_shared_services.py"
       - ".github/scripts/test_bicep_ai_foundry_hub.py"
       - ".github/scripts/test_bicep_ai_workload_stamp.py"
+      - ".github/scripts/test_bicep_github_runners.py"
       - ".github/workflows/bicep-validate.yml"
   workflow_dispatch:
 
@@ -312,3 +314,31 @@ jobs:
 
       - name: Validate offline snapshots and test the CIDR guard
         run: python3 .github/scripts/test_bicep_ai_spoke_network.py
+
+  validate-bicep-github-runners:
+    name: validate-bicep-github-runners
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: az bicep install --version v0.49.2
+      - name: Format, lint and compile the runner stamp
+        working-directory: examples/bicep-github-runners
+        run: |
+          set -euo pipefail
+          bicep="$HOME/.azure/bin/bicep"
+          for f in ./*.bicep modules/*.bicep configs/*.bicepparam; do
+            "$bicep" format "$f" --newline-kind LF
+            "$bicep" lint "$f"
+            if [[ "$f" == *.bicepparam ]]; then
+              "$bicep" build-params "$f" --stdout >/dev/null
+            else
+              "$bicep" build "$f" --stdout >/dev/null
+            fi
+          done
+          git diff --exit-code -- .
+      - name: Validate runner snapshots
+        run: python3 .github/scripts/test_bicep_github_runners.py

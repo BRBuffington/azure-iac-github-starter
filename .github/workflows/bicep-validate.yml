@@ -98,22 +98,24 @@ jobs:
           AZURE_BICEP_CHECK_VERSION: "false"
         run: |
           set -euo pipefail
-          for f in types.bicep functions.bicep modules/spoke-subnets.bicep modules/hub-project-slice.bicep resources.bicep main.bicep; do
+          for f in types.bicep functions.bicep modules/spoke-subnets.bicep modules/hub-project-slice.bicep modules/horizondb.bicep resources.bicep main.bicep; do
             az bicep format --file "$f" --newline-kind LF
             az bicep lint --file "$f"
             az bicep build --file "$f" --stdout >/dev/null
           done
-          for p in configs/common.bicepparam configs/cred-eus-dev.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
+          for p in configs/common.bicepparam configs/cred-eus-dev.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam configs/msgpt-horizondb-eus-dev.bicepparam; do
             az bicep format --file "$p" --newline-kind LF
           done
           git diff --exit-code -- .
-          for p in configs/cred-eus-dev.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam; do
+          az bicep lint --file configs/msgpt-horizondb-eus-dev.bicepparam
+          for p in configs/cred-eus-dev.bicepparam configs/cred-eus2-dev.bicepparam configs/cred-eus2-dev.sub.bicepparam configs/cred-eus2-uat.bicepparam configs/cred-eus2-prd.bicepparam configs/cred-eus2-prd.sub.bicepparam configs/msgpt-horizondb-eus-dev.bicepparam; do
             az bicep build-params --file "$p" --stdout >/dev/null
           done
           cp tests/cred-eus2-prd.snapshot.json configs/cred-eus2-prd.snapshot.json
           cp tests/cred-eus2-dev.snapshot.json configs/cred-eus2-dev.snapshot.json
           cp tests/cred-eus-dev.snapshot.json configs/cred-eus-dev.snapshot.json
-          trap 'rm -f configs/cred-eus2-prd.snapshot.json configs/cred-eus2-dev.snapshot.json configs/cred-eus-dev.snapshot.json' EXIT
+          cp tests/msgpt-horizondb-eus-dev.snapshot.json configs/msgpt-horizondb-eus-dev.snapshot.json
+          trap 'rm -f configs/cred-eus2-prd.snapshot.json configs/cred-eus2-dev.snapshot.json configs/cred-eus-dev.snapshot.json configs/msgpt-horizondb-eus-dev.snapshot.json' EXIT
           az bicep snapshot \
             --file configs/cred-eus2-prd.bicepparam \
             --mode Validate \
@@ -137,6 +139,14 @@ jobs:
             --subscription-id 00000000-0000-0000-0000-000000000101 \
             --resource-group rg-coe-credentialing-dev-eus2 \
             --location eastus2 \
+            --tenant-id 00000000-0000-0000-0000-000000000001
+          az bicep snapshot \
+            --file configs/msgpt-horizondb-eus-dev.bicepparam \
+            --mode Validate \
+            --deployment-name msgpt-horizondb-eus-dev \
+            --subscription-id 00000000-0000-0000-0000-000000000101 \
+            --resource-group rg-coe-msgpt-dev-eus \
+            --location eastus \
             --tenant-id 00000000-0000-0000-0000-000000000001
 
       - name: Test Bicep workload stamp contracts and what-if guard
@@ -163,7 +173,7 @@ jobs:
           AZURE_BICEP_CHECK_VERSION: "false"
         run: |
           set -euo pipefail
-          for f in types.bicep functions.bicep modules/spoke-subnets.bicep resources.bicep main.bicep; do
+          for f in types.bicep functions.bicep modules/spoke-subnets.bicep modules/horizondb.bicep resources.bicep main.bicep; do
             az bicep format --file "$f" --newline-kind LF
             az bicep lint --file "$f"
             az bicep build --file "$f" --stdout >/dev/null

@@ -21,6 +21,7 @@ import {
   FoundryModelDeploymentSpec
   ContainerWorkloadSpec
   PostgresWorkloadSpec
+  HorizonDbSpec
   HostedAgentWorkloadSpec
 } from './types.bicep'
 
@@ -85,6 +86,9 @@ param enableStatefulDeleteLocks bool = (environmentName == 'prd')
 @description('Optional workload-owned PostgreSQL 18 Flexible Server (null = omit database).')
 param postgres PostgresWorkloadSpec?
 
+@description('Optional private-only Azure HorizonDB cluster (null = disabled).')
+param horizonDb HorizonDbSpec?
+
 @description('Optional BYO-VNet Foundry Standard / Hosted Agent runtime dependencies (null = model/ACA-only stamp).')
 param hostedAgents HostedAgentWorkloadSpec?
 
@@ -105,6 +109,10 @@ var locationShort = resolveRegionShort(location, locationShortOverride)
 var nameStem = toLower('${orgPrefix}-${workloadName}-${environmentName}-${locationShort}')
 var uniqueSeed = '${subscription().subscriptionId}/${resourceGroup().name}/${workloadName}'
 var uniqueHash = toLower(substring(uniqueString(uniqueSeed), 0, 5))
+
+var databaseSelectionValid = postgres == null || horizonDb == null
+  ? true
+  : fail('Enable either postgres or horizonDb, not both.')
 
 var names = {
   uami: cafResourceName('id', orgPrefix, workloadName, environmentName, locationShort)
@@ -926,7 +934,7 @@ resource projectCapabilityHost 'Microsoft.CognitiveServices/accounts/projects/ca
 }
 
 // 6. Optional PostgreSQL 18 Flexible Server (Entra-Only Auth + Resource Lock)
-module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16.2' = if (postgres != null) {
+module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16.2' = if (postgres != null && databaseSelectionValid) {
   dependsOn: [
     carvedSubnets
   ]
@@ -964,6 +972,18 @@ module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16
       }
     ]
     tags: allTags
+  }
+}
+
+module horizonDbCluster './modules/horizondb.bicep' = if (horizonDb != null && databaseSelectionValid) {
+  params: {
+    clusterName: 'hdb-${take(nameStem, 53)}-${take(uniqueString(uniqueSeed), 5)}'
+    location: location
+    tags: allTags
+    spec: horizonDb ?? fail('HorizonDB settings are required when enabled.')
+    privateEndpointSubnetResourceId: network.privateEndpointSubnetResourceId
+    horizonDbPrivateDnsZoneResourceId: network.?horizonDbPrivateDnsZoneResourceId ?? ''
+    enableStatefulDeleteLocks: enableStatefulDeleteLocks
   }
 }
 

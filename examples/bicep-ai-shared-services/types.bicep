@@ -96,6 +96,9 @@ type SharedNetworkFoundationRefs = {
   @description('Pre-provisioned Private Endpoint subnet resource ID in RG #1 (leave empty when carveSubnetsEscapeHatch is configured).')
   privateEndpointSubnetResourceId: string
 
+  @description('Private DNS Zone ID for privatelink.horizondb.azure.com (required when horizonDb is set).')
+  horizonDbPrivateDnsZoneResourceId: string?
+
   @description('Optional pre-provisioned Microsoft.App/environments subnet ID when deploying an optional shared ACA Environment without subnet carving.')
   acaInfrastructureSubnetResourceId: string?
 
@@ -210,4 +213,35 @@ type SharedPlatformOutputs = {
 
   @description('Optional explicit AI Gateway base URL (always empty unless explicitly supplied; non-agent APIM is never auto-wired as an AI model gateway).')
   sharedAiGatewayUrl: string
+}
+
+@export()
+@sealed()
+@description('Private Link-only Azure HorizonDB cluster and default compute pool with Microsoft Entra authentication.')
+type HorizonDbSpec = {
+  @description('Entra administrator object GUID in the deployment tenant.')
+  @minLength(36)
+  @maxLength(36)
+  principalObjectId: string
+  @minLength(1)
+  @maxLength(256)
+  principalName: string
+  principalType: 'User' | 'Group' | 'ServicePrincipal'
+  @description('Defaults to PostgreSQL 17; PostgreSQL 18 is preview.')
+  postgreSqlVersion: ('17' | '18')?
+  geoRedundancy: ('Disabled' | 'Enabled')?
+  @minValue(7)
+  @maxValue(35)
+  backupRetentionDays: int?
+  aiModelManagement: ('Disabled' | 'Enabled')?
+  computeProcessor: ('Intel' | 'AMD')?
+  @minValue(2)
+  @maxValue(192)
+  vCores: int?
+  highAvailabilityMode: ('Disabled' | 'AnyZone' | 'ZoneRedundant')?
+  @minValue(1)
+  @maxValue(16)
+  nodeCount: int?
+  @description('Deploy a pool read-only endpoint even for a single-node pool; always deployed with two or more nodes.')
+  enableReadOnlyPrivateEndpoint: bool?
 }

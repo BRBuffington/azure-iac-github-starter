@@ -1,0 +1,1072 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus",
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "name": "id-coe-msgpt-dev-eus",
+      "apiVersion": "2024-11-30",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {}
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-dev-eus",
+      "type": "Microsoft.Insights/components",
+      "name": "appi-coe-msgpt-dev-eus",
+      "apiVersion": "2020-02-02",
+      "location": "eastus",
+      "kind": "",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "Application_Type": "web",
+        "DisableIpMasking": true,
+        "DisableLocalAuth": true,
+        "ForceCustomerStorageForProfiler": false,
+        "WorkspaceResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus",
+        "publicNetworkAccessForIngestion": "Enabled",
+        "publicNetworkAccessForQuery": "Enabled",
+        "RetentionInDays": 365,
+        "SamplingPercentage": 100,
+        "Flow_Type": null,
+        "Request_Source": null,
+        "ImmediatePurgeDataOn30Days": null,
+        "IngestionMode": null
+      }
+    },
+    {
+      "id": "[extensionResourceId('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-dev-eus', 'Microsoft.Authorization/roleAssignments', coalesce(null(), guid('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-dev-eus', reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId, '/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/3913510d-42f4-4e42-8a64-420c390055eb')))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "[coalesce(null(), guid('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-dev-eus', reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId, '/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/3913510d-42f4-4e42-8a64-420c390055eb'))]",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/3913510d-42f4-4e42-8a64-420c390055eb",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId]",
+        "description": null,
+        "principalType": "ServicePrincipal",
+        "condition": null,
+        "conditionVersion": null,
+        "delegatedManagedIdentityResourceId": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoemsgptdeveus5743d",
+      "type": "Microsoft.Storage/storageAccounts",
+      "name": "stcoemsgptdeveus5743d",
+      "apiVersion": "2025-06-01",
+      "location": "eastus",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "kind": "StorageV2",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "allowSharedKeyAccess": false,
+        "defaultToOAuthAuthentication": false,
+        "allowCrossTenantReplication": false,
+        "allowedCopyScope": null,
+        "customDomain": {
+          "name": "",
+          "useSubDomainName": false
+        },
+        "dnsEndpointType": null,
+        "isLocalUserEnabled": false,
+        "encryption": {
+          "keySource": "Microsoft.Storage",
+          "services": {
+            "blob": {
+              "enabled": true
+            },
+            "file": {
+              "enabled": true
+            },
+            "table": {
+              "enabled": true,
+              "keyType": null
+            },
+            "queue": {
+              "enabled": true,
+              "keyType": null
+            }
+          },
+          "keyvaultproperties": null,
+          "identity": {
+            "userAssignedIdentity": null
+          },
+          "requireInfrastructureEncryption": true
+        },
+        "accessTier": "Hot",
+        "sasPolicy": null,
+        "supportsHttpsTrafficOnly": true,
+        "isSftpEnabled": false,
+        "isNfsV3Enabled": "",
+        "largeFileSharesState": "Disabled",
+        "minimumTlsVersion": "TLS1_2",
+        "networkAcls": {
+          "resourceAccessRules": null,
+          "defaultAction": "Deny",
+          "virtualNetworkRules": null,
+          "ipRules": null,
+          "bypass": "AzureServices"
+        },
+        "allowBlobPublicAccess": false,
+        "publicNetworkAccess": "Disabled",
+        "immutableStorageWithVersioning": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoemsgptdeveus5743d/providers/Microsoft.Insights/diagnosticSettings/stcoemsgptdeveus5743d-diagnosticSettings",
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "name": "stcoemsgptdeveus5743d-diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "properties": {
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true,
+            "timeGrain": null
+          }
+        ],
+        "storageAccountId": null,
+        "workspaceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus",
+        "eventHubAuthorizationRuleId": null,
+        "eventHubName": null,
+        "marketplacePartnerId": null,
+        "logAnalyticsDestinationType": null
+      }
+    },
+    {
+      "id": "[extensionResourceId('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoemsgptdeveus5743d', 'Microsoft.Authorization/roleAssignments', coalesce(null(), guid('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoemsgptdeveus5743d', reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId, '/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe')))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "[coalesce(null(), guid('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoemsgptdeveus5743d', reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId, '/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe'))]",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId]",
+        "description": null,
+        "principalType": "ServicePrincipal",
+        "condition": null,
+        "conditionVersion": null,
+        "delegatedManagedIdentityResourceId": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Network/privateEndpoints/pep-stcoemsgptdeveus5743d-blob",
+      "type": "Microsoft.Network/privateEndpoints",
+      "name": "pep-stcoemsgptdeveus5743d-blob",
+      "apiVersion": "2024-10-01",
+      "location": "[coalesce(null(), reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus', '2020-06-01', 'Full').location)]",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "applicationSecurityGroups": [],
+        "customDnsConfigs": [],
+        "customNetworkInterfaceName": "",
+        "ipConfigurations": [],
+        "manualPrivateLinkServiceConnections": [],
+        "privateLinkServiceConnections": [
+          {
+            "name": "stcoemsgptdeveus5743d-blob-0",
+            "properties": {
+              "privateLinkServiceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoemsgptdeveus5743d",
+              "groupIds": [
+                "blob"
+              ]
+            }
+          }
+        ],
+        "subnet": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus/subnets/snet-pe-dev"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Network/privateEndpoints/pep-stcoemsgptdeveus5743d-blob/privateDnsZoneGroups/default",
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "name": "pep-stcoemsgptdeveus5743d-blob/default",
+      "apiVersion": "2024-10-01",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "privatelink.blob.core.windows.net",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoemsgptdeveus5743d/blobServices/default",
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "name": "stcoemsgptdeveus5743d/default",
+      "apiVersion": "2025-01-01",
+      "properties": {
+        "automaticSnapshotPolicyEnabled": false,
+        "changeFeed": null,
+        "containerDeleteRetentionPolicy": {
+          "enabled": true,
+          "days": 7,
+          "allowPermanentDelete": false
+        },
+        "cors": null,
+        "defaultServiceVersion": null,
+        "deleteRetentionPolicy": {
+          "enabled": true,
+          "days": 6,
+          "allowPermanentDelete": null
+        },
+        "isVersioningEnabled": false,
+        "lastAccessTimeTrackingPolicy": "[if(and(not(equals(reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoemsgptdeveus5743d', '2025-01-01', 'full').kind, 'Storage')), empty(tryGet(reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoemsgptdeveus5743d', '2025-01-01', 'full'), 'extendedLocation'))), createObject('enable', parameters('lastAccessTimeTrackingPolicyEnabled'), 'name', if(equals(parameters('lastAccessTimeTrackingPolicyEnabled'), true()), 'AccessTimeTracking', null()), 'trackingGranularityInDays', if(equals(parameters('lastAccessTimeTrackingPolicyEnabled'), true()), 1, null())), null())]",
+        "restorePolicy": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.KeyVault/vaults/kv-coemsgptdeveus5743d",
+      "type": "Microsoft.KeyVault/vaults",
+      "name": "kv-coemsgptdeveus5743d",
+      "apiVersion": "2026-02-01",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "enabledForDeployment": true,
+        "enabledForTemplateDeployment": true,
+        "enabledForDiskEncryption": true,
+        "enableSoftDelete": true,
+        "softDeleteRetentionInDays": 90,
+        "enableRbacAuthorization": true,
+        "createMode": "default",
+        "enablePurgeProtection": null,
+        "tenantId": "00000000-0000-0000-0000-000000000001",
+        "accessPolicies": [],
+        "sku": {
+          "name": "standard",
+          "family": "A"
+        },
+        "networkAcls": {
+          "bypass": "AzureServices",
+          "defaultAction": "Deny",
+          "virtualNetworkRules": [],
+          "ipRules": []
+        },
+        "publicNetworkAccess": "Disabled"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.KeyVault/vaults/kv-coemsgptdeveus5743d/providers/Microsoft.Insights/diagnosticSettings/kv-coemsgptdeveus5743d-diagnosticSettings",
+      "type": "Microsoft.Insights/diagnosticSettings",
+      "name": "kv-coemsgptdeveus5743d-diagnosticSettings",
+      "apiVersion": "2021-05-01-preview",
+      "properties": {
+        "metrics": [
+          {
+            "category": "AllMetrics",
+            "enabled": true,
+            "timeGrain": null
+          }
+        ],
+        "logs": [
+          {
+            "categoryGroup": "allLogs",
+            "category": null,
+            "enabled": true
+          }
+        ],
+        "storageAccountId": null,
+        "workspaceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.OperationalInsights/workspaces/log-coe-ai-platform-dev-eus",
+        "eventHubAuthorizationRuleId": null,
+        "eventHubName": null,
+        "marketplacePartnerId": null,
+        "logAnalyticsDestinationType": null
+      }
+    },
+    {
+      "id": "[extensionResourceId('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.KeyVault/vaults/kv-coemsgptdeveus5743d', 'Microsoft.Authorization/roleAssignments', coalesce(null(), guid('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.KeyVault/vaults/kv-coemsgptdeveus5743d', reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId, '/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/4633458b-17de-408a-b874-0445c86b69e6')))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "[coalesce(null(), guid('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.KeyVault/vaults/kv-coemsgptdeveus5743d', reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId, '/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/4633458b-17de-408a-b874-0445c86b69e6'))]",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/4633458b-17de-408a-b874-0445c86b69e6",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId]",
+        "description": null,
+        "principalType": "ServicePrincipal",
+        "condition": null,
+        "conditionVersion": null,
+        "delegatedManagedIdentityResourceId": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Network/privateEndpoints/pep-kv-coemsgptdeveus5743d",
+      "type": "Microsoft.Network/privateEndpoints",
+      "name": "pep-kv-coemsgptdeveus5743d",
+      "apiVersion": "2025-05-01",
+      "location": "[coalesce(null(), reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus', '2020-06-01', 'Full').location)]",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "applicationSecurityGroups": [],
+        "customDnsConfigs": [],
+        "customNetworkInterfaceName": "",
+        "ipConfigurations": [],
+        "manualPrivateLinkServiceConnections": [],
+        "privateLinkServiceConnections": [
+          {
+            "name": "kv-coemsgptdeveus5743d-vault-0",
+            "properties": {
+              "privateLinkServiceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.KeyVault/vaults/kv-coemsgptdeveus5743d",
+              "groupIds": [
+                "vault"
+              ]
+            }
+          }
+        ],
+        "subnet": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus/subnets/snet-pe-dev"
+        },
+        "ipVersionType": "IPv4"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Network/privateEndpoints/pep-kv-coemsgptdeveus5743d/privateDnsZoneGroups/default",
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "name": "pep-kv-coemsgptdeveus5743d/default",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "privatelink.vaultcore.azure.net",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj",
+      "type": "Microsoft.CognitiveServices/accounts/projects",
+      "name": "aif-coe-ai-hub01-dev-eus-lmwrn/msgpt-proj",
+      "apiVersion": "2026-09-01",
+      "location": "eastus",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "displayName": "msgpt (dev)",
+        "description": "Governed Foundry project for msgpt (dev)."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/deployments/msgpt-gpt-4.1",
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "name": "aif-coe-ai-hub01-dev-eus-lmwrn/msgpt-gpt-4.1",
+      "apiVersion": "2026-09-01",
+      "sku": {
+        "name": "DataZoneStandard",
+        "capacity": 30
+      },
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org",
+        "Workload": "msgpt",
+        "DeploymentMode": "DataZoneStandard"
+      },
+      "properties": {
+        "model": {
+          "format": "OpenAI",
+          "name": "gpt-4.1",
+          "version": "2025-04-14"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/deployments/msgpt-gpt-4.1-mini",
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "name": "aif-coe-ai-hub01-dev-eus-lmwrn/msgpt-gpt-4.1-mini",
+      "apiVersion": "2026-09-01",
+      "sku": {
+        "name": "DataZoneStandard",
+        "capacity": 75
+      },
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org",
+        "Workload": "msgpt",
+        "DeploymentMode": "DataZoneStandard"
+      },
+      "properties": {
+        "model": {
+          "format": "OpenAI",
+          "name": "gpt-4.1-mini",
+          "version": "2025-04-14"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/deployments/msgpt-text-embedding-3-small",
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "name": "aif-coe-ai-hub01-dev-eus-lmwrn/msgpt-text-embedding-3-small",
+      "apiVersion": "2026-09-01",
+      "sku": {
+        "name": "DataZoneStandard",
+        "capacity": 50
+      },
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org",
+        "Workload": "msgpt",
+        "DeploymentMode": "DataZoneStandard"
+      },
+      "properties": {
+        "model": {
+          "format": "OpenAI",
+          "name": "text-embedding-3-small",
+          "version": "1"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj/providers/Microsoft.Authorization/roleAssignments/16a0a99f-74a9-514b-8743-ab72049e2891",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "16a0a99f-74a9-514b-8743-ab72049e2891",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/53ca6127-db72-4b80-b1b0-d745d6d5456d",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId]",
+        "principalType": "ServicePrincipal"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/sqlRoleAssignments/cf165053-8aec-552f-8519-bdc8153448ec",
+      "type": "Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments",
+      "name": "cosno-coe-ai-hub01-dev-eus-lmwrn/cf165053-8aec-552f-8519-bdc8153448ec",
+      "apiVersion": "2026-03-15",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002",
+        "scope": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj', '2026-09-01', 'full').identity.principalId]"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj/connections/stcoeaihub01deveuslmwrn",
+      "type": "Microsoft.CognitiveServices/accounts/projects/connections",
+      "name": "aif-coe-ai-hub01-dev-eus-lmwrn/msgpt-proj/stcoeaihub01deveuslmwrn",
+      "apiVersion": "2026-09-01",
+      "properties": {
+        "category": "AzureStorageAccount",
+        "target": "https://stcoeaihub01deveuslmwrn.blob.core.windows.net/",
+        "authType": "AAD",
+        "isSharedToAll": false,
+        "metadata": {
+          "ApiType": "Azure",
+          "ResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoeaihub01deveuslmwrn",
+          "location": "eastus"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj/connections/srch-coe-ai-hub01-dev-eus-lmwrn",
+      "type": "Microsoft.CognitiveServices/accounts/projects/connections",
+      "name": "aif-coe-ai-hub01-dev-eus-lmwrn/msgpt-proj/srch-coe-ai-hub01-dev-eus-lmwrn",
+      "apiVersion": "2026-09-01",
+      "properties": {
+        "category": "CognitiveSearch",
+        "target": "https://srch-coe-ai-hub01-dev-eus-lmwrn.search.windows.net",
+        "authType": "AAD",
+        "isSharedToAll": false,
+        "metadata": {
+          "ApiType": "Azure",
+          "ResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.Search/searchServices/srch-coe-ai-hub01-dev-eus-lmwrn",
+          "location": "eastus"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj/connections/cosno-coe-ai-hub01-dev-eus-lmwrn",
+      "type": "Microsoft.CognitiveServices/accounts/projects/connections",
+      "name": "aif-coe-ai-hub01-dev-eus-lmwrn/msgpt-proj/cosno-coe-ai-hub01-dev-eus-lmwrn",
+      "apiVersion": "2026-09-01",
+      "properties": {
+        "category": "CosmosDb",
+        "target": "https://cosno-coe-ai-hub01-dev-eus-lmwrn.documents.azure.com:443/",
+        "authType": "AAD",
+        "isSharedToAll": false,
+        "metadata": {
+          "ApiType": "Azure",
+          "ResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn",
+          "location": "eastus"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj/connections/app-insights",
+      "type": "Microsoft.CognitiveServices/accounts/projects/connections",
+      "name": "aif-coe-ai-hub01-dev-eus-lmwrn/msgpt-proj/app-insights",
+      "apiVersion": "2026-09-01",
+      "properties": {
+        "category": "AppInsights",
+        "authType": "ProjectManagedIdentity",
+        "target": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-dev-eus",
+        "isSharedToAll": false,
+        "metadata": {
+          "ApiType": "Azure",
+          "ResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-dev-eus",
+          "ApplicationInsightsConnectionString": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-dev-eus', '2020-02-02').ConnectionString]"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/providers/Microsoft.Authorization/roleAssignments/bec383a5-938b-5361-b790-a3dbaf70daf2",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "bec383a5-938b-5361-b790-a3dbaf70daf2",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/230815da-be43-4aae-9cb4-875f7bd000aa",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj', '2026-09-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "description": ""
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.Search/searchServices/srch-coe-ai-hub01-dev-eus-lmwrn/providers/Microsoft.Authorization/roleAssignments/1d5e1131-88e0-564b-a368-16d2b34c64fb",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "1d5e1131-88e0-564b-a368-16d2b34c64fb",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/8ebe5a00-799e-43f5-93ac-243d3dce84a7",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj', '2026-09-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "description": ""
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.Search/searchServices/srch-coe-ai-hub01-dev-eus-lmwrn/providers/Microsoft.Authorization/roleAssignments/5a3d09da-cea8-537c-ad1c-48e5d05cf413",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "5a3d09da-cea8-537c-ad1c-48e5d05cf413",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/7ca78c08-252a-4471-8644-bb5ff32d4ba0",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj', '2026-09-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "description": ""
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoeaihub01deveuslmwrn/providers/Microsoft.Authorization/roleAssignments/b11cefd5-5694-5dae-90fc-5dd1aa4858d6",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "b11cefd5-5694-5dae-90fc-5dd1aa4858d6",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj', '2026-09-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "description": ""
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj/capabilityHosts/caphostproj",
+      "type": "Microsoft.CognitiveServices/accounts/projects/capabilityHosts",
+      "name": "aif-coe-ai-hub01-dev-eus-lmwrn/msgpt-proj/caphostproj",
+      "apiVersion": "2026-09-01",
+      "properties": {
+        "capabilityHostKind": "Agents",
+        "storageConnections": [
+          "stcoeaihub01deveuslmwrn"
+        ],
+        "threadStorageConnections": [
+          "cosno-coe-ai-hub01-dev-eus-lmwrn"
+        ],
+        "vectorStoreConnections": [
+          "srch-coe-ai-hub01-dev-eus-lmwrn"
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-dev-eus/providers/Microsoft.Authorization/roleAssignments/63fd97bc-412b-52db-92ff-f68e3d9df3b7",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "63fd97bc-412b-52db-92ff-f68e3d9df3b7",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/3913510d-42f4-4e42-8a64-420c390055eb",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj', '2026-09-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "description": ""
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.HorizonDb/clusters/hdb-coe-msgpt-dev-eus-5743d",
+      "type": "Microsoft.HorizonDb/clusters",
+      "name": "hdb-coe-msgpt-dev-eus-5743d",
+      "apiVersion": "2026-10-01-preview",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "creationMode": "Create",
+        "postgreSqlVersion": "17",
+        "backup": {
+          "geoRedundancy": "Disabled",
+          "retentionDays": 7
+        },
+        "aiModelManagement": "Enabled",
+        "dataEncryption": {
+          "type": "SystemManaged"
+        },
+        "network": {
+          "publicAccess": "Disabled"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.HorizonDb/parameterGroups/hdb-coe-msgpt-dev-eus-5743d",
+      "type": "Microsoft.HorizonDb/parameterGroups",
+      "name": "hdb-coe-msgpt-dev-eus-5743d",
+      "apiVersion": "2026-10-01-preview",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "postgreSqlVersion": "17"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.HorizonDb/clusters/hdb-coe-msgpt-dev-eus-5743d/pools/defaultpool",
+      "type": "Microsoft.HorizonDb/clusters/pools",
+      "name": "hdb-coe-msgpt-dev-eus-5743d/defaultpool",
+      "apiVersion": "2026-10-01-preview",
+      "properties": {
+        "computeModel": {
+          "type": "Provisioned",
+          "computeProcessor": "AMD",
+          "computeGeneration": 1,
+          "vCores": 2
+        },
+        "highAvailability": {
+          "mode": "Disabled"
+        },
+        "nodeCount": 1,
+        "parameterGroup": {
+          "applyMethod": "Immediate",
+          "parameterGroupResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.HorizonDb/parameterGroups/hdb-coe-msgpt-dev-eus-5743d"
+        },
+        "scheduledMaintenance": {
+          "maintenanceManagementType": "System"
+        }
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.HorizonDb/clusters/hdb-coe-msgpt-dev-eus-5743d/authentications/microsoftEntra",
+      "type": "Microsoft.HorizonDb/clusters/authentications",
+      "name": "hdb-coe-msgpt-dev-eus-5743d/microsoftEntra",
+      "apiVersion": "2026-10-01-preview",
+      "properties": {
+        "state": "Enabled"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.HorizonDb/clusters/hdb-coe-msgpt-dev-eus-5743d/microsoftEntraAdministrators/00000000-0000-0000-0000-000000000502",
+      "type": "Microsoft.HorizonDb/clusters/microsoftEntraAdministrators",
+      "name": "hdb-coe-msgpt-dev-eus-5743d/00000000-0000-0000-0000-000000000502",
+      "apiVersion": "2026-10-01-preview",
+      "properties": {
+        "principalName": "grp-coe-msgpt-db-admins",
+        "principalType": "Group",
+        "tenantId": "00000000-0000-0000-0000-000000000001"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.HorizonDb/clusters/hdb-coe-msgpt-dev-eus-5743d/authentications/passwordMethod",
+      "type": "Microsoft.HorizonDb/clusters/authentications",
+      "name": "hdb-coe-msgpt-dev-eus-5743d/passwordMethod",
+      "apiVersion": "2026-10-01-preview",
+      "properties": {
+        "state": "Disabled"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Network/privateEndpoints/pe-hdb-coe-msgpt-dev-eus-5743d-rw",
+      "type": "Microsoft.Network/privateEndpoints",
+      "name": "pe-hdb-coe-msgpt-dev-eus-5743d-rw",
+      "apiVersion": "2025-05-01",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "subnet": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus/subnets/snet-pe-dev"
+        },
+        "privateLinkServiceConnections": [
+          {
+            "name": "rw",
+            "properties": {
+              "privateLinkServiceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.HorizonDb/clusters/hdb-coe-msgpt-dev-eus-5743d",
+              "groupIds": [
+                "hdb-coe-msgpt-dev-eus-5743d"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Network/privateEndpoints/pe-hdb-coe-msgpt-dev-eus-5743d-ro",
+      "type": "Microsoft.Network/privateEndpoints",
+      "name": "pe-hdb-coe-msgpt-dev-eus-5743d-ro",
+      "apiVersion": "2025-05-01",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "subnet": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-network-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-dev-eus/subnets/snet-pe-dev"
+        },
+        "privateLinkServiceConnections": [
+          {
+            "name": "ro",
+            "properties": {
+              "privateLinkServiceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.HorizonDb/clusters/hdb-coe-msgpt-dev-eus-5743d",
+              "groupIds": [
+                "defaultpool"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Network/privateEndpoints/pe-hdb-coe-msgpt-dev-eus-5743d-rw/privateDnsZoneGroups/default",
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "name": "pe-hdb-coe-msgpt-dev-eus-5743d-rw/default",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "horizondb",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.horizondb.azure.com"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Network/privateEndpoints/pe-hdb-coe-msgpt-dev-eus-5743d-ro/privateDnsZoneGroups/default",
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "name": "pe-hdb-coe-msgpt-dev-eus-5743d-ro/default",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "horizondb",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.horizondb.azure.com"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.ContainerRegistry/registries/crcoeplatformdeveus/providers/Microsoft.Authorization/roleAssignments/ad1ba1aa-390a-58ce-b84c-1eea17132eb9",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "ad1ba1aa-390a-58ce-b84c-1eea17132eb9",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/7f951dda-4ed3-4680-a7ca-43fe172d538d",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": ""
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-api-dev-eus",
+      "type": "Microsoft.App/containerApps",
+      "name": "ca-msgpt-api-dev-eus",
+      "apiVersion": "2026-01-01",
+      "location": "eastus",
+      "kind": "containerapps",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus": {}
+        }
+      },
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/msgpt-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "environmentId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-dev-eus",
+        "workloadProfileName": null,
+        "template": {
+          "containers": [
+            {
+              "name": "api",
+              "image": "[coalesce(tryGet(reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-api-dev-eus', '2026-07-01', 'full'), 'properties', 'template', 'containers', 0, 'image'), variables('containerAppEntries')[0].value.bootstrapImage)]",
+              "resources": {
+                "cpu": 0.5,
+                "memory": "1Gi"
+              },
+              "env": [
+                {
+                  "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+                  "value": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-dev-eus', '2020-02-02').ConnectionString]"
+                },
+                {
+                  "name": "APPLICATIONINSIGHTS_AUTHENTICATION_STRING",
+                  "value": "[format('Authorization=AAD;ClientId={0}', reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').clientId)]"
+                },
+                {
+                  "name": "AZURE_CLIENT_ID",
+                  "value": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').clientId]"
+                },
+                {
+                  "name": "AZURE_FOUNDRY_ENDPOINT",
+                  "value": "https://aif-coe-ai-hub01-dev-eus-lmwrn.cognitiveservices.azure.com/"
+                },
+                {
+                  "name": "AZURE_FOUNDRY_PROJECT_NAME",
+                  "value": "msgpt-proj"
+                },
+                {
+                  "name": "AZURE_STORAGE_BLOB_ENDPOINT",
+                  "value": ""
+                }
+              ]
+            }
+          ],
+          "terminationGracePeriodSeconds": null,
+          "initContainers": null,
+          "revisionSuffix": null,
+          "scale": {
+            "minReplicas": 0,
+            "maxReplicas": 2
+          },
+          "serviceBinds": null,
+          "volumes": null
+        },
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "dapr": null,
+          "identitySettings": null,
+          "ingress": {
+            "additionalPortMappings": null,
+            "allowInsecure": true,
+            "customDomains": null,
+            "corsPolicy": null,
+            "clientCertificateMode": "ignore",
+            "exposedPort": 0,
+            "external": false,
+            "ipSecurityRestrictions": null,
+            "targetPort": 8000,
+            "stickySessions": {
+              "affinity": "none"
+            },
+            "traffic": null,
+            "transport": "auto"
+          },
+          "service": null,
+          "maxInactiveRevisions": 0,
+          "registries": [
+            {
+              "server": "crcoeplatformdeveus.azurecr.io",
+              "identity": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus"
+            }
+          ],
+          "secrets": [],
+          "runtime": null
+        }
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').clientId]",
+    "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-dev-eus",
+    "keyVaultUri": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.KeyVault/vaults/kv-coemsgptdeveus5743d', '2026-02-01').vaultUri]",
+    "foundryProjectResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj",
+    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus",
+    "aiSearchServiceName": "srch-coe-ai-hub01-dev-eus-lmwrn",
+    "cosmosDbAccountName": "cosno-coe-ai-hub01-dev-eus-lmwrn",
+    "storageAccountName": "stcoemsgptdeveus5743d",
+    "foundryAccountName": "aif-coe-ai-hub01-dev-eus-lmwrn",
+    "workloadIdentityPrincipalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId]",
+    "keyVaultName": "kv-coemsgptdeveus5743d"
+  }
+}

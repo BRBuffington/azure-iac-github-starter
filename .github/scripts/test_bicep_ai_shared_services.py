@@ -6,6 +6,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 
@@ -204,7 +208,9 @@ def test_deployment_stack_deny_flag_contract() -> None:
 def test_bicep_best_practices_and_client_sanitization() -> None:
     bicep_files = sorted(SHARED_ROOT.rglob("*.bicep"))
     bicepparam_files = sorted(SHARED_ROOT.rglob("*.bicepparam"))
-    assert [p.name for p in (SHARED_ROOT / "modules").glob("*.bicep")] == ["spoke-subnets.bicep"]
+    assert sorted(p.name for p in (SHARED_ROOT / "modules").glob("*.bicep")) == [
+        "horizondb.bicep", "spoke-subnets.bicep",
+    ]
 
     non_null_bang_re = re.compile(r"[A-Za-z0-9_\])]\!(?=[.\s\],)])")
     for bf in bicep_files:
@@ -300,7 +306,121 @@ def test_cidr_guard_checks_vnet_after_and_nested_delta() -> None:
     assert guard.evaluate_whatif(json.dumps(payload), reserved_cidrs=("not-a-cidr",))["error"] == "invalid_cidr_config"
 
 
+HORIZON_DNS_ZONE = "privatelink.horizondb.azure.com"
+HORIZON_CLUSTER_TYPE = "Microsoft.HorizonDb/clusters"
+
+
+def _bicep_cli() -> str:
+    binary = Path.home() / ".azure" / "bin" / "bicep"
+    for item in (binary, binary.with_suffix(".exe")):
+        if item.is_file():
+            return str(item)
+    found = shutil.which("bicep")
+    assert found, "Install Bicep CLI 0.49.2 to run offline snapshot tests"
+    return found
+
+
+def _snapshot(
+    root: Path,
+    name: str,
+    resource_group: str | None,
+    *,
+    edit: Callable[[str], str] | None = None,
+    failure: str | None = None,
+) -> list[dict]:
+    validate = edit is None
+    location = "eastus2" if "-eus2-" in name else "eastus"
+    subscription_suffix = "103" if name.endswith("-prd") else "101"
+    group_args = ["--resource-group", resource_group] if resource_group else []
+    with tempfile.TemporaryDirectory(prefix="bicep-snapshot-") as temp:
+        stamp = Path(temp) / root.name
+        shutil.copytree(root, stamp, ignore=shutil.ignore_patterns("tests", "scripts", "README.md"))
+        params = stamp / "configs" / f"{name}.bicepparam"
+        snapshot = params.with_suffix(".snapshot.json")
+        if edit is None:
+            shutil.copyfile(root / "tests" / snapshot.name, snapshot)
+        else:
+            params.write_text(edit(params.read_text(encoding="utf-8")), encoding="utf-8")
+        process = subprocess.run(
+            [
+                _bicep_cli(), "snapshot", str(params), "--mode", "Validate" if validate else "Overwrite",
+                "--deployment-name", name, "--subscription-id", f"00000000-0000-0000-0000-000000000{subscription_suffix}",
+                *group_args, "--location", location,
+                "--tenant-id", "00000000-0000-0000-0000-000000000001",
+            ],
+            capture_output=True, text=True, timeout=120,
+        )
+        output = process.stdout + process.stderr
+        if failure is not None:
+            assert process.returncode == 1 and failure in output, output
+            assert not snapshot.exists(), "Invalid input must not yield a snapshot"
+            return []
+        assert process.returncode == 0 and not process.stderr.strip(), output
+        payload = json.loads(snapshot.read_text(encoding="utf-8"))
+        assert not payload["diagnostics"], payload["diagnostics"]
+        return payload["predictedResources"]
+
+
+def test_shared_horizondb_is_off_in_existing_platform_snapshots() -> None:
+    for location, env in (("eus", "dev"), ("eus2", "dev"), ("eus2", "prd")):
+        resources = _snapshot(SHARED_ROOT, f"platform-{location}-{env}", f"rg-coe-ai-platform-{env}-{location}")
+        assert not any(row["type"].startswith("Microsoft.HorizonDb/") for row in resources)
+
+
+def test_shared_horizondb_opt_in_and_network_guard() -> None:
+    opt_in = """
+param horizonDb = {
+  principalObjectId: '00000000-0000-0000-0000-000000000502'
+  principalName: 'example-db-admins'
+  principalType: 'Group'
+  highAvailabilityMode: 'AnyZone'
+  nodeCount: 2
+}
+"""
+    dns_zone_id = (
+        "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2"
+        f"/providers/Microsoft.Network/privateDnsZones/{HORIZON_DNS_ZONE}"
+    )
+
+    def with_dns(text: str) -> str:
+        return text.replace(
+            "param network = {", f"param network = {{\n  horizonDbPrivateDnsZoneResourceId: '{dns_zone_id}'"
+        )
+
+    def enabled(text: str) -> str:
+        return with_dns(text).replace("../resources.bicep", "../main.bicep").replace(
+            "param enableStatefulDeleteLocks = false", "param enableStatefulDeleteLocks = true"
+        ) + opt_in
+
+    name, rg = "platform-eus-dev", "rg-coe-ai-platform-dev-eus"
+    resources = _snapshot(SHARED_ROOT, name, None, edit=enabled)
+    (cluster,) = (r for r in resources if r["type"] == HORIZON_CLUSTER_TYPE)
+    assert cluster["properties"]["network"] == {"publicAccess": "Disabled"}
+    assert cluster["properties"]["postgreSqlVersion"] == "17"
+    (pool,) = (r for r in resources if r["type"] == f"{HORIZON_CLUSTER_TYPE}/pools")
+    assert pool["properties"]["nodeCount"] == 2
+    assert pool["properties"]["highAvailability"]["mode"] == "AnyZone"
+    pe_names = {f"pe-{cluster['name']}-{kind}" for kind in ("rw", "ro")}
+    assert pe_names <= {r["name"] for r in resources if r["type"] == "Microsoft.Network/privateEndpoints"}
+    dns_groups = [
+        r for r in resources if r["type"] == "Microsoft.Network/privateEndpoints/privateDnsZoneGroups"
+        and r["name"].split("/")[0] in pe_names
+    ]
+    assert len(dns_groups) == 2
+    assert all(r["properties"]["privateDnsZoneConfigs"][0]["properties"]["privateDnsZoneId"] == dns_zone_id for r in dns_groups)
+    (lock,) = (r for r in resources if r["type"] == "Microsoft.Authorization/locks" and r["id"].startswith(cluster["id"] + "/"))
+    assert lock["properties"]["level"] == "CanNotDelete"
+
+    _snapshot(SHARED_ROOT, name, rg, edit=lambda text: text + opt_in, failure="network.horizonDbPrivateDnsZoneResourceId")
+    _snapshot(
+        SHARED_ROOT, name, None, edit=lambda text: enabled(text).replace("nodeCount: 2", "nodeCount: 1"),
+        failure="nodeCount >= 2",
+    )
+
+
 def main() -> None:
+    test_shared_horizondb_is_off_in_existing_platform_snapshots()
+    test_shared_horizondb_opt_in_and_network_guard()
     test_eastus_platform_reuses_connectivity_subnets_and_global_dns()
     test_cidr_guard_checks_vnet_after_and_nested_delta()
     test_whatif_guard_blocks_parent_vnet_modifications_and_counts_unsupported()

@@ -6,11 +6,14 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import ModuleType
+
+from test_bicep_ai_shared_services import HORIZON_CLUSTER_TYPE, HORIZON_DNS_ZONE, _bicep_cli, _snapshot
 
 REPO = Path(__file__).resolve().parents[2]
 STAMP_ROOT = REPO / "examples" / "bicep-ai-workload-stamp"
@@ -350,6 +353,7 @@ def test_bicep_mcp_best_practices_and_elegance_contracts() -> None:
     deploy_text = (STAMP_ROOT / "scripts" / "deploy-stack.sh").read_text(encoding="utf-8")
     assert "# ====" not in deploy_text
     assert sorted(p.name for p in (STAMP_ROOT / "modules").glob("*.bicep")) == [
+        "horizondb.bicep",
         "hub-project-slice.bicep",
         "spoke-subnets.bicep",
     ]
@@ -592,7 +596,87 @@ def test_workload_cidr_cli_reads_both_file_formats_and_fails_closed() -> None:
         assert invoke(root / "missing.txt", "10.240.16.0/24")["error"] == "invalid_cidr_config"
 
 
+def test_existing_workload_snapshots_keep_postgres_selection() -> None:
+    for location, env in (("eus", "dev"), ("eus2", "dev"), ("eus2", "prd")):
+        resources = _snapshot(STAMP_ROOT, f"cred-{location}-{env}", f"rg-coe-credentialing-{env}-{location}")
+        versions = [r["properties"]["version"] for r in resources if r["type"] == "Microsoft.DBforPostgreSQL/flexibleServers"]
+        assert versions == ([] if (location, env) == ("eus2", "dev") else ["18"])
+        assert not any(r["type"].startswith("Microsoft.HorizonDb/") for r in resources)
+
+
+def test_workload_horizondb_snapshot_proves_private_link_contract() -> None:
+    resources = _snapshot(STAMP_ROOT, "msgpt-horizondb-eus-dev", "rg-coe-msgpt-dev-eus")
+    (cluster,) = (r for r in resources if r["type"] == HORIZON_CLUSTER_TYPE)
+    assert cluster["apiVersion"] == "2026-10-01-preview"
+    assert cluster["properties"]["network"] == {"publicAccess": "Disabled"}
+    assert cluster["properties"]["postgreSqlVersion"] == "17"
+    assert not any(r["type"] == "Microsoft.DBforPostgreSQL/flexibleServers" for r in resources)
+
+    (pool,) = (r for r in resources if r["type"] == f"{HORIZON_CLUSTER_TYPE}/pools")
+    assert pool["name"] == f"{cluster['name']}/defaultpool"
+    assert pool["properties"]["nodeCount"] == 1
+    (group,) = (r for r in resources if r["type"] == "Microsoft.HorizonDb/parameterGroups")
+    assert pool["properties"]["parameterGroup"] == {"applyMethod": "Immediate", "parameterGroupResourceId": group["id"]}
+    (admin,) = (r for r in resources if r["type"] == f"{HORIZON_CLUSTER_TYPE}/microsoftEntraAdministrators")
+    assert admin["name"] == f"{cluster['name']}/00000000-0000-0000-0000-000000000502"
+    assert admin["properties"]["principalType"] == "Group"
+    assert {
+        r["name"].split("/")[-1]: r["properties"]["state"]
+        for r in resources if r["type"] == f"{HORIZON_CLUSTER_TYPE}/authentications"
+    } == {"microsoftEntra": "Enabled", "passwordMethod": "Disabled"}
+
+    for kind, target in (("rw", cluster["name"]), ("ro", "defaultpool")):
+        pe_name = f"pe-{cluster['name']}-{kind}"
+        (pe,) = (r for r in resources if r["type"] == "Microsoft.Network/privateEndpoints" and r["name"] == pe_name)
+        (connection,) = pe["properties"]["privateLinkServiceConnections"]
+        assert connection["properties"]["privateLinkServiceId"] == cluster["id"]
+        assert connection["properties"]["groupIds"] == [target]
+        (dns,) = (r for r in resources if r["type"] == "Microsoft.Network/privateEndpoints/privateDnsZoneGroups"
+                  and r["id"].startswith(pe["id"] + "/"))
+        (zone,) = dns["properties"]["privateDnsZoneConfigs"]
+        assert zone["properties"]["privateDnsZoneId"].endswith(f"/privateDnsZones/{HORIZON_DNS_ZONE}")
+
+    # The flattened snapshot doesn't retain ARM dependencies; verify the PE loop's compiled dependency too.
+    result = subprocess.run(
+        [_bicep_cli(), "build", str(STAMP_ROOT / "modules/horizondb.bicep"), "--stdout"],
+        capture_output=True, text=True, check=True, timeout=120,
+    )
+    assert not result.stderr.strip(), result.stderr
+    template = json.loads(result.stdout)
+    assert "defaultPool" in template["resources"]["endpoints"]["dependsOn"]
+
+
+def test_workload_horizondb_guards_fail_closed() -> None:
+    name, rg = "msgpt-horizondb-eus-dev", "rg-coe-msgpt-dev-eus"
+    for mode in ("ZoneRedundant", "AnyZone"):
+        _snapshot(
+            STAMP_ROOT, name, rg,
+            edit=lambda text: text.replace("enableReadOnlyPrivateEndpoint: true", f"highAvailabilityMode: '{mode}'\n  nodeCount: 1"),
+            failure="nodeCount >= 2",
+        )
+    _snapshot(
+        STAMP_ROOT, name, rg,
+        edit=lambda text: re.sub(r"(?m)^  horizonDbPrivateDnsZoneResourceId: .*\n", "", text),
+        failure="network.horizonDbPrivateDnsZoneResourceId",
+    )
+    _snapshot(
+        STAMP_ROOT, name, rg,
+        edit=lambda text: text.replace("privateEndpointSubnetResourceId: platform.peSubnetId", "privateEndpointSubnetResourceId: ' '"),
+        failure="Enabling horizonDb requires network.privateEndpointSubnetResourceId",
+    )
+    cred = (STAMP_ROOT / "configs/cred-eus-dev.bicepparam").read_text(encoding="utf-8")
+    postgres = re.search(r"(?ms)^param postgres = \{.*?^\}", cred)
+    assert postgres is not None
+    _snapshot(
+        STAMP_ROOT, name, rg, edit=lambda text: f"{text}\n{postgres.group()}\n",
+        failure="Enable either postgres or horizonDb, not both.",
+    )
+
+
 def main() -> None:
+    test_existing_workload_snapshots_keep_postgres_selection()
+    test_workload_horizondb_snapshot_proves_private_link_contract()
+    test_workload_horizondb_guards_fail_closed()
     test_eastus_workload_spoke_consumption_hub_and_postgres()
     test_workload_aca_logs_route_to_the_shared_workspace_without_keys()
     test_workload_cidr_cli_reads_both_file_formats_and_fails_closed()

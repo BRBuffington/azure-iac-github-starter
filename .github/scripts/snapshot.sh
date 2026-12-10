@@ -78,20 +78,32 @@ for stamp in "${stamp_roots[@]}"; do
     work="$tmp_root/$stamp_name-$count"
     cp -R "$stamp" "$work"
     generated="$work/configs/$name.snapshot.json"
-    env -i \
-      "PATH=$PATH" \
-      "HOME=$tmp_root/home" \
-      "USERPROFILE=$tmp_root/home" \
-      "AZURE_CONFIG_DIR=$tmp_root/azure" \
-      "$bicep" snapshot --file "$work/configs/$name.bicepparam" \
-      --mode Overwrite --deployment-name "$name" \
-      --subscription-id "00000000-0000-0000-0000-000000000$subscription_suffix" \
-      --resource-group "$resource_group" --location "$location" \
-      --tenant-id 00000000-0000-0000-0000-000000000001
-    [[ -f "$generated" ]] || { echo "Bicep did not generate $generated" >&2; exit 1; }
     if [[ "$check" == true ]]; then
-      if ! diff -u "$tracked" "$generated"; then failed=1; fi
+      cp "$tracked" "$generated"
+      if ! env -i \
+        "PATH=$PATH" \
+        "HOME=$tmp_root/home" \
+        "USERPROFILE=$tmp_root/home" \
+        "AZURE_CONFIG_DIR=$tmp_root/azure" \
+        "$bicep" snapshot "$work/configs/$name.bicepparam" \
+        --mode Validate --deployment-name "$name" \
+        --subscription-id "00000000-0000-0000-0000-000000000$subscription_suffix" \
+        --resource-group "$resource_group" --location "$location" \
+        --tenant-id 00000000-0000-0000-0000-000000000001; then
+        failed=1
+      fi
     else
+      env -i \
+        "PATH=$PATH" \
+        "HOME=$tmp_root/home" \
+        "USERPROFILE=$tmp_root/home" \
+        "AZURE_CONFIG_DIR=$tmp_root/azure" \
+        "$bicep" snapshot "$work/configs/$name.bicepparam" \
+        --mode Overwrite --deployment-name "$name" \
+        --subscription-id "00000000-0000-0000-0000-000000000$subscription_suffix" \
+        --resource-group "$resource_group" --location "$location" \
+        --tenant-id 00000000-0000-0000-0000-000000000001
+      [[ -f "$generated" ]] || { echo "Bicep did not generate $generated" >&2; exit 1; }
       cp "$generated" "$tracked"
     fi
     count=$((count + 1))

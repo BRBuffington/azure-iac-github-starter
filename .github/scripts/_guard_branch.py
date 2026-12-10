@@ -144,7 +144,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def fetch_base_ref(repo: Path, base_ref: str) -> str | None:
+def fetch_base_ref(repo: Path, base_ref: str) -> tuple[str, str | None]:
     remotes = git(repo, "remote").stdout.splitlines()
     remote: str | None = None
     branch: str | None = None
@@ -153,11 +153,11 @@ def fetch_base_ref(repo: Path, base_ref: str) -> str | None:
         remote_ref = base_ref.removeprefix("refs/remotes/")
         remote, separator, branch = remote_ref.partition("/")
         if not separator or not remote or not branch:
-            return f"Cannot parse remote base ref {base_ref!r}; refusing stale checkout state."
+            return base_ref, f"Cannot parse remote base ref {base_ref!r}; refusing stale checkout state."
     elif "/" in base_ref and not base_ref.startswith(("refs/heads/", "refs/tags/")):
         remote, separator, branch = base_ref.partition("/")
         if not separator or not remote or not branch:
-            return f"Cannot parse remote base ref {base_ref!r}; refusing stale checkout state."
+            return base_ref, f"Cannot parse remote base ref {base_ref!r}; refusing stale checkout state."
     else:
         branch = base_ref.removeprefix("refs/heads/")
         if "origin" in remotes:
@@ -165,17 +165,17 @@ def fetch_base_ref(repo: Path, base_ref: str) -> str | None:
         elif len(remotes) == 1:
             remote = remotes[0]
         else:
-            return (
+            return base_ref, (
                 f"Cannot select a configured remote for local base ref {base_ref!r}; "
                 "refusing stale checkout state."
             )
 
     if remote is None or branch is None or not branch:
-        return f"Cannot parse base ref {base_ref!r}; refusing stale checkout state."
+        return base_ref, f"Cannot parse base ref {base_ref!r}; refusing stale checkout state."
 
     remote_url = git(repo, "remote", "get-url", remote, check=False)
     if remote_url.returncode != 0:
-        return f"silent-git-fetch-failure-stale-data: could not resolve remote {remote!r}."
+        return base_ref, f"silent-git-fetch-failure-stale-data: could not resolve remote {remote!r}."
     remote_value = remote_url.stdout.strip()
     local_remote = remote_value.lower().startswith("file://")
     if not local_remote:
@@ -213,7 +213,7 @@ def fetch_base_ref(repo: Path, base_ref: str) -> str | None:
         ]
     else:
         if not local_remote and agent_runtime:
-            return "Agent network Git requires safe-git.py; refusing raw network fetch"
+            return base_ref, "Agent network Git requires safe-git.py; refusing raw network fetch"
         command = [
             "git",
             "--no-pager",
@@ -240,10 +240,10 @@ def fetch_base_ref(repo: Path, base_ref: str) -> str | None:
             timeout=60,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return f"silent-git-fetch-failure-stale-data: could not fetch {remote}/{branch}."
+        return base_ref, f"silent-git-fetch-failure-stale-data: could not fetch {remote}/{branch}."
     if fetched.returncode != 0:
-        return f"silent-git-fetch-failure-stale-data: could not fetch {remote}/{branch}."
-    return None
+        return base_ref, f"silent-git-fetch-failure-stale-data: could not fetch {remote}/{branch}."
+    return f"refs/remotes/{remote}/{branch}", None
 
 
 def main() -> int:
@@ -263,8 +263,9 @@ def main() -> int:
 
     strict = args.apply or args.require_fresh_fetch
     offline = args.allow_offline_no_origin
+    effective_ref = args.base_ref
     if strict and not offline:
-        fetch_error = fetch_base_ref(repo, args.base_ref)
+        effective_ref, fetch_error = fetch_base_ref(repo, args.base_ref)
         if fetch_error is not None:
             return fail(
                 {"status": "fetch-failure", "base_ref": args.base_ref, "error": fetch_error},
@@ -278,7 +279,7 @@ def main() -> int:
                 "Shallow repository cannot prove transitive branch freshness; convert to a full clone before applying",
             )
 
-    base = git(repo, "rev-parse", "--verify", f"{args.base_ref}^{{commit}}", check=False)
+    base = git(repo, "rev-parse", "--verify", f"{effective_ref}^{{commit}}", check=False)
     if base.returncode != 0:
         payload = {"status": "missing-base-ref", "base_ref": args.base_ref}
         if strict and not offline:
@@ -288,14 +289,14 @@ def main() -> int:
         return 0
 
     if strict and not offline:
-        merge_base = git(repo, "merge-base", "HEAD", args.base_ref, check=False)
+        merge_base = git(repo, "merge-base", "HEAD", effective_ref, check=False)
         if merge_base.returncode != 0:
             return fail(
                 {"status": "incomplete-history", "base_ref": args.base_ref},
-                f"Cannot establish a common ancestor between HEAD and {args.base_ref!r}; refusing stale checkout state.",
+                f"Cannot establish a common ancestor between HEAD and {effective_ref!r}; refusing stale checkout state.",
             )
 
-    commits = git(repo, "rev-list", "--reverse", f"HEAD..{args.base_ref}").stdout.splitlines()
+    commits = git(repo, "rev-list", "--reverse", f"HEAD..{effective_ref}").stdout.splitlines()
     stale_commits: list[dict[str, object]] = []
     for commit in commits:
         paths = sorted(path for path in touched_paths(repo, commit) if is_dependency(path, closure))

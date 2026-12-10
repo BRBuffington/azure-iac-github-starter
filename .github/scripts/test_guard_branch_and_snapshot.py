@@ -263,6 +263,26 @@ class GuardBranchAndSnapshotTests(unittest.TestCase):
         self.assertEqual(payload["behind_commits"][0]["commit"], advanced_commit)
         self.assertEqual(git(clone, "rev-parse", "origin/main"), advanced_commit)
 
+    def test_apply_local_main_uses_fresh_remote_ref(self) -> None:
+        origin = self.repo("local-main-origin")
+        clone = self.root / "local-main-clone"
+        cloned = run(["git", "clone", str(origin), str(clone)], self.root)
+        self.assertEqual(cloned.returncode, 0, cloned.stderr)
+        git(clone, "checkout", "-b", "feature")
+
+        write(origin, "stack/main.bicep", "output upstream string = 'new'\n")
+        git(origin, "add", "stack/main.bicep")
+        git(origin, "commit", "-m", "advance upstream dependency")
+        advanced_commit = git(origin, "rev-parse", "HEAD")
+
+        self.assertNotEqual(git(clone, "rev-parse", "main"), advanced_commit)
+        result = invoke_guard(clone, "--apply", "--base-ref", "main")
+
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        payload = json.loads(result.stderr.splitlines()[-1])
+        self.assertEqual(payload["behind_commits"][0]["commit"], advanced_commit)
+        self.assertEqual(git(clone, "rev-parse", "origin/main"), advanced_commit)
+
     def test_agent_network_fetch_without_safe_git_fails_before_raw_git(self) -> None:
         spec = importlib.util.spec_from_file_location("guard_branch", GUARD)
         if spec is None or spec.loader is None:
@@ -290,8 +310,9 @@ class GuardBranchAndSnapshotTests(unittest.TestCase):
             mock.patch.object(guard, "git", side_effect=fake_git) as mocked_git,
             mock.patch.object(guard.subprocess, "run") as raw_run,
         ):
-            error = guard.fetch_base_ref(repo, "origin/main")
+            effective_ref, error = guard.fetch_base_ref(repo, "origin/main")
 
+        self.assertEqual(effective_ref, "origin/main")
         self.assertEqual(
             error, "Agent network Git requires safe-git.py; refusing raw network fetch"
         )
@@ -339,10 +360,23 @@ class GuardBranchAndSnapshotTests(unittest.TestCase):
             "#!/usr/bin/env bash\n"
             "set -euo pipefail\n"
             'args=("$@")\n'
+            "mode=\n"
             'for ((i=0; i<${#args[@]}; i++)); do\n'
-            '  [[ ${args[$i]} == --file ]] && file=${args[$((i + 1))]}\n'
+            '  if [[ ${args[$i]} == --file ]]; then echo "unexpected --file" >&2; exit 64; fi\n'
+            '  if [[ ${args[$i]} == --mode ]]; then mode=${args[$((i + 1))]-}; fi\n'
             "done\n"
-            'printf \'{"leak":"%s"}\\n\' "${LEAKED_TOKEN-unset}" > "${file%.bicepparam}.snapshot.json"\n',
+            '[[ ${args[0]-} == snapshot && ${args[1]-} == *.bicepparam ]] || exit 65\n'
+            'file=${args[1]}\n'
+            'snapshot=${file%.bicepparam}.snapshot.json\n'
+            "expected=$(printf '{\"leak\":\"%s\"}\\n' \"${LEAKED_TOKEN-unset}\")\n"
+            'if [[ $mode == Overwrite ]]; then\n'
+            "  printf '%s\\n' \"$expected\" > \"$snapshot\"\n"
+            'elif [[ $mode == Validate ]]; then\n'
+            '  [[ -f $snapshot ]] || exit 1\n'
+            '  [[ $(<"$snapshot") == "$expected" ]] || exit 1\n'
+            'else\n'
+            '  exit 66\n'
+            'fi\n',
             encoding="utf-8",
         )
         fake.chmod(0o755)
@@ -357,6 +391,10 @@ class GuardBranchAndSnapshotTests(unittest.TestCase):
         self.assertEqual(payload, {"leak": "unset"})
         checked = run([str(bash), str(SNAPSHOT), "--check", str(stamp)], ROOT, env=environment)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+        write(self.root, f"{stamp.name}/tests/{name}.snapshot.json", '{"wrong":true}\n')
+        mismatched = run([str(bash), str(SNAPSHOT), "--check", str(stamp)], ROOT, env=environment)
+        self.assertEqual(mismatched.returncode, 1, mismatched.stdout + mismatched.stderr)
 
 
 if __name__ == "__main__":

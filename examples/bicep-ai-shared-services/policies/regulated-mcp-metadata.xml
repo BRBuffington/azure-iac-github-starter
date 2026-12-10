@@ -1,0 +1,26 @@
+<policies>
+    <inbound>
+        <!-- Only this operation omits the parent API's caller validation and token exchange. -->
+        <choose>
+            <when condition="@(__REQUIRE_PRIVATE_ENDPOINT__ &amp;&amp; context.Request.PrivateEndpointConnection == null)">
+                <return-response><set-status code="403" reason="Private endpoint required" /></return-response>
+            </when>
+        </choose>
+        <return-response>
+            <set-status code="200" reason="OK" />
+            <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+            <set-body>@{
+                var url = context.Request.OriginalUrl;
+                return new JObject {
+                    ["resource"] = url.Scheme + "://" + url.Host + "/" + context.Api.Path.Trim('/'),
+                    ["authorization_servers"] = new JArray("https://login.microsoftonline.com/__TENANT_ID__/v2.0"),
+                    ["bearer_methods_supported"] = new JArray("header"),
+                    ["scopes_supported"] = new JArray("__CALLER_SCOPE__")
+                }.ToString(Newtonsoft.Json.Formatting.None);
+            }</set-body>
+        </return-response>
+    </inbound>
+    <backend />
+    <outbound />
+    <on-error />
+</policies>

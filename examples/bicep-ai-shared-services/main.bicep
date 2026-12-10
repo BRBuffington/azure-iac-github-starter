@@ -22,6 +22,7 @@ import {
   TelemetryExportSinkSpec
   SharedAcaEnvironmentSpec
   SharedNonAgentApimSpec
+  ContainerRegistryGovernanceSpec
   HorizonDbSpec
   SharedPlatformOutputs
 } from './types.bicep'
@@ -73,6 +74,9 @@ param network SharedNetworkFoundationRefs
 @description('Append a deterministic 5-character hash suffix to the shared Container Registry name.')
 param useDeterministicRegistryHash bool = false
 
+@description('Optional ACR repository governance and OIDC publishers. Legacy registry permissions are preserved by default.')
+param containerRegistryGovernance ContainerRegistryGovernanceSpec = {}
+
 @description('Enable stateful CanNotDelete resource locks.')
 param enableStatefulDeleteLocks bool = (environmentName == 'prd')
 
@@ -110,7 +114,7 @@ param sharedAcaEnvironment SharedAcaEnvironmentSpec = {
   zoneRedundant: (environmentName == 'prd')
 }
 
-@description('Optional shared API Management gateway strictly for multi-consumer non-agent REST APIs.')
+@description('Optional shared API Management gateway for non-agent REST APIs and private regulated MCP endpoints.')
 param nonAgentApim SharedNonAgentApimSpec?
 
 @description('Optional private-only Azure HorizonDB cluster (null = disabled).')
@@ -181,6 +185,7 @@ module platform './resources.bicep' = {
     modifiedBy: modifiedBy
     network: network
     useDeterministicRegistryHash: useDeterministicRegistryHash
+    containerRegistryGovernance: containerRegistryGovernance
     enableStatefulDeleteLocks: enableStatefulDeleteLocks
     logRetentionInDays: logRetentionInDays
     logDailyQuotaGb: logDailyQuotaGb

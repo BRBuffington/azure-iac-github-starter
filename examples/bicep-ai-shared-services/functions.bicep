@@ -92,3 +92,78 @@ func buildSharedSpokeRefs(spokeSubscriptionId string, orgPrefix string, environm
   apimSubnetId: '/subscriptions/${spokeSubscriptionId}/resourceGroups/rg-${orgPrefix}-network-${environmentName}-${resolveRegionShort(location, '')}/providers/Microsoft.Network/virtualNetworks/vnet-${orgPrefix}-spoke-${environmentName}-${resolveRegionShort(location, '')}/subnets/snet-apim-${environmentName}'
 }
 #restore-diagnostics no-hardcoded-env-urls
+
+@export()
+func containsOnlyCharacters(value string, allowed string) bool =>
+  !empty(value) && empty(reduce(
+    range(0, length(allowed)),
+    value,
+    (rest, index) => replace(rest, substring(allowed, index, 1), '')
+  ))
+
+var lowerAlphaNumeric = 'abcdefghijklmnopqrstuvwxyz0123456789'
+
+@export()
+@description('Restricts all data actions of the ACR Repository Reader/Writer role to exact repository names.')
+func acrRepositoryCondition(repositories string[]) string =>
+  join(
+    map(
+      repositories,
+      repo =>
+        containsOnlyCharacters(repo, '${lowerAlphaNumeric}._-/')
+          ? '(@Request[Microsoft.ContainerRegistry/registries/repositories:name] StringEqualsIgnoreCase \'${repo}\')'
+          : fail('ACR repository names must contain only lower-case letters, digits, periods, underscores, hyphens or slashes.')
+    ),
+    ' OR '
+  )
+
+@export()
+func acrPublisherSubject(organization string, repository string) string =>
+  containsOnlyCharacters(toLower(organization), '${lowerAlphaNumeric}-') && containsOnlyCharacters(
+      toLower(repository),
+      '${lowerAlphaNumeric}._-'
+    )
+    ? 'repo:${organization}/${repository}:environment:acr-publish'
+    : fail('Supply a GitHub organization and repository name without an OIDC subject, ref or path.')
+
+@export()
+func xmlEscape(value string) string =>
+  replace(
+    replace(replace(replace(replace(value, '&', '&amp;'), '<', '&lt;'), '>', '&gt;'), '"', '&quot;'),
+    '\'',
+    '&apos;'
+  )
+
+@export()
+func mcpHttpsUrl(value string) string =>
+  startsWith(value, 'https://') && !empty(split(value, '/')[?2] ?? '') && !contains(value, '?') && !contains(value, '#') && !contains(
+      value,
+      '{{'
+    ) && !contains(value, '@')
+    ? value
+    : fail('Regulated MCP upstream URLs must be literal HTTPS endpoints without a query or fragment.')
+
+@export()
+func mcpEntraAudience(value string) string =>
+  containsOnlyCharacters(toLower(value), '${lowerAlphaNumeric}:/._-')
+    ? value
+    : fail('Supply a literal Microsoft Entra application audience for the regulated MCP API.')
+
+// Key Vault URI allowlist: validate the supplied secret destination without a live environment lookup.
+#disable-next-line no-hardcoded-env-urls
+var vaultDnsSuffixes = ['.vault.azure.net', '.vault.usgovcloudapi.net', '.vault.azure.cn']
+
+func isVersionlessKeyVaultSecret(parts string[]) bool =>
+  length(parts) == 5 && parts[?3] == 'secrets' && containsOnlyCharacters(
+    toLower(parts[?4] ?? ''),
+    '${lowerAlphaNumeric}-'
+  ) && containsOnlyCharacters(toLower(parts[?2] ?? ''), '${lowerAlphaNumeric}.-') && !empty(filter(
+    vaultDnsSuffixes,
+    suffix => endsWith(toLower(parts[?2] ?? ''), suffix)
+  ))
+
+@export()
+func versionlessKeyVaultSecretUri(value string) string =>
+  isVersionlessKeyVaultSecret(split(value, '/'))
+    ? mcpHttpsUrl(value)
+    : fail('Supply a versionless Key Vault secret URI for the MCP OAuth Basic credential.')

@@ -15,7 +15,138 @@ Production-ready Azure Bicep reference for **Domain 1 (`RG #2`) — Shared AI Pl
 4. **Centralized Shared ACA Environment (Default) & Optional Shared APIM:**
    - Standardizes on one internal Workload-Profiles Container Apps Environment per tier (`sharedAcaEnvironment` enabled in `configs/platform-eus2-*.bicepparam`, `zoneRedundant: true` in `prd`, optional `dedicatedProfiles` for Envelope 4 Performance isolation) so thin use-case slices deploy apps without burning extra delegated subnets; dedicated-stamp callers can still set `sharedAcaEnvironment = null`.
    - Uses `azure-monitor` with Azure Monitor diagnostic settings to route `ContainerAppConsoleLogs`, `ContainerAppSystemLogs`, and supported platform metrics to the shared workspace without fetching its keys. For existing environments, follow the [Azure Monitor migration guidance](https://learn.microsoft.com/azure/container-apps/migrate-logs-azure-monitor) and update any queries or alerts that use the old `_CL` tables.
-   - `nonAgentApim` (`null` by default) fronts model-only Gateway Hubs (`explicitSharedAiGatewayUrl`) or multi-consumer non-agent REST APIs while Foundry Agent runtimes connect directly to regional Agent Hubs.
+   - `nonAgentApim` (`null` by default) fronts model-only Gateway Hubs (`explicitSharedAiGatewayUrl`) or multi-consumer REST/regulated MCP APIs while Foundry Agent runtimes connect directly to regional Agent Hubs.
+
+## Opt-in ACR repository permissions and publishers
+
+Leave `containerRegistryGovernance` unset to preserve `LegacyRegistryPermissions`
+and the existing cross-resource-group `AcrPull` contract. To stage strictly
+repository-scoped grants, add a block like this to either entry point's parameters:
+
+```bicep
+param containerRegistryGovernance = {
+  roleAssignmentMode: 'LegacyRegistryPermissions' // Switch only after staging and review.
+  repositoryBindings: [
+    {
+      principalId: '00000000-0000-0000-0000-000000000502'
+      access: 'pull'
+      repositories: ['coe/regulated-mcp']
+    }
+  ]
+  oidcPublishers: {
+    'coe/regulated-mcp': {
+      githubOrganization: 'coe'
+      githubRepository: 'regulated-mcp'
+    }
+  }
+}
+```
+
+- **Migrate before switching:** `AbacRepositoryPermissions` ignores legacy
+  `AcrPull`, `AcrPush`, and `AcrDelete` assignments. Inventory all existing
+  workloads and ACR Task identities. Stage Container Registry Repository Reader
+  for pulls or Writer for pushes at the registry, conditioned to their exact
+  repositories. If an identity legitimately requires deletion or catalog listing,
+  review Repository Contributor or Catalog Lister separately; this stamp never
+  grants either. Tasks that relied on implicit registry access must use an explicit
+  managed identity. Do not switch while a workload stamp only declares `AcrPull`.
+  Keep legacy assignments during the rollback window. Rehearse the migration,
+  switch in a separate approved deployment, refresh clients' cached credentials,
+  and verify allowed pulls and pushes and denied access to an unrelated repo.
+  If needed, restore `LegacyRegistryPermissions` through reviewed CD and refresh
+  credentials again. See the [ACR migration guide](https://learn.microsoft.com/azure/container-registry/container-registry-rbac-abac-repository-permissions).
+- Publishers receive Repository Writer on exactly one ACR repository each, with
+  no registry-wide role. Use a job on a runner with Private Link reachability and
+  private DNS, `id-token: write`, and the protected `acr-publish` GitHub Environment
+  (approved branches/tags and independent reviewers). The federated subject is
+  `repo:<org>/<repo>:environment:acr-publish`; branch and PR subjects are not accepted.
+  Find the UAMI by its `AcrRepository` tag. Supply its client ID as a workflow variable and promote immutable `@sha256:`
+  image digests in runtime deployments, not mutable tags.
+
+## Optional private regulated MCP gateway
+
+1. **Connect privately first.** StandardV2 is the default when `nonAgentApim` is set.
+   Give it a dedicated `snet-apim` (`network.apimSubnetResourceId`, delegated to
+   `Microsoft.Web/serverFarms`, same region/subscription, /27 or larger) for outbound
+   integration. Inbound Private Link uses the separate PE subnet and
+   `network.apimPrivateDnsZoneResourceId` (`privatelink.azure-api.net`). For a new
+   StandardV2 gateway, deploy once with `bootstrapPrivateEndpoint: true` and no APIs.
+   After the endpoint is approved and clients resolve the gateway through the private
+   IP, set `bootstrapPrivateEndpoint: false` (the default) to disable public access.
+   Prefer the default `azure-api.net` gateway hostname with private resolution for
+   clients. A StandardV2 custom gateway hostname must also be publicly resolvable;
+   use split-horizon DNS and a matching TLS certificate, not a private-only vanity name.
+   For private VNet injection or availability zones, use `sku: 'PremiumV2'` on a new
+   gateway in a supported region, delegate the subnet to `Microsoft.ApiManagement/service`,
+   and resolve the gateway hostname to the injected private VIP. PremiumV2 injection
+   does not use this stamp's StandardV2 PE bootstrap. Its injected gateway has no
+   public ingress; the `publicNetworkAccess` switch applies to Private Link.
+   See [Private Link](https://learn.microsoft.com/azure/api-management/private-endpoint)
+   and [outbound integration](https://learn.microsoft.com/azure/api-management/integrate-vnet-outbound).
+
+   **Existing StandardV2 gateways:** With no regulated APIs or bootstrap, omit
+   `virtualNetworkType` or keep `None` to retain the existing public gateway without
+   adding subnets or Private Link. To migrate, leave `regulatedMcpApis` empty, set
+   `virtualNetworkType: 'External'`, and bootstrap Private Link as above. Confirm
+   existing callers can reach the private gateway before disabling public access
+   and adding regulated APIs.
+2. **Prove egress and provision secrets separately.** Associate the APIM subnet with
+   the spoke UDR to the hub firewall. Allow only required TCP/443 destinations for
+   the connector's distinct token and API hosts and Azure dependencies (including
+   Entra and Key Vault), plus DNS to the approved resolver. Verify in firewall logs
+   that both token and API traffic use the approved route and cannot bypass it before
+   publishing. If the selected SKU/network configuration cannot enforce the path to
+   a public upstream, use a private connector with firewall-governed egress instead.
+   In a prior reviewed deployment, grant the gateway's system-assigned identity
+   `Key Vault Secrets User` on the dedicated connector vault or approved narrow scope
+   and allow RBAC to propagate. Verify APIM supports and can reach the vault with the
+   selected network configuration, including named-value refresh. Store the OAuth
+   Basic credential in Key Vault (form-encode the client ID and secret separately,
+   join with `:`, then Base64 encode). Never place it in parameters, logs, or policy XML.
+3. **Publish the API only after those checks pass.** For example, set the following
+   in the platform parameters. Use a separate Entra app audience and assign the
+   `Mcp.Invoke` application role only to approved caller principals. A caller
+   authentication failure returns `401` with a `WWW-Authenticate` challenge that
+   links to `/<api-path>/.well-known/oauth-protected-resource`. That `GET` returns
+   RFC 9728 metadata without a token or an upstream call, but is reachable only
+   over the private gateway. Use `https://<gateway-host>/<api-path>` as the MCP
+   resource and the advertised `/.default` scope to request an Entra app token.
+
+   ```bicep
+   param nonAgentApim = {
+     publisherEmail: 'api-ops@example.org'
+     publisherName: 'AI Platform Operations'
+     regulatedMcpApis: {
+       'regulated-mcp': {
+         callerAudience: '00000000-0000-0000-0000-000000000503'
+         oauthTokenUrl: 'https://auth.example.org/oauth/token'
+         backendApiUrl: 'https://api.example.org/api/mcp'
+         oauthBasicCredentialSecretUri: 'https://coe-connector.vault.azure.net/secrets/connector-oauth-basic'
+       }
+     }
+   }
+   ```
+
+   The [policy](policies/regulated-mcp.xml) validates tenant, audience and role on
+   inbound Entra JWTs, without an APIM subscription key. It discards the caller
+   token and checks the Private Link connection on StandardV2 as defense in depth.
+   It uses the versionless Key Vault named value only for a separate OAuth
+   client-credentials token request, and presents the resulting bearer only to
+   the backend. MCP Streamable HTTP (`POST`, `GET`, `DELETE`) is passed through
+   without rewriting JSON-RPC payloads or `tools/list` schemas. Query strings are
+   rejected; keep sensitive data out of URLs and headers. The API policy intentionally
+   does not inherit transforms or trace policies; review any added global controls.
+4. **Use metrics, not traffic capture.** Azure Monitor exports platform metrics
+   only. APIM diagnostics for Azure Monitor and, if `applicationInsightsLoggerName`
+   selects a pre-provisioned managed-identity logger, Application Insights use zero
+   sampling, no always-log-errors override, zero request/response body bytes,
+   no captured headers or client IP, and `Hide` for `*` query parameters. The REST
+   contract documents named parameters, not wildcard matching guarantees; `*` is
+   defense in depth, not a basis for enabling traffic logs. Remove any existing
+   API-level diagnostics overrides or other content sinks and restrict request tracing,
+   policy edits, and named-value access. With synthetic data, verify denied public
+   requests and invalid caller tokens, unchanged `tools/list` results, bearer-token
+   separation, and no canary values in logs before routing regulated traffic.
 
 ## Dual Deployment Entrypoints
 

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -126,6 +127,8 @@ def test_production_snapshot_enforces_acr_arm_auth_telemetry_export_and_split_rg
     locks = by_type.get("Microsoft.Authorization/locks", [])
     assert len(locks) >= 3
     assert "Microsoft.ApiManagement/service" not in by_type
+    assert not any(row["id"].startswith(acr["id"] + "/") for row in by_type.get("Microsoft.Authorization/roleAssignments", []))
+    assert "Microsoft.ManagedIdentity/userAssignedIdentities" not in by_type
 
     cae = by_type["Microsoft.App/managedEnvironments"][0]
     assert cae["name"] == "cae-coe-ai-platform-prd-eus2"
@@ -247,7 +250,10 @@ def test_bicep_best_practices_and_client_sanitization() -> None:
         if p.is_file() and p.suffix != ".pyc" and "__pycache__" not in p.parts
     ]
     lowered = "\n".join(p.read_text(encoding="utf-8") for p in tracked_files).casefold()
-    for bad in ("med" + "star", "fu" + "ria", "over" + "lord", "10.116."):
+    for bad in (
+        "med" + "star", "fu" + "ria", "over" + "lord", "10.116.", "health" + "stream",
+        "verity" + "stream", "credential" + "stream", "med" + "ici", "na" + "than", "mi" + "2",
+    ):
         assert bad not in lowered, f"Forbidden customer identifier leaked: {bad}"
 
     shared_only = "\n".join(
@@ -467,7 +473,238 @@ param horizonDb = {
     _assert_horizondb_uses_carved_pe_subnet(SHARED_ROOT, resources, "snet-pe-ai-platform-dev", "10.240.12.0/27")
 
 
+PLATFORM = "platform-eus-dev"
+PLATFORM_RG = "rg-coe-ai-platform-dev-eus"
+
+
+def test_acr_repository_grants_oidc_and_mode_migration() -> None:
+    config = """
+param containerRegistryGovernance = {
+  roleAssignmentMode: 'AbacRepositoryPermissions'
+  repositoryBindings: [
+    { principalId: '00000000-0000-0000-0000-000000000502', access: 'pull', repositories: ['coe/regulated-mcp', 'coe/base'] }
+    { principalId: '00000000-0000-0000-0000-000000000503', access: 'push', repositories: ['coe/external-saas-connector'] }
+  ]
+  oidcPublishers: {
+    'coe/regulated-mcp': { githubOrganization: 'coe', githubRepository: 'regulated-mcp' }
+  }
+}
+"""
+    reader = "b93aa761-3e63-49ed-ac28-beffa264f7ac"
+    writer = "2a1e307c-b015-4ebd-883e-5b7698a07328"
+    for mode in ("AbacRepositoryPermissions", "LegacyRegistryPermissions"):
+        rows = _snapshot(
+            SHARED_ROOT, PLATFORM, None,
+            edit=lambda text: text.replace("../resources.bicep", "../main.bicep")
+            + config.replace("AbacRepositoryPermissions", mode),
+        )
+        registry, = (r for r in rows if r["type"] == "Microsoft.ContainerRegistry/registries")
+        assert registry["properties"]["roleAssignmentMode"] == mode
+        assert registry["properties"]["policies"]["azureADAuthenticationAsArmPolicy"]["status"] == "enabled"
+        grants = [r for r in rows if r["type"] == "Microsoft.Authorization/roleAssignments"
+                  and r["id"].startswith(registry["id"] + "/")]
+        assert len(grants) == 3
+        expected = {(reader, ("coe/regulated-mcp", "coe/base")), (writer, ("coe/external-saas-connector",)),
+                    (writer, ("coe/regulated-mcp",))}
+        actual = set()
+        condition = re.compile(
+            r"\(@Request\[Microsoft\.ContainerRegistry/registries/repositories:name\] "
+            r"StringEqualsIgnoreCase '([a-z0-9/._-]+)'\)"
+        )
+        for grant in grants:
+            assert grant["id"].startswith(registry["id"] + "/providers/Microsoft.Authorization/roleAssignments/")
+            props = grant["properties"]
+            assert props["principalType"] == "ServicePrincipal" and props["conditionVersion"] == "2.0"
+            terms = props["condition"].split(" OR ")
+            assert all(condition.fullmatch(term) for term in terms), terms
+            actual.add((props["roleDefinitionId"].rsplit("/", 1)[-1], tuple(condition.findall(props["condition"]))))
+        assert actual == expected
+        identity, = (r for r in rows if r["type"] == "Microsoft.ManagedIdentity/userAssignedIdentities")
+        credential, = (r for r in rows if r["type"].endswith("/federatedIdentityCredentials"))
+        assert credential["id"].startswith(identity["id"] + "/")
+        assert credential["properties"] == {
+            "issuer": "https://token.actions.githubusercontent.com",
+            "audiences": ["api://AzureADTokenExchange"],
+            "subject": "repo:coe/regulated-mcp:environment:acr-publish",
+        }
+        publisher_grant, = (r for r in grants if "'coe/regulated-mcp')" == r["properties"]["condition"].split()[-1])
+        assert identity["name"] in publisher_grant["properties"]["principalId"]
+
+    for before, after, error in (
+        ("githubRepository: 'regulated-mcp'", "githubRepository: 'regulated-mcp:pull_request'", "without an OIDC subject"),
+        ("githubRepository: 'regulated-mcp'", "githubRepository: 'refs/heads/main'", "without an OIDC subject"),
+        ("'coe/base'", "'coe/*'", "ACR repository names"),
+        ("000000000503', access: 'push'", "000000000502', access: 'pull'", "one binding per principal/access pair"),
+    ):
+        _snapshot(SHARED_ROOT, PLATFORM, PLATFORM_RG, edit=lambda text: text + config.replace(before, after), failure=error)
+
+
+APIM = "Microsoft.ApiManagement/service"
+MCP_METADATA_PATH = "/.well-known/oauth-protected-resource"
+APIM_DNS_ZONE = (
+    "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2"
+    "/providers/Microsoft.Network/privateDnsZones/privatelink.azure-api.net"
+)
+APIM_CONFIG = """
+param nonAgentApim = {
+  publisherEmail: 'api-ops@example.org'
+  publisherName: 'AI Platform Operations'
+  applicationInsightsLoggerName: 'platform-app-insights'
+  regulatedMcpApis: {
+    'regulated-mcp': {
+      callerAudience: '00000000-0000-0000-0000-000000000503'
+      oauthTokenUrl: 'https://auth.example.org/oauth/token'
+      backendApiUrl: 'https://api.example.org/api/mcp'
+      oauthBasicCredentialSecretUri: 'https://coe-connector.vault.azure.net/secrets/connector-oauth-basic'
+    }
+  }
+}
+"""
+
+
+def _with_apim_network(text: str) -> str:
+    return text.replace(
+        "param network = {", "param network = {\n"
+        f"  apimPrivateDnsZoneResourceId: '{APIM_DNS_ZONE}'\n"
+        "  apimSubnetResourceId: spoke.apimSubnetId",
+    )
+
+
+def test_regulated_mcp_private_apim_diagnostics_and_auth() -> None:
+    rows = _snapshot(SHARED_ROOT, PLATFORM, PLATFORM_RG, edit=lambda text: _with_apim_network(text) + APIM_CONFIG)
+    gateway, = (r for r in rows if r["type"] == APIM)
+    assert gateway["sku"]["name"] == "StandardV2"
+    assert gateway["identity"]["type"] == "SystemAssigned"
+    assert gateway["properties"]["publicNetworkAccess"] == "Disabled"
+    assert gateway["properties"]["virtualNetworkType"] == "External"
+    assert gateway["properties"]["virtualNetworkConfiguration"]["subnetResourceId"].endswith("/subnets/snet-apim-dev")
+    endpoint, = (r for r in rows if r["type"] == "Microsoft.Network/privateEndpoints" and "pep-apim-" in r["name"])
+    assert endpoint["properties"]["subnet"]["id"].endswith("/subnets/snet-pe-dev")
+    assert endpoint["properties"]["privateLinkServiceConnections"][0]["properties"]["groupIds"] == ["Gateway"]
+    dns, = (r for r in rows if r["type"].endswith("/privateDnsZoneGroups") and r["id"].startswith(endpoint["id"] + "/"))
+    assert dns["properties"]["privateDnsZoneConfigs"][0]["properties"]["privateDnsZoneId"] == APIM_DNS_ZONE
+
+    metrics, = (r["properties"] for r in rows if r["id"].startswith(gateway["id"] + "/providers/Microsoft.Insights/"))
+    assert not metrics.get("logs")
+    assert {m["category"] for m in metrics["metrics"] if m["enabled"]} == {"AllMetrics"}
+    diagnostics = {r["name"].split("/")[-1]: r["properties"] for r in rows if r["type"] == APIM + "/diagnostics"}
+    assert {k: v["loggerId"] for k, v in diagnostics.items()} == {
+        "applicationinsights": "/loggers/platform-app-insights", "azuremonitor": "/loggers/azuremonitor",
+    }
+    for props in diagnostics.values():
+        assert props["sampling"]["percentage"] == 0 and not props.get("alwaysLog")
+        assert props["logClientIp"] is False and props["operationNameFormat"] == "Name"
+        for leg in ("backend", "frontend"):
+            for direction in ("request", "response"):
+                assert props[leg][direction] == {
+                    "body": {"bytes": 0}, "headers": [], "dataMasking": {"queryParams": [{"value": "*", "mode": "Hide"}]},
+                }
+
+    api, = (r["properties"] for r in rows if r["type"] == APIM + "/apis")
+    assert api["subscriptionRequired"] is False and api["protocols"] == ["https"]
+    assert api["serviceUrl"] == "https://api.example.org/api/mcp"
+    operations = [r for r in rows if r["type"] == APIM + "/apis/operations"]
+    assert sorted((op["properties"]["method"], op["properties"]["urlTemplate"]) for op in operations) == [
+        ("DELETE", "/"), ("GET", "/"), ("GET", MCP_METADATA_PATH), ("POST", "/"),
+    ]
+    discovery, = (op for op in operations if op["properties"]["urlTemplate"] == MCP_METADATA_PATH)
+    discovery_policy, = (r for r in rows if r["type"] == APIM + "/apis/operations/policies")
+    assert discovery_policy["id"] == f"{discovery['id']}/policies/policy"
+    metadata = ET.fromstring(discovery_policy["properties"]["value"])
+    assert not list(metadata.iter("base")) and not list(metadata.iter("validate-azure-ad-token"))
+    assert not list(metadata.iter("send-request")) and not list(metadata.find("backend"))
+    assert metadata.find("inbound/choose/when").get("condition") == "@(true && context.Request.PrivateEndpointConnection == null)"
+    response = metadata.find("inbound/return-response")
+    assert response.find("set-status").get("code") == "200"
+    assert response.findtext("set-header[@name='Content-Type']/value") == "application/json"
+    body = response.findtext("set-body")
+    assert "context.Request.OriginalUrl" in body
+    assert '["resource"] = url.Scheme + "://" + url.Host + "/" + context.Api.Path.Trim(\'/\'),' in body
+    assert dict(re.findall(r'\["(\w+)"\] = new JArray\("([^"]+)"\)', body)) == {
+        "authorization_servers": "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0",
+        "bearer_methods_supported": "header",
+        "scopes_supported": "00000000-0000-0000-0000-000000000503/.default",
+    }
+    named_value, = (r["properties"] for r in rows if r["type"] == APIM + "/namedValues")
+    assert named_value["secret"] is True and "value" not in named_value
+    assert named_value["keyVault"] == {"secretIdentifier": "https://coe-connector.vault.azure.net/secrets/connector-oauth-basic"}
+    policy, = (r["properties"]["value"] for r in rows if r["type"] == APIM + "/apis/policies")
+    xml = ET.fromstring(policy)
+    auth, *_, outbound_auth = xml.find("inbound")
+    assert auth.tag == "validate-azure-ad-token" and auth.get("header-name") == "Authorization"
+    assert auth.get("failed-validation-httpcode") == "401"
+    assert auth.get("tenant-id") == "00000000-0000-0000-0000-000000000001"
+    assert auth.findtext("audiences/audience") == "00000000-0000-0000-0000-000000000503"
+    assert auth.findtext("required-claims/claim[@name='roles']/value") == "Mcp.Invoke"
+    assert xml.find("inbound/choose/when").get("condition") == "@(true && context.Request.PrivateEndpointConnection == null)"
+    token = xml.find("inbound/send-request")
+    assert token.get("mode") == "new" and token.findtext("set-url") == "https://auth.example.org/oauth/token"
+    assert token.findtext("set-header[@name='Authorization']/value") == "Basic {{regulated-mcp-oauth-basic}}"
+    assert xml.find("inbound/set-header[@name='Authorization'][@exists-action='delete']") is not None
+    assert outbound_auth.get("exists-action") == "override" and "backendBearer" in outbound_auth.findtext("value")
+    assert xml.find("backend/forward-request").get("buffer-response") == "false"
+    assert list(xml.find("inbound").iter("set-body")) == [token.find("set-body")]
+    on_error = xml.find("on-error/choose")
+    when = on_error.find("when")
+    condition = when.get("condition")
+    assert "context.Response?.StatusCode == 401" in condition
+    assert 'context.LastError?.Source == "validate-azure-ad-token"' in condition
+    unauthorized = when.find("return-response")
+    assert unauthorized.find("set-status").get("code") == "401"
+    assert json.loads(unauthorized.findtext("set-body")) == {"error": "unauthorized"}
+    challenge = unauthorized.findtext("set-header[@name='WWW-Authenticate'][@exists-action='override']/value")
+    assert r'Bearer error=\"invalid_token\", resource_metadata=\"' in challenge
+    assert all(part in challenge for part in ("context.Request.OriginalUrl", "url.Scheme", "url.Host", "context.Api.Path"))
+    assert MCP_METADATA_PATH in challenge
+    fallback = on_error.find("otherwise/return-response/set-status")
+    assert fallback.attrib == {"code": "502", "reason": "Gateway request failed"}
+    assert not any(xml.iter("base")) and not any(xml.iter("trace")) and not list(xml.find("outbound"))
+
+
+def test_apim_standard_v2_without_regulated_mcp_keeps_legacy_networking() -> None:
+    general = APIM_CONFIG.split("  regulatedMcpApis:")[0]
+    for config in (general, general + "  sku: 'StandardV2'\n  virtualNetworkType: 'None'\n  regulatedMcpApis: {}\n"):
+        rows = _snapshot(SHARED_ROOT, PLATFORM, PLATFORM_RG, edit=lambda text: text + config + "}\n")
+        gateway, = (r for r in rows if r["type"] == APIM)
+        assert gateway["sku"]["name"] == "StandardV2"
+        assert gateway["properties"]["virtualNetworkType"] == "None"
+        assert not gateway["properties"].get("virtualNetworkConfiguration")
+        assert gateway["properties"]["publicNetworkAccess"] == "Enabled"
+        assert not any("pep-apim-" in r["name"] or r["type"] == APIM + "/apis" for r in rows)
+
+
+def test_apim_private_bootstrap_premium_and_fail_closed_inputs() -> None:
+    bootstrap = APIM_CONFIG.split("  regulatedMcpApis:")[0] + "  bootstrapPrivateEndpoint: true\n}\n"
+    rows = _snapshot(SHARED_ROOT, PLATFORM, PLATFORM_RG, edit=lambda text: _with_apim_network(text) + bootstrap)
+    gateway, = (r for r in rows if r["type"] == APIM)
+    assert gateway["properties"]["publicNetworkAccess"] == "Enabled"
+    assert not any(r["type"] == APIM + "/apis" for r in rows)
+
+    premium = APIM_CONFIG.replace("  regulatedMcpApis:", "  sku: 'PremiumV2'\n  regulatedMcpApis:")
+    rows = _snapshot(SHARED_ROOT, PLATFORM, PLATFORM_RG, edit=lambda text: _with_apim_network(text) + premium)
+    gateway, = (r for r in rows if r["type"] == APIM)
+    assert gateway["sku"]["name"] == "PremiumV2" and gateway["zones"] == ["1", "2", "3"]
+    assert gateway["properties"]["virtualNetworkType"] == "Internal"
+    assert not any("pep-apim-" in r["name"] for r in rows)
+    policy, = (r["properties"]["value"] for r in rows if r["type"] == APIM + "/apis/policies")
+    assert ET.fromstring(policy).find("inbound/choose/when").get("condition").startswith("@(false && ")
+
+    no_integration = APIM_CONFIG.replace("  regulatedMcpApis:", "  virtualNetworkType: 'None'\n  regulatedMcpApis:")
+    for edit, error in (
+        (lambda t: _with_apim_network(t) + no_integration, "require StandardV2 with External outbound VNet integration"),
+        (lambda t: t + APIM_CONFIG, "requires a dedicated network.apimSubnetResourceId"),
+        (lambda t: _with_apim_network(t).replace(APIM_DNS_ZONE, "") + APIM_CONFIG, "requires network.apimPrivateDnsZoneResourceId"),
+        (lambda t: _with_apim_network(t) + APIM_CONFIG.replace("  regulatedMcpApis:", "  bootstrapPrivateEndpoint: true\n  regulatedMcpApis:"), "Do not configure APIs during private endpoint bootstrap"),
+        (lambda t: _with_apim_network(t) + APIM_CONFIG.replace("/secrets/connector-oauth-basic", "/secrets/connector-oauth-basic/some-version"), "versionless Key Vault secret URI"),
+    ):
+        _snapshot(SHARED_ROOT, PLATFORM, PLATFORM_RG, edit=edit, failure=error)
+
+
 def main() -> None:
+    test_acr_repository_grants_oidc_and_mode_migration()
+    test_regulated_mcp_private_apim_diagnostics_and_auth()
+    test_apim_standard_v2_without_regulated_mcp_keeps_legacy_networking()
+    test_apim_private_bootstrap_premium_and_fail_closed_inputs()
     test_shared_horizondb_is_off_in_existing_platform_snapshots()
     test_shared_horizondb_opt_in_and_network_guard()
     test_shared_horizondb_uses_carved_pe_subnet()

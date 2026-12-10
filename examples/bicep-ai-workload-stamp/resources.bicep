@@ -80,6 +80,9 @@ param foundryProjectName string = '${workloadName}-proj'
 @description('Model deployments provisioned on the workload Foundry account.')
 param foundryModels FoundryModelDeploymentSpec[] = []
 
+@description('Entra security group object IDs granted Azure AI User on the workload Foundry project only.')
+param developerGroupPrincipalIds string[] = []
+
 @description('Apply resource-level CanNotDelete locks + Key Vault purge protection on stateful stores (true in prd; never locks stateless ACA apps).')
 param enableStatefulDeleteLocks bool = (environmentName == 'prd')
 
@@ -501,6 +504,7 @@ module foundry 'br/public:avm/res/cognitive-services/account:0.19.3' = if (creat
           name: m.skuName
           capacity: m.capacity
         }
+        raiPolicyName: m.?raiPolicyName
       }
     ]
     // Keep tool roles opt-in. For Content Understanding Reader, grant on the target tool resource.
@@ -588,6 +592,20 @@ resource workloadProjectAiUserRole 'Microsoft.Authorization/roleAssignments@2022
   }
 }
 
+var developerGroups = union(map(developerGroupPrincipalIds, id => toLower(id)), [])
+
+resource developerGroupProjectAiUserRoles 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for groupId in developerGroups: if (createDedicatedFoundry) {
+    scope: foundryProject
+    name: guid(foundryProject.id, groupId, azureAiUserRoleId)
+    properties: {
+      roleDefinitionId: azureAiUserRoleId
+      principalId: groupId
+      principalType: 'Group'
+    }
+  }
+]
+
 // Foundry allows one AppInsights connection per project; this stable name is for greenfield ownership.
 resource projectAppInsightsConnection 'Microsoft.CognitiveServices/accounts/projects/connections@2026-09-01' = if (createDedicatedFoundry) {
   parent: foundryProject
@@ -624,6 +642,7 @@ module hubProjectSlice './modules/hub-project-slice.bicep' = if (deployHubProjec
     foundryAccountName: hubFoundryAccountName
     foundryProjectName: foundryProjectName
     foundryModels: foundryModels
+    developerGroupPrincipalIds: developerGroups
     workloadIdentityResourceId: resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', names.uami)
     workloadIdentityPrincipalId: workloadIdentity.outputs.principalId
     enableHostedAgents: enableHostedAgents
@@ -632,6 +651,8 @@ module hubProjectSlice './modules/hub-project-slice.bicep' = if (deployHubProjec
     cosmosDbResourceId: rawHubCosmosId
     agentStorageResourceId: rawHubAgentStorageId
     agentStorageBlobEndpoint: foundryHub.?agentStorageBlobEndpoint ?? ''
+    allowedBlobContainerNames: foundryHub.?allowedBlobContainerNames
+    cosmosIsolationScope: foundryHub.?cosmosIsolationScope
     appInsightsResourceId: appInsightsResourceId
     appInsightsConnectionString: appInsights.outputs.connectionString
     shareProjectConnectionsToAll: foundryHub.?shareConnectionsToAll ?? false

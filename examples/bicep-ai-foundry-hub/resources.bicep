@@ -233,6 +233,7 @@ module foundry 'br/public:avm/res/cognitive-services/account:0.19.3' = {
           name: m.skuName
           capacity: m.capacity
         }
+        raiPolicyName: m.?raiPolicyName
       }
     ]
     diagnosticSettings: [

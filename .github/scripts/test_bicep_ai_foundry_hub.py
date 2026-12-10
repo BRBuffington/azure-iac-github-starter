@@ -87,7 +87,12 @@ def test_gateway_hub_snapshot_omits_agent_subnet_and_agent_stores() -> None:
 
     deployments = by_type["Microsoft.CognitiveServices/accounts/deployments"]
     assert {d["name"].rsplit("/", 1)[-1] for d in deployments} == {"gpt-4.1", "gpt-4.1-mini"}
-    assert all(d["sku"]["name"] == "DataZoneStandard" for d in deployments)
+    by_name = {d["name"].rsplit("/", 1)[-1]: d for d in deployments}
+    assert by_name["gpt-4.1"]["sku"] == {"name": "DataZoneStandard", "capacity": 60}
+    assert by_name["gpt-4.1"]["properties"]["raiPolicyName"] == "Microsoft.DefaultV2"
+    assert by_name["gpt-4.1-mini"]["sku"] == {"name": "DataZoneStandard", "capacity": 120}
+    assert by_name["gpt-4.1-mini"]["properties"].get("raiPolicyName") is None
+    assert all(d["properties"].get("modelProviderData") is None for d in deployments)
 
     assert "Microsoft.Search/searchServices" not in by_type
     assert "Microsoft.DocumentDB/databaseAccounts" not in by_type

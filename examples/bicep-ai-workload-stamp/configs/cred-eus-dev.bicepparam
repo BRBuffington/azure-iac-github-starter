@@ -19,6 +19,8 @@ var spokeVnet = 'vnet-coe-cred-dev-eus'
 var hubDns = buildHubPrivateDnsZones(dnsSubId, dnsRg)
 var plat = buildConventionPlatformIds(devSubId, 'coe', env, region)
 var hub01 = buildConventionHubRefs(devSubId, 'coe', 'ai-hub01', env, region)
+// Illustrative only: use the actual Foundry workspace ID for this project.
+var projectWorkspaceId = '00000000-0000-0000-0000-000000000601'
 
 param location = region
 param environmentName = env
@@ -63,7 +65,24 @@ param foundryHub = {
   cosmosDbResourceId: hub01.cosmosDbResourceId
   agentStorageResourceId: hub01.agentStorageResourceId
   agentStorageBlobEndpoint: hub01.agentStorageBlobEndpoint
+  allowedBlobContainerNames: [
+    '${projectWorkspaceId}-azureml-blobstore'
+    '${projectWorkspaceId}-azureml-agent'
+  ]
+  cosmosIsolationScope: {
+    databaseName: 'enterprise_memory'
+    containerNames: [
+      '${projectWorkspaceId}-agent-definitions-v1'
+      '${projectWorkspaceId}-run-state-v1'
+      '${projectWorkspaceId}-state-storage-v1'
+    ]
+  }
 }
+
+// Replace with a real developer security group object ID before deployment.
+param developerGroupPrincipalIds = [
+  '00000000-0000-0000-0000-000000000602'
+]
 
 param hostedAgents = {
   capabilityHostName: 'caphostproj'

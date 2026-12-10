@@ -14,7 +14,20 @@ Rather than duplicating a Foundry `AIServices` account, `/24` delegated agent su
    - Deploys a **model-only Foundry `AIServices` account** (`networkInjections: null`) with `DataZoneStandard` model deployments and **zero** `/24` agent subnet, AI Search, Cosmos DB, or Agent Storage resources (~`1` Private Endpoint).
    - Designed to sit behind Shared API Management (`bicep-ai-shared-services`) for applications that only need prompt/completion endpoints; when subscription/region TPM quota fills up, add another `gatewayHub` in a second subscription or region to the APIM backend pool with zero caller changes.
 
-For `agentHub`, the project `capabilityHost` bindings assume a common, co-governed trust boundary. Agent Service project identities receive service-scoped roles on the shared Search, Cosmos DB, and Blob stores. Project-only connection visibility does not isolate those roles. Use a dedicated workload hub (`foundryHub = null`) when hard data-plane RBAC isolation is required.
+`agentHub` is a co-governed trust boundary. The [workload slice](../bicep-ai-workload-stamp/README.md#foundry-telemetry-and-isolation) can opt in to project-container Blob ABAC and database- or container-scoped Cosmos data roles. Search roles and Cosmos control-plane permissions remain shared. For strict physical isolation, use a dedicated workload hub (`foundryHub = null`).
+
+## Model deployment options
+
+`hubModels` takes `skuName`, `capacity`, and optional `raiPolicyName` (an existing content policy on the Foundry account). Bicep v0.49.2 types `sku` and `tags` at the deployment resource level and `raiPolicyName` under `properties` in `Microsoft.CognitiveServices/accounts/deployments@2026-09-01` (also in `2025-06-01` and `2026-09-15-preview`). The Hub and dedicated stamp use cognitive-services account AVM `0.19.3`, which forwards SKU and policy but does not expose deployment tags. Shared workload slices use the direct `2026-09-01` resource and support deployment tags.
+
+None of those catalog schemas types `properties.modelProviderData`. This stamp does not surface that field or pass it as tags. If a model requires provider attestation, verify its offer terms and use a supported provisioning path before assigning it to the Hub.
+
+## Hosted Agent identities and private tools
+
+- After creating a Hosted Agent, discover its per-agent `instance_identity` and use the **principal/object ID** for least-privilege grants on the services that agent code calls. The hosted token service returns the agent instance identity, not the Foundry account or project managed identity. Before the first production run, wait for RBAC propagation and verify access with a bounded, low-impact probe under the actual agent identity. A successful ARM role assignment alone does not prove data-plane readiness.
+- For service-managed private OpenAPI/MCP connections, select managed-identity authentication where the connection supports it. For new OpenAPI and MCP project-managed-identity connections, grant the target role to the **Foundry project managed identity**. A role assigned to the Foundry account managed identity does not transfer to the project. Review any legacy account-identity connection before migrating it. Configure the tool's Entra audience where required and verify private DNS and network reachability separately. Do not assume the hosted agent's own grant authorizes a managed-identity connection, or vice versa.
+
+See [hosted agent token service](https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agent-token-service), [OpenAPI tools](https://learn.microsoft.com/azure/foundry/agents/how-to/tools/openapi), and [MCP authentication](https://learn.microsoft.com/azure/foundry/agents/how-to/mcp-authentication).
 
 ## Validation & Offline Snapshot Gate
 

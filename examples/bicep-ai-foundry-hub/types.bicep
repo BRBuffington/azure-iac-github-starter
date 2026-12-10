@@ -116,6 +116,10 @@ type HubModelDeploymentSpec = {
   @description('Deployment SKU — default DataZoneStandard so regulated traffic stays inside US Data Zone boundaries.')
   skuName: ('DataZoneStandard' | 'GlobalStandard' | 'ProvisionedManaged')
 
+  @description('Optional name of an existing Responsible AI content policy on the Foundry account.')
+  @minLength(1)
+  raiPolicyName: string?
+
   @description('Quota capacity (TPM in thousands, or PTU units for ProvisionedManaged).')
   capacity: int
 }

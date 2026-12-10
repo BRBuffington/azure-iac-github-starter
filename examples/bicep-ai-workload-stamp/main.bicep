@@ -84,6 +84,9 @@ param foundryProjectName string = '${workloadName}-proj'
 @description('Model deployments provisioned on the workload Foundry account.')
 param foundryModels FoundryModelDeploymentSpec[] = []
 
+@description('Entra security group object IDs granted Azure AI User on the workload Foundry project only.')
+param developerGroupPrincipalIds string[] = []
+
 @description('Enable stateful CanNotDelete resource locks + Key Vault purge protection.')
 param enableStatefulDeleteLocks bool = (environmentName == 'prd')
 
@@ -164,6 +167,7 @@ module workload './resources.bicep' = {
     foundryHub: foundryHub
     foundryProjectName: foundryProjectName
     foundryModels: foundryModels
+    developerGroupPrincipalIds: developerGroupPrincipalIds
     enableStatefulDeleteLocks: enableStatefulDeleteLocks
     postgres: postgres
     horizonDb: horizonDb

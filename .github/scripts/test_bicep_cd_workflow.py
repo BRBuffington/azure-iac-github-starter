@@ -137,15 +137,14 @@ class BicepCdContract(unittest.TestCase):
         ):
             self.assertEqual(job["environment"], "${{ inputs.environment }}" + tier)
             self.assertEqual(job["env"]["VALIDATION_LEVEL"], level)
-            login = [s for s in job["steps"] if s.get("uses", "").startswith("azure/login@")]
-            self.assertEqual(len(login), 1)
-            self.assertEqual(login[0]["with"], {
+            login_name = "Azure login (read-only OIDC)" if not tier else "Azure login (deployment OIDC)"
+            login = next(s for s in job["steps"] if s.get("name") == login_name)
+            self.assertEqual(login["with"], {
                 "client-id": "${{ vars.AZURE_" + client_var + "_CLIENT_ID }}",
                 "tenant-id": "${{ vars.AZURE_TENANT_ID }}",
                 "subscription-id": "${{ vars.AZURE_SUBSCRIPTION_ID }}",
             })
-            self.assertLess(job["steps"].index(login[0]), job["steps"].index(self.guard_step(job)))
-
+            self.assertLess(job["steps"].index(login), job["steps"].index(self.guard_step(job)))
     def test_guard_and_stack_what_if_precede_detach_only_create(self):
         def operations(job):
             return [step for step in job["steps"] if step.get("uses", "").startswith("azure/bicep-deploy@")]
@@ -196,12 +195,43 @@ class BicepCdContract(unittest.TestCase):
         self.assertIn("guard_whatif.py remains", self.text)
         self.assertIn("bicep-cd-whatif.json", self.guard_step(self.preview)["run"])
 
+    def test_optional_post_apply_posture_audit_is_read_only_and_strict(self):
+        steps = self.apply_job["steps"]
+        create = next(s for s in steps if s.get("with", {}).get("operation") == "create")
+        login = next(s for s in steps if s.get("name") == "Azure login (read-only post-apply posture OIDC)")
+        audit = next(s for s in steps if s.get("name") == "Verify post-apply secret posture")
+        audit_if = "${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' }}"
+        login_if = "${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' && vars.AZURE_POSTURE_CLIENT_ID != '' }}"
+        self.assertLess(steps.index(create), steps.index(login))
+        self.assertLess(steps.index(login), steps.index(audit))
+        self.assertEqual(login["if"], login_if)
+        self.assertEqual(audit["if"], audit_if)
+        self.assertEqual(login["with"]["client-id"], "${{ vars.AZURE_POSTURE_CLIENT_ID }}")
+        run = audit["run"]
+        for required in (
+            ".github/scripts/secret-posture.py",
+            '--subscription "$AZURE_SUBSCRIPTION"',
+            "rg_args=()",
+            'if [[ -n "${RESOURCE_GROUP:-}" ]]; then',
+            'rg_args=(--resource-group "$RESOURCE_GROUP")',
+            '"${rg_args[@]}"',
+            "--strict",
+            'cat "$report" >> "$GITHUB_STEP_SUMMARY"',
+        ):
+            self.assertIn(required, run)
+        self.assertNotIn('--resource-group ""', run)
+        self.assertNotIn("AZURE_CD_CLIENT_ID", run)
+        self.assertNotIn("AZURE_CI_CLIENT_ID", self.text[self.text.index(login["name"]):])
+        self.assertLessEqual(len(self.workflow["on"]["workflow_dispatch"]["inputs"]), 10)
+
     def test_workflow_lint_covers_classifier_and_guard_contracts(self):
         text = WORKFLOW_LINT.read_text(encoding="utf-8")
         lint = yaml.load(text, Loader=ActionsLoader)
         expected = {
             ".github/workflows/**",
             ".github/scripts/test_bicep_cd_workflow.py",
+            ".github/scripts/secret-posture.py",
+            ".github/scripts/test_secret_posture.py",
             ".github/scripts/explain_whatif.py",
             ".github/scripts/test_explain_whatif.py",
             "examples/*/scripts/guard_whatif.py",
@@ -210,6 +240,7 @@ class BicepCdContract(unittest.TestCase):
         step = next(s for s in lint["jobs"]["actionlint"]["steps"] if "Test Bicep CD" in s.get("name", ""))
         self.assertIn(".github/scripts/test_bicep_cd_workflow.py", step["run"])
         self.assertIn(".github/scripts/test_explain_whatif.py", step["run"])
+        self.assertIn(".github/scripts/test_secret_posture.py", step["run"])
 
     def test_input_validation_rejects_unsafe_paths_scopes_and_protected_branch_applies(self):
         step = next(s for s in self.preview["steps"] if s.get("id") == "validate")

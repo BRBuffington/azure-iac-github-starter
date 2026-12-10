@@ -15,6 +15,8 @@ on:
     paths:
       - ".github/workflows/**"
       - ".github/scripts/test_bicep_cd_workflow.py"
+      - ".github/scripts/secret-posture.py"
+      - ".github/scripts/test_secret_posture.py"
       - ".github/scripts/explain_whatif.py"
       - ".github/scripts/test_explain_whatif.py"
       - "examples/*/scripts/guard_whatif.py"
@@ -61,3 +63,4 @@ jobs:
           "$python" -m pip install --only-binary=:all: 'PyYAML==6.0.3'
           "$python" .github/scripts/test_bicep_cd_workflow.py
           "$python" .github/scripts/test_explain_whatif.py
+          "$python" .github/scripts/test_secret_posture.py

@@ -9,6 +9,8 @@ param orgPrefix string = 'coe'
 param networkName string = 'network'
 param environmentName 'dev' | 'uat' | 'prd'
 param governanceTags GovernanceTags
+param dateModified string = utcNow('yyyy-MM-ddTHH:mm:ssZ')
+param modifiedBy string = 'github-oidc@example.org'
 param addressPrefixes string[] = []
 param ipamAllocation IpamAllocationSpec?
 param subnets SpokeSubnetSpec[]
@@ -39,6 +41,10 @@ func foundryReserved(prefix string) bool =>
     min(parseCidr(prefix).cidr, 16)
   ) || sharesNetwork(prefix, '192.168.0.0/24', min(parseCidr(prefix).cidr, 24)))
 
+var allTags = union(governanceTags, {
+  DateModified: dateModified
+  ModifiedBy: modifiedBy
+})
 var validAddressMode = (empty(addressPrefixes) != (ipamAllocation == null))
   ? true
   : fail('Specify exactly one of addressPrefixes or ipamAllocation.')
@@ -76,7 +82,7 @@ module baseline 'br/public:avm/res/network/network-security-group:0.5.4' = if (!
   params: {
     name: 'nsg-${substring(vnetName, 5)}'
     location: location
-    tags: governanceTags
+    tags: allTags
     enableTelemetry: false
     securityRules: [
       {
@@ -100,7 +106,7 @@ module vnet 'br/public:avm/res/network/virtual-network:0.10.2' = {
   params: {
     name: vnetName
     location: location
-    tags: governanceTags
+    tags: allTags
     enableTelemetry: false
     addressPrefixes: validAddressMode && !ipamMode ? addressPrefixes : null
     ipamPoolPrefixAllocations: poolAllocations(ipamAllocation)

@@ -8,7 +8,8 @@ param carveRunnerSubnet = {
   vnetResourceGroupName: 'rg-coe-network-dev-eus'
   vnetName: 'vnet-coe-spoke-dev-eus'
   runnerSubnetName: 'snet-runners-aca-dev'
-  runnerSubnetPrefix: '10.240.20.0/23'
+  // The network owner must add this separate prefix to the target VNet before carving.
+  runnerSubnetPrefix: '10.240.24.0/23'
 }
 param acaJob = {
   githubOrganization: 'example-org'

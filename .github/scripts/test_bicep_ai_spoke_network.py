@@ -24,6 +24,9 @@ guard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(guard)
 
 PORTFOLIO = "portfolio-eus-prd"
+PORTFOLIO_DEV = "portfolio-eus-dev"
+POLICY_PATH = ROOT / "policies/private-endpoint-dns-dine.json"
+ZONE_GROUP = "Microsoft.Network/privateEndpoints/privateDnsZoneGroups"
 IPAM = "workload-ipam-eus-dev"
 RG_ID = "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus"
 VNET_ID = f"{RG_ID}/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus"
@@ -112,7 +115,10 @@ class GuardTests(unittest.TestCase):
 
 
 def snapshot_args(name, mode):
-    rg, suffix = ("rg-coe-cred-net-dev-eus", "101") if name == IPAM else ("rg-coe-network-prd-eus", "103")
+    rg, suffix = {
+        IPAM: ("rg-coe-cred-net-dev-eus", "101"),
+        PORTFOLIO_DEV: ("rg-coe-network-dev-eus", "101"),
+    }.get(name, ("rg-coe-network-prd-eus", "103"))
     group_args = () if name.endswith(".sub") else ("--resource-group", rg)
     return ("snapshot", f"configs/{name}.bicepparam", "--mode", mode, "--location", "eastus", *group_args,
             "--subscription-id", f"00000000-0000-0000-0000-000000000{suffix}", "--tenant-id",
@@ -125,6 +131,76 @@ def resources(snapshot, arm_type):
 
 def snapshot_file(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+class PrivateDnsPolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.definition = snapshot_file(POLICY_PATH)
+        cls.rule = cls.definition["policyRule"]
+        cls.details = cls.rule["then"]["details"]
+
+    def test_definition_parameters_and_endpoint_filter(self):
+        self.assertEqual(self.definition["mode"], "Indexed")
+        parameters = self.definition["parameters"]
+        self.assertEqual(set(parameters), {"privateEndpointGroupId", "privateDnsZoneIds", "effect"})
+        self.assertEqual(parameters["privateEndpointGroupId"]["type"], "String")
+        zones = parameters["privateDnsZoneIds"]
+        self.assertEqual(zones["type"], "Array")
+        self.assertEqual(zones["metadata"]["strongType"], "Microsoft.Network/privateDnsZones")
+        self.assertIs(zones["metadata"]["assignPermissions"], True)
+        self.assertEqual(parameters["effect"]["type"], "String")
+        self.assertEqual(parameters["effect"]["defaultValue"], "AuditIfNotExists")
+        self.assertEqual(set(parameters["effect"]["allowedValues"]), {"AuditIfNotExists", "DeployIfNotExists", "Disabled"})
+        self.assertEqual(self.rule["then"]["effect"], "[parameters('effect')]")
+        group_ids = "Microsoft.Network/privateEndpoints/privateLinkServiceConnections[*].groupIds[*]"
+        self.assertCountEqual(self.rule["if"]["allOf"], [
+            {"field": "type", "equals": "Microsoft.Network/privateEndpoints"},
+            {"field": "tags['ExcludePrivateDnsPolicy']", "notEquals": "true"},
+            {"count": {"field": group_ids, "where": {
+                "field": group_ids, "equals": "[parameters('privateEndpointGroupId')]",
+            }}, "greaterOrEquals": 1},
+        ])
+
+    def test_existence_counts_missing_zones_in_one_group(self):
+        self.assertEqual(self.details["type"], ZONE_GROUP)
+        self.assertEqual(self.details["evaluationDelay"], "AfterProvisioningSuccess")
+        zone_alias = f"{ZONE_GROUP}/privateDnsZoneConfigs[*].privateDnsZoneId"
+        self.assertEqual(self.details["existenceCondition"], {
+            "count": {"value": "[parameters('privateDnsZoneIds')]", "name": "zoneId", "where": {
+                "count": {"field": zone_alias, "where": {"field": zone_alias, "equals": "[current('zoneId')]"}},
+                "equals": 0,
+            }},
+            "equals": 0,
+        })
+
+    def test_incremental_deployment_contract(self):
+        roles = "/providers/Microsoft.Authorization/roleDefinitions/"
+        self.assertCountEqual(self.details["roleDefinitionIds"], [
+            roles + "b12aa53e-6015-4669-85d0-8515ebb3ae7f",
+            roles + "4d97b98b-1d4f-4787-a291-c67834d212e7",
+        ])
+        deployment = self.details["deployment"]["properties"]
+        self.assertEqual(deployment["mode"], "Incremental")
+        self.assertEqual(deployment["parameters"], {
+            "privateEndpointName": {"value": "[field('name')]"},
+            "privateEndpointGroupId": {"value": "[parameters('privateEndpointGroupId')]"},
+            "privateDnsZoneIds": {"value": "[parameters('privateDnsZoneIds')]"},
+        })
+        template = deployment["template"]
+        self.assertEqual(template["$schema"], "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#")
+        self.assertEqual(template["parameters"], {
+            "privateEndpointName": {"type": "string"},
+            "privateEndpointGroupId": {"type": "string"},
+            "privateDnsZoneIds": {"type": "array", "minLength": 1, "maxLength": 5},
+        })
+        group, = template["resources"]
+        self.assertEqual(group["type"], ZONE_GROUP)
+        self.assertEqual(group["apiVersion"], "2023-11-01")
+        self.assertEqual(group["name"], "[concat(parameters('privateEndpointName'), '/default')]")
+        copy, = group["properties"]["copy"]
+        self.assertEqual(copy["name"], "privateDnsZoneConfigs")
+        self.assertEqual(copy["count"], "[length(parameters('privateDnsZoneIds'))]")
 
 
 class SnapshotTests(unittest.TestCase):
@@ -144,8 +220,8 @@ class SnapshotTests(unittest.TestCase):
         return subprocess.run([self.bicep_bin, *args], cwd=self.stamp, capture_output=True, text=True,
                               timeout=90, check=False)
 
-    def test_validate_both_checked_in_snapshots(self):
-        for name in (PORTFOLIO, IPAM):
+    def test_validate_checked_in_snapshots(self):
+        for name in (PORTFOLIO, PORTFOLIO_DEV, IPAM):
             with self.subTest(name=name):
                 snapshot = f"{name}.snapshot.json"
                 shutil.copyfile(ROOT / "tests" / snapshot, self.stamp / "configs" / snapshot)
@@ -154,6 +230,10 @@ class SnapshotTests(unittest.TestCase):
 
     def test_subscription_wrapper_owns_resource_group_and_same_spoke(self):
         name = f"{PORTFOLIO}.sub"
+        parameters = self.stamp / "configs" / f"{name}.bicepparam"
+        date_modified, modified_by = "2026-01-01T00:00:00Z", "platform@example.org"
+        with parameters.open("a", encoding="utf-8") as fixture:
+            fixture.write(f"\nparam dateModified = '{date_modified}'\nparam modifiedBy = '{modified_by}'\n")
         result = self.bicep(*snapshot_args(name, "Overwrite"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         snapshot = snapshot_file(self.stamp / "configs" / f"{name}.snapshot.json")
@@ -162,15 +242,71 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(rg["name"], "rg-coe-network-prd-eus")
         expected = snapshot_file(ROOT / "tests" / f"{PORTFOLIO}.snapshot.json")
         self.assertEqual(snapshot["outputs"]["spokeNetwork"], expected["outputs"]["spokeNetwork"])
+        vnet, = resources(expected, guard.VNET)
+        expected_tags = vnet["tags"] | {"DateModified": date_modified, "ModifiedBy": modified_by}
+        for arm_type in (guard.RG, guard.VNET, "microsoft.network/networksecuritygroups"):
+            tagged, = resources(snapshot, arm_type)
+            self.assertEqual(tagged["tags"], expected_tags)
         result = self.bicep(*snapshot_args(name, "Validate"))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_policy_template_expands_one_or_multiple_zones_in_one_group(self):
+        definition = snapshot_file(POLICY_PATH)
+        template = definition["policyRule"]["then"]["details"]["deployment"]["properties"]["template"]
+        (self.stamp / "policy-template.json").write_text(json.dumps(template), encoding="utf-8")
+        hub = "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub"
+        cases = {
+            "blob": ("privatelink.blob.core.windows.net",),
+            "account": ("privatelink.cognitiveservices.azure.com", "privatelink.openai.azure.com",
+                        "privatelink.services.ai.azure.com"),
+        }
+        for group_id, zones in cases.items():
+            with self.subTest(group_id=group_id):
+                ids = [f"{hub}/providers/Microsoft.Network/privateDnsZones/{name}" for name in zones]
+                name = f"policy-{group_id}"
+                (self.stamp / f"{name}.bicepparam").write_text(
+                    "using './policy-template.json'\nparam privateEndpointName = 'pe-example'\n"
+                    f"param privateEndpointGroupId = '{group_id}'\nparam privateDnsZoneIds = {ids!r}\n",
+                    encoding="utf-8",
+                )
+                result = self.bicep("snapshot", f"{name}.bicepparam", "--mode", "Overwrite",
+                                    "--resource-group", "rg-coe-network-dev-eus")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                snap = snapshot_file(self.stamp / f"{name}.snapshot.json")
+                self.assertEqual(snap["diagnostics"], [])
+                group, = snap["predictedResources"]
+                self.assertEqual(group["type"], ZONE_GROUP)
+                self.assertEqual(group["name"], "pe-example/default")
+                self.assertEqual(group["properties"]["privateDnsZoneConfigs"], [
+                    {"name": f"{group_id}-{i}", "properties": {"privateDnsZoneId": zone_id}}
+                    for i, zone_id in enumerate(ids)
+                ])
+
+    def test_spoke_resources_merge_default_provenance_tags(self):
+        expected = {"Department Name", "CostCenter", "ApplicationName", "Environment", "Owner", "Maintainer",
+                    "CreatedBy", "DateCreated", "DataClassification", "DeployedByRepo", "DateModified", "ModifiedBy"}
+        for name in (PORTFOLIO, PORTFOLIO_DEV, IPAM):
+            with self.subTest(name=name):
+                snap = snapshot_file(ROOT / "tests" / f"{name}.snapshot.json")
+                vnet, = resources(snap, guard.VNET)
+                nsg, = resources(snap, "microsoft.network/networksecuritygroups")
+                self.assertEqual(vnet["tags"], nsg["tags"])
+                self.assertEqual(set(vnet["tags"]), expected)
+                self.assertEqual(vnet["tags"]["DateModified"], "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]")
+                self.assertEqual(vnet["tags"]["ModifiedBy"], "github-oidc@example.org")
+
     def test_portfolio_subnet_layout_and_safety_controls(self):
-        snapshot = snapshot_file(ROOT / "tests" / f"{PORTFOLIO}.snapshot.json")
+        for name, env, third_octet in ((PORTFOLIO, "prd", 0), (PORTFOLIO_DEV, "dev", 16)):
+            with self.subTest(name=name):
+                self.assert_portfolio_layout(name, env, third_octet)
+
+    def assert_portfolio_layout(self, name, env, third_octet):
+        snapshot = snapshot_file(ROOT / "tests" / f"{name}.snapshot.json")
+        self.assertEqual(snapshot["diagnostics"], [])
         vnet, = resources(snapshot, guard.VNET)
         space = vnet["properties"]["addressSpace"]
         supernet = ipaddress.ip_network(space["addressPrefixes"][0])
-        self.assertEqual(str(supernet), "10.240.0.0/21")
+        self.assertEqual(str(supernet), f"10.240.{third_octet}.0/21")
         self.assertIsNone(space["ipamPoolPrefixAllocations"])
         subnets = {s["name"].split("/")[-1]: s for s in resources(snapshot, guard.SUBNET)}
         expected = {"aca": ("0.0/23", "Microsoft.App/environments"), "pe": ("2.0/23", None),
@@ -178,28 +314,29 @@ class SnapshotTests(unittest.TestCase):
                     "agent-ai-hub02": ("5.0/24", "Microsoft.App/environments"),
                     "runners": ("6.0/24", "GitHub.Network/networkSettings"), "apim": ("7.0/26", None),
                     "psql": ("7.64/27", "Microsoft.DBforPostgreSQL/flexibleServers")}
-        self.assertEqual(set(subnets), {f"snet-{name}-prd" for name in expected})
+        self.assertEqual(set(subnets), {f"snet-{name}-{env}" for name in expected})
         nsg, = resources(snapshot, "microsoft.network/networksecuritygroups")
         rule, = nsg["properties"]["securityRules"]
         self.assertEqual(rule["name"], "DenyAllInBound")
         self.assertEqual([rule["properties"][k] for k in ("access", "direction", "priority")], ["Deny", "Inbound", 4096])
         networks = []
         for name, (suffix, delegation) in expected.items():
-            props = subnets[f"snet-{name}-prd"]["properties"]
-            self.assertEqual(props["addressPrefix"], f"10.240.{suffix}")
+            props = subnets[f"snet-{name}-{env}"]["properties"]
+            offset, host = suffix.split(".", 1)
+            self.assertEqual(props["addressPrefix"], f"10.240.{third_octet + int(offset)}.{host}")
             self.assertEqual([d["properties"]["serviceName"] for d in props["delegations"]], [delegation] if delegation else [])
             self.assertEqual(props["networkSecurityGroup"]["id"], nsg["id"])
             self.assertFalse(props["defaultOutboundAccess"])
             networks.append(ipaddress.ip_network(props["addressPrefix"]))
-        self.assertEqual(subnets["snet-pe-prd"]["properties"]["privateEndpointNetworkPolicies"], "Disabled")
+        self.assertEqual(subnets[f"snet-pe-{env}"]["properties"]["privateEndpointNetworkPolicies"], "Disabled")
         self.assertTrue(all(n.subnet_of(supernet) for n in networks))
         self.assertFalse(any(a.overlaps(b) for a, b in itertools.combinations(networks, 2)))
         self.assertEqual(supernet.num_addresses - sum(n.num_addresses for n in networks), 160)
         self.assertEqual(snapshot["outputs"]["spokeNetwork"]["subnetResourceIds"], {n: s["id"] for n, s in subnets.items()})
-        lock, = resources(snapshot, "microsoft.authorization/locks")
+        locks = resources(snapshot, "microsoft.authorization/locks")
+        self.assertEqual([lock["properties"]["level"] for lock in locks], ["CanNotDelete"] if env == "prd" else [])
         role, = resources(snapshot, "microsoft.authorization/roleassignments")
         peer, = resources(snapshot, guard.VNET + "/virtualnetworkpeerings")
-        self.assertEqual(lock["properties"]["level"], "CanNotDelete")
         self.assertTrue(role["id"].startswith(vnet["id"] + "/providers/"))
         self.assertTrue(role["properties"]["roleDefinitionId"].endswith("4d97b98b-1d4f-4787-a291-c67834d212e7"))
         self.assertTrue(peer["properties"]["remoteVirtualNetwork"]["id"].endswith("/vnet-connectivity-hub-eus2"))

@@ -79,6 +79,25 @@ class ExplainWhatIfTests(unittest.TestCase):
         self.assertEqual([row["classification"] for row in rows], ["material", "material"])
         self.assertTrue(all("empty-delta" in row["reason"] for row in rows))
 
+    def test_null_children_is_a_scalar_leaf_but_explicit_empty_delta_stays_material(self):
+        change = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [
+                leaf("Modify", "tags.DateModified", STAMP_A, STAMP_B, children=None),
+                leaf("Modify", "properties", delta=[]),
+            ],
+        }
+
+        summary = classifier.summarize_whatif(payload(change))
+
+        self.assertEqual(summary["material_count"], 1)
+        self.assertEqual(summary["cosmetic_count"], 1)
+        rows = {row["property_path"]: row for row in summary["changes"]}
+        self.assertEqual(rows["tags.DateModified"]["classification"], "cosmetic")
+        self.assertEqual(rows["properties"]["classification"], "material")
+        self.assertIn("empty-delta", rows["properties"]["reason"])
+
     def test_non_modify_and_unknown_resource_changes_are_fail_closed_as_material(self):
         for change_type in ("Create", "Delete", "Deploy", "Unsupported", "NoEffect", "FutureType"):
             with self.subTest(change_type=change_type):
@@ -209,7 +228,10 @@ class ExplainWhatIfTests(unittest.TestCase):
         ):
             self.assertNotIn(secret, markdown)
             self.assertNotIn(secret, safe_json)
-        for visible in ("https://before.example", "https://after.example", "Basic", "Standard"):
+        for hidden in ("https://before.example", "https://after.example"):
+            self.assertNotIn(hidden, markdown)
+            self.assertNotIn(hidden, safe_json)
+        for visible in ("Basic", "Standard"):
             self.assertIn(visible, markdown)
             self.assertIn(visible, safe_json)
 
@@ -232,15 +254,20 @@ class ExplainWhatIfTests(unittest.TestCase):
                 }))
                 self.assertEqual((rows[0]["before"], rows[0]["after"]), ("[REDACTED]", "[REDACTED]"))
 
-        visible_rows = classifier.flatten_whatif(payload({
+        summary = classifier.summarize_whatif(payload({
             "resourceId": RID,
             "changeType": "Modify",
             "delta": [
                 leaf("Modify", "properties.keyVaultUri", "old-uri", "new-uri"),
-                leaf("Modify", "properties.keyName", "old-name", "new-name"),
+                leaf("Modify", "properties.publicNetworkAccess", "Enabled", "Disabled"),
             ],
         }))
-        self.assertTrue(all(row["before"] != "[REDACTED]" and row["after"] != "[REDACTED]" for row in visible_rows))
+        markdown = classifier.render_markdown_summary(summary)
+        safe_json = json.dumps(classifier._safe_output_summary(summary), sort_keys=True)
+        self.assertNotIn("old-uri", markdown)
+        self.assertNotIn("new-uri", safe_json)
+        self.assertIn("Enabled", markdown)
+        self.assertIn("Disabled", safe_json)
 
     def test_secret_named_value_siblings_are_redacted_in_markdown_and_json_output(self):
         nested = {
@@ -315,6 +342,88 @@ class ExplainWhatIfTests(unittest.TestCase):
             self.assertNotIn(secret, safe_json)
         self.assertIn("[REDACTED]", markdown)
         self.assertIn("[REDACTED]", safe_json)
+
+    def test_secret_containers_sas_uri_and_unlisted_strings_are_redacted_in_outputs(self):
+        sas_uri = "https://acct.blob.core.windows.net/c/b?sv=2024-01-01&sig=secret"
+        protected = {"commandToExecute": "Write-Output hidden-command"}
+        change = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [
+                leaf("Modify", "properties.protectedSettings", protected, protected),
+                leaf(
+                    "Modify",
+                    "properties.protectedSettings.commandToExecute",
+                    "old-command",
+                    "new-command",
+                ),
+                leaf("Modify", "properties.sasUri", sas_uri, sas_uri),
+                leaf("Modify", "properties.customData", "hidden-custom-data", "new-custom-data"),
+                leaf(
+                    "Modify",
+                    "properties.userData",
+                    {"script": "hidden-user-data-object"},
+                    ["hidden-user-data-list"],
+                ),
+            ],
+        }
+
+        summary = classifier.summarize_whatif(payload(change))
+        markdown = classifier.render_markdown_summary(summary)
+        safe_json = json.dumps(classifier._safe_output_summary(summary), sort_keys=True)
+
+        for hidden in (
+            sas_uri,
+            "Write-Output hidden-command",
+            "old-command",
+            "new-command",
+            "hidden-custom-data",
+            "new-custom-data",
+            "hidden-user-data-object",
+            "hidden-user-data-list",
+        ):
+            self.assertNotIn(hidden, markdown)
+            self.assertNotIn(hidden, safe_json)
+        for row in json.loads(safe_json)["changes"]:
+            self.assertEqual((row["before"], row["after"]), ("[REDACTED]", "[REDACTED]"))
+
+    def test_safe_metadata_strings_are_visible_but_credential_bearing_tag_values_are_not(self):
+        sas_value = "https://example.invalid/blob?sv=1&sig=tag-secret"
+        credential_values = (
+            sas_value,
+            "Bearer visible-tag-token",
+            "Secret=visible-tag-secret",
+        )
+        change = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [
+                leaf("Modify", "tags.DateModified", STAMP_A, STAMP_B),
+                leaf("Modify", "sku.name", "Basic", "Standard"),
+                leaf("Modify", "properties.publicNetworkAccess", "Enabled", "Disabled"),
+                *[
+                    leaf("Modify", f"tags.Release{index}", "safe", value)
+                    for index, value in enumerate(credential_values)
+                ],
+            ],
+        }
+
+        summary = classifier.summarize_whatif(payload(change))
+        markdown = classifier.render_markdown_summary(summary)
+        safe_json = json.dumps(classifier._safe_output_summary(summary), sort_keys=True)
+
+        for visible in (STAMP_A, STAMP_B, "Basic", "Standard", "Enabled", "Disabled"):
+            self.assertIn(visible, markdown)
+            self.assertIn(visible, safe_json)
+        for hidden in credential_values:
+            self.assertNotIn(hidden, markdown)
+            self.assertNotIn(hidden, safe_json)
+        credential_rows = [
+            row
+            for row in json.loads(safe_json)["changes"]
+            if row["property_path"].startswith("tags.Release")
+        ]
+        self.assertTrue(all(row["after"] == "[REDACTED]" for row in credential_rows))
 
     def test_status_defaults_only_when_omitted_and_children_alias_is_walked(self):
         change = {

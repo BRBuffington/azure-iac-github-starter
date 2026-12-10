@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Render a bounded, fail-closed, advisory summary of ARM what-if output."""
+"""Render a bounded, fail-closed, advisory summary of ARM what-if output.
+
+String before/after values are redacted by default and are visible only for a
+narrow allowlist of credential-free structural metadata.
+"""
 
 from __future__ import annotations
 
@@ -48,6 +52,53 @@ _SECRET_VALUE_CONTAINERS = {
     "settings",
     "siteconfig",
 }
+_SAFE_STRING_LEAF_NAMES = {
+    "accesstier",
+    "allowblobpublicaccess",
+    "allowsharedkeyaccess",
+    "apiversion",
+    "bypass",
+    "capacity",
+    "defaultaction",
+    "disablelocalauth",
+    "enablerbacauthorization",
+    "enablesoftdelete",
+    "enablepurgeprotection",
+    "etag",
+    "family",
+    "httpsonly",
+    "kind",
+    "location",
+    "minimumtlsversion",
+    "name",
+    "networkingmode",
+    "provisioningstate",
+    "publicnetworkaccess",
+    "redundancymode",
+    "size",
+    "sku",
+    "tier",
+    "type",
+    "virtualnetworktype",
+    "zoneredundant",
+}
+_CREDENTIAL_STRING_MARKERS = (
+    "sig=",
+    "sv=",
+    "se=",
+    "sp=",
+    "sr=",
+    "sharedaccesskey",
+    "sharedaccesssignature",
+    "accountkey=",
+    "password=",
+    "pwd=",
+    "secret=",
+    "bearer ",
+    "basic ",
+    "-----begin",
+    "eyj",
+)
 _UTC_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 
 
@@ -86,16 +137,54 @@ def _is_secret_path(path: str, resource_id: str = "") -> bool:
     if _has_secret_marker(path):
         return True
     path_segments = re.findall(r"[A-Za-z0-9_$-]+", path)
-    leaf_name = path_segments[-1].casefold() if path_segments else ""
+    folded_segments = [segment.casefold() for segment in path_segments]
+    if _SECRET_VALUE_CONTAINERS.intersection(folded_segments):
+        return True
+    leaf_name = folded_segments[-1] if folded_segments else ""
     if leaf_name not in {"value", "secretvalue"}:
         return False
     if _resource_type(resource_id) in _SECRET_STORE_TYPES:
         return True
     return bool(
-        _SECRET_VALUE_CONTAINERS.intersection(
-            segment.casefold() for segment in path_segments[:-1]
-        )
+        _SECRET_VALUE_CONTAINERS.intersection(folded_segments[:-1])
     )
+
+
+def _is_safe_string_path(path: str) -> bool:
+    """Return whether a path is explicitly safe structural metadata."""
+    segments = [segment.casefold() for segment in re.findall(r"[A-Za-z0-9_$-]+", path)]
+    if len(segments) == 2 and segments[0] == "tags":
+        return True
+    if segments and segments[-1] not in _SAFE_STRING_LEAF_NAMES:
+        return False
+    if len(segments) == 1:
+        return True
+    if segments[0] == "properties":
+        return True
+    return segments in (
+        ["sku", "name"],
+        ["sku", "tier"],
+        ["sku", "family"],
+        ["sku", "size"],
+        ["identity", "type"],
+    )
+
+
+def _is_safe_container_path(path: str) -> bool:
+    segments = [segment.casefold() for segment in re.findall(r"[A-Za-z0-9_$-]+", path)]
+    return segments in (
+        ["tags"],
+        ["properties", "tags"],
+        ["identity"],
+        ["properties", "identity"],
+    ) or _is_safe_string_path(path)
+
+
+def _is_credential_free_string(value: str) -> bool:
+    if len(value) > 128 or "\n" in value or "\r" in value or "?" in value:
+        return False
+    folded = value.casefold()
+    return not any(marker in folded for marker in _CREDENTIAL_STRING_MARKERS)
 
 
 def _is_utc_timestamp(value: Any) -> bool:
@@ -199,9 +288,12 @@ def _flatten_delta(
         for child_key in ("delta", "children"):
             if child_key in delta and delta[child_key] is not None and not isinstance(delta[child_key], list):
                 raise WhatIfError("invalid_delta", f"delta at {property_path or '<root>'} must be a list.")
-        children = delta.get("delta") or delta.get("children")
-        if children is None and ("delta" in delta or "children" in delta):
-            children = []
+        child_lists = [
+            delta[key]
+            for key in ("delta", "children")
+            if isinstance(delta.get(key), list)
+        ]
+        children = child_lists[0] if child_lists else None
 
         child_secret_context = (
             parent_is_secret
@@ -351,6 +443,8 @@ def _redact_value(
     if depth > MAX_DEPTH:
         return "[VALUE TOO DEEPLY NESTED]"
     if isinstance(value, dict):
+        if value and not _is_safe_container_path(path):
+            return _REDACTED
         secret_object = _object_has_secret_marker(value)
         return {
             str(key): (
@@ -361,10 +455,18 @@ def _redact_value(
             for key, item in value.items()
         }
     if isinstance(value, list):
+        if value and not _is_safe_container_path(path):
+            return _REDACTED
         return [
             _redact_value(item, f"{path}[{index}]", depth + 1, resource_id)
             for index, item in enumerate(value)
         ]
+    if isinstance(value, str):
+        if _is_safe_string_path(path) and _is_credential_free_string(value):
+            return value
+        return _REDACTED
+    # JSON primitives are non-secret by type and remain visible unless the path
+    # crossed a secret-name or secret-container boundary above.
     return value
 
 

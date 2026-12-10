@@ -92,8 +92,7 @@ def dependency_closure(repo: Path, roots: list[Path], script_dir: Path) -> set[s
             parent = source.parent
             while True:
                 bicepconfig = parent / "bicepconfig.json"
-                if bicepconfig.is_file():
-                    closure.add(relative_to(bicepconfig, repo))
+                closure.add(relative_to(bicepconfig, repo))
                 if parent == repo:
                     break
                 parent = parent.parent
@@ -116,11 +115,6 @@ def dependency_closure(repo: Path, roots: list[Path], script_dir: Path) -> set[s
     except ValueError:
         raise ValueError("scripts directory is outside the repository root") from None
     return closure | {script_prefix}
-
-
-def touched_paths(repo: Path, commit: str) -> set[str]:
-    process = git(repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", commit)
-    return {line.replace("\\", "/") for line in process.stdout.splitlines() if line.strip()}
 
 
 def is_dependency(path: str, closure: set[str]) -> bool:
@@ -288,41 +282,54 @@ def main() -> int:
         print(json.dumps(payload, sort_keys=True))
         return 0
 
-    if strict and not offline:
-        merge_base = git(repo, "merge-base", "HEAD", effective_ref, check=False)
-        if merge_base.returncode != 0:
-            return fail(
-                {"status": "incomplete-history", "base_ref": args.base_ref},
-                f"Cannot establish a common ancestor between HEAD and {effective_ref!r}; refusing stale checkout state.",
-            )
+    merge_base = git(repo, "merge-base", "HEAD", effective_ref, check=False)
+    if merge_base.returncode != 0:
+        return fail(
+            {"status": "incomplete-history", "base_ref": args.base_ref},
+            f"Cannot establish a common ancestor between HEAD and {effective_ref!r}; refusing stale checkout state.",
+        )
 
-    commits = git(repo, "rev-list", "--reverse", f"HEAD..{effective_ref}").stdout.splitlines()
+    mb = merge_base.stdout.strip()
+    net_diff = git(repo, "diff", "--name-only", "-z", mb, effective_ref)
+    net_paths = [path.replace("\\", "/") for path in net_diff.stdout.split("\0") if path]
+    matched_paths = sorted(path for path in net_paths if is_dependency(path, closure))
+    if not matched_paths:
+        print(json.dumps({"status": "fresh", "base_ref": args.base_ref, "behind_commits": []}, sort_keys=True))
+        return 0
+
+    log_args = [
+        "log",
+        "--reverse",
+        "--first-parent",
+        "--format=%H%x00%ct%x00%s",
+        f"HEAD..{effective_ref}",
+        "--",
+        *matched_paths,
+    ]
+    commit_log = git(repo, *log_args)
+    if not commit_log.stdout.strip():
+        log_args.remove("--first-parent")
+        commit_log = git(repo, *log_args)
+
     stale_commits: list[dict[str, object]] = []
-    for commit in commits:
-        paths = sorted(path for path in touched_paths(repo, commit) if is_dependency(path, closure))
-        if not paths:
-            continue
-        metadata = git(repo, "show", "-s", "--format=%H%x00%ct%x00%s", commit).stdout.rstrip("\n").split("\0")
+    for record in commit_log.stdout.rstrip("\n").splitlines():
+        metadata = record.split("\0")
         stale_commits.append(
             {
                 "commit": metadata[0],
                 "timestamp": int(metadata[1]),
                 "subject": metadata[2],
-                "touched_dependencies": paths,
+                "touched_dependencies": matched_paths,
             }
         )
 
-    if stale_commits:
-        payload = {
-            "status": "stale",
-            "base_ref": args.base_ref,
-            "dependencies": sorted(path for path in closure if not path.endswith("/")),
-            "behind_commits": stale_commits,
-        }
-        return fail(payload, "Current checkout is stale for this stack; update it before applying.")
-
-    print(json.dumps({"status": "fresh", "base_ref": args.base_ref, "behind_commits": []}, sort_keys=True))
-    return 0
+    payload = {
+        "status": "stale",
+        "base_ref": args.base_ref,
+        "dependencies": sorted(path for path in closure if not path.endswith("/")),
+        "behind_commits": stale_commits,
+    }
+    return fail(payload, "Current checkout is stale for this stack; update it before applying.")
 
 
 if __name__ == "__main__":

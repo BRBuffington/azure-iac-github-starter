@@ -203,6 +203,27 @@ class GuardBranchAndSnapshotTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(changed, result.stderr)
 
+    def test_apply_detects_new_upstream_bicepconfig_dependency(self) -> None:
+        origin = self.repo("new-bicepconfig-origin")
+        clone = self.root / "new-bicepconfig-clone"
+        cloned = run(["git", "clone", str(origin), str(clone)], self.root)
+        self.assertEqual(cloned.returncode, 0, cloned.stderr)
+        git(clone, "checkout", "-b", "feature")
+
+        write(origin, "bicepconfig.json", '{"analyzers": {}}\n')
+        git(origin, "add", "bicepconfig.json")
+        git(origin, "commit", "-m", "add root bicep config")
+        advanced_commit = git(origin, "rev-parse", "HEAD")
+
+        self.assertFalse((clone / "bicepconfig.json").exists())
+        result = invoke_guard(clone, "--apply")
+
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        payload = json.loads(result.stderr.splitlines()[-1])
+        self.assertEqual(payload["status"], "stale")
+        self.assertEqual(payload["behind_commits"][0]["commit"], advanced_commit)
+        self.assertIn("bicepconfig.json", result.stderr)
+
     def test_up_to_date_or_ahead_feature_branch_is_allowed(self) -> None:
         for ahead in (False, True):
             with self.subTest(ahead=ahead):
@@ -262,6 +283,29 @@ class GuardBranchAndSnapshotTests(unittest.TestCase):
         self.assertEqual(payload["status"], "stale")
         self.assertEqual(payload["behind_commits"][0]["commit"], advanced_commit)
         self.assertEqual(git(clone, "rev-parse", "origin/main"), advanced_commit)
+
+    def test_apply_ignores_unrelated_merge_attributed_to_second_parent(self) -> None:
+        origin = self.repo("unrelated-merge-origin")
+        git(origin, "checkout", "-b", "older-unrelated")
+        write(origin, "other/unrelated.txt", "older unrelated work\n")
+        git(origin, "add", "other/unrelated.txt")
+        git(origin, "commit", "-m", "older unrelated work")
+
+        git(origin, "checkout", "main")
+        write(origin, "stack/main.bicep", "output included string = 'already in HEAD'\n")
+        git(origin, "add", "stack/main.bicep")
+        git(origin, "commit", "-m", "stack change already in feature")
+
+        clone = self.root / "unrelated-merge-clone"
+        cloned = run(["git", "clone", str(origin), str(clone)], self.root)
+        self.assertEqual(cloned.returncode, 0, cloned.stderr)
+        git(clone, "checkout", "-b", "feature")
+
+        git(origin, "merge", "--no-ff", "-m", "merge older unrelated work", "older-unrelated")
+        result = invoke_guard(clone, "--apply")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["status"], "fresh")
 
     def test_apply_local_main_uses_fresh_remote_ref(self) -> None:
         origin = self.repo("local-main-origin")

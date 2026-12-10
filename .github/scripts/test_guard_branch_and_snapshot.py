@@ -30,7 +30,16 @@ def run(command: list[str], cwd: Path, **kwargs: object) -> subprocess.Completed
 
 
 def git(repo: Path, *args: str) -> str:
-    result = run(["git", *args], repo)
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "GIT_AUTHOR_NAME": "Snapshot Test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "Snapshot Test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+    )
+    result = run(["git", *args], repo, env=environment)
     if result.returncode != 0:
         raise AssertionError(result.stderr)
     return result.stdout.strip()

@@ -540,6 +540,7 @@ param containerRegistryGovernance = {
 
 
 APIM = "Microsoft.ApiManagement/service"
+MCP_METADATA_PATH = "/.well-known/oauth-protected-resource"
 APIM_DNS_ZONE = (
     "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2"
     "/providers/Microsoft.Network/privateDnsZones/privatelink.azure-api.net"
@@ -602,7 +603,28 @@ def test_regulated_mcp_private_apim_diagnostics_and_auth() -> None:
     api, = (r["properties"] for r in rows if r["type"] == APIM + "/apis")
     assert api["subscriptionRequired"] is False and api["protocols"] == ["https"]
     assert api["serviceUrl"] == "https://api.example.org/api/mcp"
-    assert {r["properties"]["method"] for r in rows if r["type"] == APIM + "/apis/operations"} == {"POST", "GET", "DELETE"}
+    operations = [r for r in rows if r["type"] == APIM + "/apis/operations"]
+    assert sorted((op["properties"]["method"], op["properties"]["urlTemplate"]) for op in operations) == [
+        ("DELETE", "/"), ("GET", "/"), ("GET", MCP_METADATA_PATH), ("POST", "/"),
+    ]
+    discovery, = (op for op in operations if op["properties"]["urlTemplate"] == MCP_METADATA_PATH)
+    discovery_policy, = (r for r in rows if r["type"] == APIM + "/apis/operations/policies")
+    assert discovery_policy["id"] == f"{discovery['id']}/policies/policy"
+    metadata = ET.fromstring(discovery_policy["properties"]["value"])
+    assert not list(metadata.iter("base")) and not list(metadata.iter("validate-azure-ad-token"))
+    assert not list(metadata.iter("send-request")) and not list(metadata.find("backend"))
+    assert metadata.find("inbound/choose/when").get("condition") == "@(true && context.Request.PrivateEndpointConnection == null)"
+    response = metadata.find("inbound/return-response")
+    assert response.find("set-status").get("code") == "200"
+    assert response.findtext("set-header[@name='Content-Type']/value") == "application/json"
+    body = response.findtext("set-body")
+    assert "context.Request.OriginalUrl" in body
+    assert '["resource"] = url.Scheme + "://" + url.Host + "/" + context.Api.Path.Trim(\'/\'),' in body
+    assert dict(re.findall(r'\["(\w+)"\] = new JArray\("([^"]+)"\)', body)) == {
+        "authorization_servers": "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0",
+        "bearer_methods_supported": "header",
+        "scopes_supported": "00000000-0000-0000-0000-000000000503/.default",
+    }
     named_value, = (r["properties"] for r in rows if r["type"] == APIM + "/namedValues")
     assert named_value["secret"] is True and "value" not in named_value
     assert named_value["keyVault"] == {"secretIdentifier": "https://coe-connector.vault.azure.net/secrets/connector-oauth-basic"}
@@ -610,6 +632,7 @@ def test_regulated_mcp_private_apim_diagnostics_and_auth() -> None:
     xml = ET.fromstring(policy)
     auth, *_, outbound_auth = xml.find("inbound")
     assert auth.tag == "validate-azure-ad-token" and auth.get("header-name") == "Authorization"
+    assert auth.get("failed-validation-httpcode") == "401"
     assert auth.get("tenant-id") == "00000000-0000-0000-0000-000000000001"
     assert auth.findtext("audiences/audience") == "00000000-0000-0000-0000-000000000503"
     assert auth.findtext("required-claims/claim[@name='roles']/value") == "Mcp.Invoke"
@@ -620,8 +643,34 @@ def test_regulated_mcp_private_apim_diagnostics_and_auth() -> None:
     assert xml.find("inbound/set-header[@name='Authorization'][@exists-action='delete']") is not None
     assert outbound_auth.get("exists-action") == "override" and "backendBearer" in outbound_auth.findtext("value")
     assert xml.find("backend/forward-request").get("buffer-response") == "false"
-    assert list(xml.iter("set-body")) == [token.find("set-body")]
+    assert list(xml.find("inbound").iter("set-body")) == [token.find("set-body")]
+    on_error = xml.find("on-error/choose")
+    when = on_error.find("when")
+    condition = when.get("condition")
+    assert "context.Response?.StatusCode == 401" in condition
+    assert 'context.LastError?.Source == "validate-azure-ad-token"' in condition
+    unauthorized = when.find("return-response")
+    assert unauthorized.find("set-status").get("code") == "401"
+    assert json.loads(unauthorized.findtext("set-body")) == {"error": "unauthorized"}
+    challenge = unauthorized.findtext("set-header[@name='WWW-Authenticate'][@exists-action='override']/value")
+    assert r'Bearer error=\"invalid_token\", resource_metadata=\"' in challenge
+    assert all(part in challenge for part in ("context.Request.OriginalUrl", "url.Scheme", "url.Host", "context.Api.Path"))
+    assert MCP_METADATA_PATH in challenge
+    fallback = on_error.find("otherwise/return-response/set-status")
+    assert fallback.attrib == {"code": "502", "reason": "Gateway request failed"}
     assert not any(xml.iter("base")) and not any(xml.iter("trace")) and not list(xml.find("outbound"))
+
+
+def test_apim_standard_v2_without_regulated_mcp_keeps_legacy_networking() -> None:
+    general = APIM_CONFIG.split("  regulatedMcpApis:")[0]
+    for config in (general, general + "  sku: 'StandardV2'\n  virtualNetworkType: 'None'\n  regulatedMcpApis: {}\n"):
+        rows = _snapshot(SHARED_ROOT, PLATFORM, PLATFORM_RG, edit=lambda text: text + config + "}\n")
+        gateway, = (r for r in rows if r["type"] == APIM)
+        assert gateway["sku"]["name"] == "StandardV2"
+        assert gateway["properties"]["virtualNetworkType"] == "None"
+        assert not gateway["properties"].get("virtualNetworkConfiguration")
+        assert gateway["properties"]["publicNetworkAccess"] == "Enabled"
+        assert not any("pep-apim-" in r["name"] or r["type"] == APIM + "/apis" for r in rows)
 
 
 def test_apim_private_bootstrap_premium_and_fail_closed_inputs() -> None:
@@ -640,7 +689,9 @@ def test_apim_private_bootstrap_premium_and_fail_closed_inputs() -> None:
     policy, = (r["properties"]["value"] for r in rows if r["type"] == APIM + "/apis/policies")
     assert ET.fromstring(policy).find("inbound/choose/when").get("condition").startswith("@(false && ")
 
+    no_integration = APIM_CONFIG.replace("  regulatedMcpApis:", "  virtualNetworkType: 'None'\n  regulatedMcpApis:")
     for edit, error in (
+        (lambda t: _with_apim_network(t) + no_integration, "require StandardV2 with External outbound VNet integration"),
         (lambda t: t + APIM_CONFIG, "requires a dedicated network.apimSubnetResourceId"),
         (lambda t: _with_apim_network(t).replace(APIM_DNS_ZONE, "") + APIM_CONFIG, "requires network.apimPrivateDnsZoneResourceId"),
         (lambda t: _with_apim_network(t) + APIM_CONFIG.replace("  regulatedMcpApis:", "  bootstrapPrivateEndpoint: true\n  regulatedMcpApis:"), "Do not configure APIs during private endpoint bootstrap"),
@@ -652,6 +703,7 @@ def test_apim_private_bootstrap_premium_and_fail_closed_inputs() -> None:
 def main() -> None:
     test_acr_repository_grants_oidc_and_mode_migration()
     test_regulated_mcp_private_apim_diagnostics_and_auth()
+    test_apim_standard_v2_without_regulated_mcp_keeps_legacy_networking()
     test_apim_private_bootstrap_premium_and_fail_closed_inputs()
     test_shared_horizondb_is_off_in_existing_platform_snapshots()
     test_shared_horizondb_opt_in_and_network_guard()

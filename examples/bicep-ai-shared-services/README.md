@@ -79,8 +79,17 @@ param containerRegistryGovernance = {
    For private VNet injection or availability zones, use `sku: 'PremiumV2'` on a new
    gateway in a supported region, delegate the subnet to `Microsoft.ApiManagement/service`,
    and resolve the gateway hostname to the injected private VIP. PremiumV2 injection
-   does not use this stamp's StandardV2 PE bootstrap. See [Private Link](https://learn.microsoft.com/azure/api-management/private-endpoint)
+   does not use this stamp's StandardV2 PE bootstrap. Its injected gateway has no
+   public ingress; the `publicNetworkAccess` switch applies to Private Link.
+   See [Private Link](https://learn.microsoft.com/azure/api-management/private-endpoint)
    and [outbound integration](https://learn.microsoft.com/azure/api-management/integrate-vnet-outbound).
+
+   **Existing StandardV2 gateways:** With no regulated APIs or bootstrap, omit
+   `virtualNetworkType` or keep `None` to retain the existing public gateway without
+   adding subnets or Private Link. To migrate, leave `regulatedMcpApis` empty, set
+   `virtualNetworkType: 'External'`, and bootstrap Private Link as above. Confirm
+   existing callers can reach the private gateway before disabling public access
+   and adding regulated APIs.
 2. **Prove egress and provision secrets separately.** Associate the APIM subnet with
    the spoke UDR to the hub firewall. Allow only required TCP/443 destinations for
    the connector's distinct token and API hosts and Azure dependencies (including
@@ -96,7 +105,12 @@ param containerRegistryGovernance = {
    join with `:`, then Base64 encode). Never place it in parameters, logs, or policy XML.
 3. **Publish the API only after those checks pass.** For example, set the following
    in the platform parameters. Use a separate Entra app audience and assign the
-   `Mcp.Invoke` application role only to approved caller principals.
+   `Mcp.Invoke` application role only to approved caller principals. A caller
+   authentication failure returns `401` with a `WWW-Authenticate` challenge that
+   links to `/<api-path>/.well-known/oauth-protected-resource`. That `GET` returns
+   RFC 9728 metadata without a token or an upstream call, but is reachable only
+   over the private gateway. Use `https://<gateway-host>/<api-path>` as the MCP
+   resource and the advertised `/.default` scope to request an Entra app token.
 
    ```bicep
    param nonAgentApim = {

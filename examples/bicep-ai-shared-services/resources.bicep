@@ -239,19 +239,26 @@ var apimSku = nonAgentApim.?sku ?? 'StandardV2'
 var apimStandardV2 = apimSku == 'StandardV2'
 var apimPremiumV2 = apimSku == 'PremiumV2'
 var apimV2 = apimStandardV2 || apimPremiumV2
-var apimDefaultVnetType = apimStandardV2 ? 'External' : (apimPremiumV2 ? 'Internal' : 'None')
-var apimRequestedVnetType = nonAgentApim.?virtualNetworkType ?? apimDefaultVnetType
-var apimVnetType = (apimV2 ? apimRequestedVnetType == apimDefaultVnetType : apimRequestedVnetType != 'External')
-  ? apimRequestedVnetType
-  : fail('StandardV2 requires External outbound integration; PremiumV2 requires Internal injection; classic SKUs support None or Internal in this stamp.')
-var apimSubnetDelegation = !enableApim
-  ? ''
-  : (apimStandardV2 ? 'Microsoft.Web/serverFarms' : (apimPremiumV2 ? 'Microsoft.ApiManagement/service' : ''))
 var apimBootstrap = nonAgentApim.?bootstrapPrivateEndpoint ?? false
 var configuredMcpApis = items(nonAgentApim.?regulatedMcpApis ?? {})
-var regulatedMcpApis = empty(configuredMcpApis) || (apimV2 && !apimBootstrap)
+var apimDefaultVnetType = apimPremiumV2
+  ? 'Internal'
+  : (apimStandardV2 && (apimBootstrap || !empty(configuredMcpApis)) ? 'External' : 'None')
+var apimRequestedVnetType = nonAgentApim.?virtualNetworkType ?? apimDefaultVnetType
+var apimVnetTypeValid = apimStandardV2
+  ? contains(['None', 'External'], apimRequestedVnetType)
+  : (apimPremiumV2 ? apimRequestedVnetType == 'Internal' : apimRequestedVnetType != 'External')
+var apimVnetType = apimVnetTypeValid
+  ? apimRequestedVnetType
+  : fail('StandardV2 supports None or External; PremiumV2 requires Internal injection; classic SKUs support None or Internal in this stamp.')
+var apimStandardPrivateIngress = apimStandardV2 && (apimVnetType == 'External' || apimBootstrap)
+var apimSubnetDelegation = !enableApim || apimVnetType == 'None'
+  ? ''
+  : (apimStandardV2 ? 'Microsoft.Web/serverFarms' : (apimPremiumV2 ? 'Microsoft.ApiManagement/service' : ''))
+var apimRegulatedNetwork = apimV2 && apimVnetTypeValid && apimRequestedVnetType != 'None'
+var regulatedMcpApis = empty(configuredMcpApis) || (apimRegulatedNetwork && !apimBootstrap)
   ? configuredMcpApis
-  : fail('Regulated MCP APIs require StandardV2 with an approved private endpoint or injected PremiumV2. Do not configure APIs during private endpoint bootstrap.')
+  : fail('Regulated MCP APIs require StandardV2 with External outbound VNet integration and an approved private endpoint, or PremiumV2 with Internal VNet injection. Do not configure APIs during private endpoint bootstrap.')
 
 var carveApimSubnet = shouldCarveSubnets && !empty(carveApimPrefix)
 var rawApimSubnetId = carveApimSubnet
@@ -615,9 +622,9 @@ module nonAgentApimGateway 'br/public:avm/res/api-management/service:0.16.0' = i
     skuCapacity: nonAgentApim.?skuCapacity ?? 1
     virtualNetworkType: apimVnetType
     subnetResourceId: effectiveApimSubnetId
-    publicNetworkAccess: apimStandardV2 ? (apimBootstrap ? 'Enabled' : 'Disabled') : null
+    publicNetworkAccess: apimStandardPrivateIngress ? (apimBootstrap ? 'Enabled' : 'Disabled') : null
     managedIdentities: apimV2 ? { systemAssigned: true } : null
-    privateEndpoints: apimStandardV2
+    privateEndpoints: apimStandardPrivateIngress
       ? [
           {
             name: 'pep-${names.apim}'
@@ -754,6 +761,39 @@ resource regulatedOperation 'Microsoft.ApiManagement/service/apis/operations@202
       displayName: 'MCP ${operation.method}'
       method: operation.method
       urlTemplate: '/'
+    }
+  }
+]
+
+resource regulatedMetadataOperation 'Microsoft.ApiManagement/service/apis/operations@2024-05-01' = [
+  for (api, i) in regulatedMcpApis: {
+    parent: regulatedApi[i]
+    name: 'oauth-protected-resource'
+    dependsOn: [regulatedPolicy[i]]
+    properties: {
+      displayName: 'OAuth protected resource metadata'
+      method: 'GET'
+      urlTemplate: '/.well-known/oauth-protected-resource'
+    }
+  }
+]
+
+var regulatedMetadataPolicyXml = replace(
+  loadTextContent('./policies/regulated-mcp-metadata.xml'),
+  '__REQUIRE_PRIVATE_ENDPOINT__',
+  apimStandardV2 ? 'true' : 'false'
+)
+resource regulatedMetadataPolicy 'Microsoft.ApiManagement/service/apis/operations/policies@2024-05-01' = [
+  for (api, i) in regulatedMcpApis: {
+    parent: regulatedMetadataOperation[i]
+    name: 'policy'
+    properties: {
+      format: 'rawxml'
+      value: replace(
+        replace(regulatedMetadataPolicyXml, '__TENANT_ID__', tenant().tenantId),
+        '__CALLER_SCOPE__',
+        '${mcpEntraAudience(api.value.callerAudience)}/.default'
+      )
     }
   }
 ]

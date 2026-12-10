@@ -237,7 +237,7 @@ type SharedNonAgentApimSpec = {
   @maxValue(10)
   skuCapacity: int?
 
-  @description('Defaults to External for StandardV2, Internal for PremiumV2, and None for classic SKUs.')
+  @description('StandardV2 defaults to None unless bootstrapping Private Link or publishing regulated MCP (External). PremiumV2 defaults to Internal; classic SKUs default to None.')
   virtualNetworkType: ('None' | 'External' | 'Internal')?
 
   @description('StandardV2 first deployment only: create the gateway and private endpoint without publishing regulated APIs. Set false after endpoint approval.')

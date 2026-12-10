@@ -42,5 +42,24 @@
     <!-- No inherited policies or body transforms: preserve JSON-RPC and streaming responses verbatim. -->
     <backend><forward-request buffer-response="false" /></backend>
     <outbound />
-    <on-error><return-response><set-status code="502" reason="Gateway request failed" /></return-response></on-error>
+    <on-error>
+        <choose>
+            <when condition="@(context.Response?.StatusCode == 401 || context.LastError?.Source == &quot;validate-azure-ad-token&quot;)">
+                <return-response>
+                    <set-status code="401" reason="Unauthorized" />
+                    <set-header name="WWW-Authenticate" exists-action="override">
+                        <value>@{
+                            var url = context.Request.OriginalUrl;
+                            return "Bearer error=\"invalid_token\", resource_metadata=\"" + url.Scheme + "://" + url.Host + "/" + context.Api.Path.Trim('/') + "/.well-known/oauth-protected-resource\"";
+                        }</value>
+                    </set-header>
+                    <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+                    <set-body>{"error":"unauthorized"}</set-body>
+                </return-response>
+            </when>
+            <otherwise>
+                <return-response><set-status code="502" reason="Gateway request failed" /></return-response>
+            </otherwise>
+        </choose>
+    </on-error>
 </policies>

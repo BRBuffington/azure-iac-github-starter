@@ -489,10 +489,10 @@ jobs:
           deny-settings-excluded-actions: ${{ inputs.deny_settings_excluded_actions }}
 
       - name: Azure login (read-only post-apply posture OIDC)
-        if: ${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' }}
+        if: ${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' && vars.AZURE_POSTURE_CLIENT_ID != '' }}
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CI_CLIENT_ID }}
+          client-id: ${{ vars.AZURE_POSTURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
@@ -503,9 +503,13 @@ jobs:
           AZURE_SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
         run: |
           report="$RUNNER_TEMP/secret-posture.md"
+          rg_args=()
+          if [[ -n "${RESOURCE_GROUP:-}" ]]; then
+            rg_args=(--resource-group "$RESOURCE_GROUP")
+          fi
           if python3 .github/scripts/secret-posture.py \
             --subscription "$AZURE_SUBSCRIPTION" \
-            --resource-group "$RESOURCE_GROUP" \
+            "${rg_args[@]}" \
             --strict \
             --format markdown \
             --markdown-output "$report"; then

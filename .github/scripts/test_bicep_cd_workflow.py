@@ -200,22 +200,28 @@ class BicepCdContract(unittest.TestCase):
         create = next(s for s in steps if s.get("with", {}).get("operation") == "create")
         login = next(s for s in steps if s.get("name") == "Azure login (read-only post-apply posture OIDC)")
         audit = next(s for s in steps if s.get("name") == "Verify post-apply secret posture")
-        expected_if = "${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' }}"
+        audit_if = "${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' }}"
+        login_if = "${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' && vars.AZURE_POSTURE_CLIENT_ID != '' }}"
         self.assertLess(steps.index(create), steps.index(login))
         self.assertLess(steps.index(login), steps.index(audit))
-        self.assertEqual(login["if"], expected_if)
-        self.assertEqual(audit["if"], expected_if)
-        self.assertEqual(login["with"]["client-id"], "${{ vars.AZURE_CI_CLIENT_ID }}")
+        self.assertEqual(login["if"], login_if)
+        self.assertEqual(audit["if"], audit_if)
+        self.assertEqual(login["with"]["client-id"], "${{ vars.AZURE_POSTURE_CLIENT_ID }}")
         run = audit["run"]
         for required in (
             ".github/scripts/secret-posture.py",
             '--subscription "$AZURE_SUBSCRIPTION"',
-            '--resource-group "$RESOURCE_GROUP"',
+            "rg_args=()",
+            'if [[ -n "${RESOURCE_GROUP:-}" ]]; then',
+            'rg_args=(--resource-group "$RESOURCE_GROUP")',
+            '"${rg_args[@]}"',
             "--strict",
             'cat "$report" >> "$GITHUB_STEP_SUMMARY"',
         ):
             self.assertIn(required, run)
+        self.assertNotIn('--resource-group ""', run)
         self.assertNotIn("AZURE_CD_CLIENT_ID", run)
+        self.assertNotIn("AZURE_CI_CLIENT_ID", self.text[self.text.index(login["name"]):])
         self.assertLessEqual(len(self.workflow["on"]["workflow_dispatch"]["inputs"]), 10)
 
     def test_workflow_lint_covers_classifier_and_guard_contracts(self):

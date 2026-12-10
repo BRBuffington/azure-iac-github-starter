@@ -246,7 +246,13 @@ def _redis_database_finding(database: dict[str, Any]) -> dict[str, Any]:
             "redis-access-keys-readability",
         )
     properties = _properties(database)
-    disabled = isinstance(properties, dict) and properties.get("accessKeysAuthentication") == "Disabled"
+    if properties is None:
+        return _unreadable(
+            database_id,
+            AuditFailure("Redis Enterprise database properties were unreadable"),
+            "redis-access-keys-readability",
+        )
+    disabled = properties.get("accessKeysAuthentication") == "Disabled"
     return _finding(
         database_id,
         database_type,
@@ -304,8 +310,15 @@ def _inspect_resource(
 
     checks: list[tuple[str, bool, str]] = []
     if resource_type in {"microsoft.app/containerapps", "microsoft.app/jobs"}:
-        secrets = properties.get("configuration", {}).get("secrets", [])
-        if not isinstance(secrets, list) or any(not isinstance(item, dict) for item in secrets):
+        configuration = properties.get("configuration")
+        if configuration is None:
+            configuration = {}
+        elif not isinstance(configuration, dict):
+            return [_unreadable(resource_id, AuditFailure("container workload configuration metadata was unreadable"))]
+        secrets = configuration.get("secrets")
+        if secrets is None:
+            secrets = []
+        elif not isinstance(secrets, list) or any(not isinstance(item, dict) for item in secrets):
             return [_unreadable(resource_id, AuditFailure("container workload secrets metadata was unreadable"))]
         checks.append((
             "inline-containerapp-secret",
@@ -328,8 +341,22 @@ def _inspect_resource(
             properties.get("disableAccessKeyAuthentication") is not True,
             "Redis local access key authentication is enabled",
         ))
-    elif resource_type in {"microsoft.cognitiveservices/accounts", "microsoft.insights/components"}:
+    elif resource_type == "microsoft.cognitiveservices/accounts":
         checks.append(("local-auth-enabled", properties.get("disableLocalAuth") is not True, "local authentication is enabled"))
+    elif resource_type == "microsoft.insights/components":
+        disable_local_auth = (
+            properties.get("DisableLocalAuth")
+            if "DisableLocalAuth" in properties
+            else properties.get("disableLocalAuth")
+        )
+        compliant = disable_local_auth is True
+        return [_finding(
+            resource_id,
+            raw_type,
+            "local-auth-enabled",
+            "compliant" if compliant else "noncompliant",
+            "DisableLocalAuth=True" if compliant else "DisableLocalAuth is not True",
+        )]
     elif resource_type == "microsoft.storage/storageaccounts":
         checks.append(("storage-shared-key-enabled", properties.get("allowSharedKeyAccess") is not False, "storage shared key access is enabled"))
     elif resource_type == "microsoft.apimanagement/service":
@@ -386,7 +413,12 @@ def audit(client: ArmClient, subscription: str, resource_group: str | None = Non
         ),
     )
     for resource in ordered_resources:
-        findings.extend(_inspect_resource(client, resource, redis_database_ids))
+        try:
+            findings.extend(_inspect_resource(client, resource, redis_database_ids))
+        except (TypeError, KeyError, AttributeError, ValueError):
+            resource_id = resource.get("id")
+            scope = resource_id if isinstance(resource_id, str) and resource_id.startswith("/") else "Resource Graph result"
+            findings.append(_unreadable(scope, AuditFailure("resource payload could not be evaluated")))
     findings.sort(key=lambda item: (item["resource_id"].casefold(), item["check"], item["status"]))
     return {
         "scope_disclaimer": DISCLAIMER,

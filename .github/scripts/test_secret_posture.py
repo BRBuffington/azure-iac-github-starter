@@ -59,7 +59,7 @@ class SecretPostureTests(unittest.TestCase):
             resource("Microsoft.Cache/redis", "redis", {"disableAccessKeyAuthentication": True}),
             resource("Microsoft.Cache/redisEnterprise", "redis-enterprise", {"accessKeysAuthentication": "Disabled"}),
             resource("Microsoft.CognitiveServices/accounts", "cog", {"disableLocalAuth": True}),
-            resource("Microsoft.Insights/components", "ai", {"disableLocalAuth": True}),
+            resource("Microsoft.Insights/components", "ai", {"DisableLocalAuth": True}),
             resource("Microsoft.Storage/storageAccounts", "storage", {"allowSharedKeyAccess": False}),
             resource("Microsoft.ApiManagement/service", "apim", {}),
         ]
@@ -110,6 +110,75 @@ class SecretPostureTests(unittest.TestCase):
         database_urls = [url for url in client.gets if "/databases?" in url]
         self.assertEqual(len(database_urls), 2)
         self.assertTrue(all("/databases?api-version=2024-10-01" in url for url in database_urls))
+
+    def test_application_insights_disable_local_auth_casing_and_fail_closed_states(self):
+        resources = [
+            resource("Microsoft.Insights/components", "enabled", {"DisableLocalAuth": True}),
+            resource("Microsoft.Insights/components", "disabled", {"DisableLocalAuth": False}),
+            resource("Microsoft.Insights/components", "missing", {}),
+            resource("Microsoft.Insights/components", "normalized", {"disableLocalAuth": True}),
+        ]
+        client = RecordingClient([{"data": resources, "resultTruncated": "false"}])
+
+        report = posture.audit(client, SUB, RG)
+
+        self.assertEqual(report["compliant_count"], 2)
+        self.assertEqual(report["noncompliant_count"], 2)
+        by_name = {item["resource_id"].rsplit("/", 1)[-1]: item for item in report["findings"]}
+        self.assertEqual(by_name["enabled"]["message"], "DisableLocalAuth=True")
+        self.assertEqual(by_name["normalized"]["message"], "DisableLocalAuth=True")
+        self.assertEqual(by_name["disabled"]["message"], "DisableLocalAuth is not True")
+        self.assertEqual(by_name["missing"]["message"], "DisableLocalAuth is not True")
+
+    def test_container_app_null_configuration_is_empty_and_corruption_is_quarantined(self):
+        resources = [
+            resource("Microsoft.App/containerApps", "null-config", {"configuration": None}),
+            resource("Microsoft.App/containerApps", "corrupt-config", {"configuration": "corrupt"}),
+        ]
+        client = RecordingClient([{"data": resources, "resultTruncated": "false"}])
+
+        report = posture.audit(client, SUB, RG)
+
+        self.assertEqual(report["compliant_count"], 1)
+        self.assertEqual(report["unreadable_count"], 1)
+        by_name = {item["resource_id"].rsplit("/", 1)[-1]: item for item in report["findings"]}
+        self.assertEqual(by_name["null-config"]["status"], "compliant")
+        self.assertEqual(by_name["corrupt-config"]["status"], "unreadable")
+
+        strict_client = RecordingClient([{"data": resources, "resultTruncated": "false"}])
+        with TemporaryDirectory() as directory:
+            report_path = Path(directory) / "report.json"
+            with patch.object(posture, "_get_access_token", return_value=SYNTHETIC_TOKEN), patch.object(
+                posture, "ArmClient", return_value=strict_client
+            ), patch("sys.stdout", new=io.StringIO()):
+                exit_code = posture.main([
+                    "--subscription", SUB, "--strict", "--json-output", str(report_path),
+                ])
+            strict_report = json.loads(report_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(exit_code, 3)
+        self.assertEqual(strict_report["compliant_count"], 1)
+        self.assertEqual(strict_report["unreadable_count"], 1)
+        self.assertEqual(len(strict_report["findings"]), 2)
+
+    def test_unexpected_resource_evaluation_error_is_quarantined(self):
+        broken = resource("Microsoft.Storage/storageAccounts", "broken", {})
+        healthy = resource("Microsoft.Storage/storageAccounts", "healthy", {"allowSharedKeyAccess": False})
+        client = RecordingClient([{"data": [broken, healthy], "resultTruncated": "false"}])
+        inspect_resource = posture._inspect_resource
+
+        def inspect_with_failure(client_arg, resource_arg, known_database_ids=None):
+            if resource_arg["id"] == broken["id"]:
+                raise ValueError("malformed synthetic payload")
+            return inspect_resource(client_arg, resource_arg, known_database_ids)
+
+        with patch.object(posture, "_inspect_resource", side_effect=inspect_with_failure):
+            report = posture.audit(client, SUB, RG)
+
+        self.assertEqual(report["compliant_count"], 1)
+        self.assertEqual(report["unreadable_count"], 1)
+        self.assertEqual(len(report["findings"]), 2)
+        self.assertTrue(any(item["resource_id"] == broken["id"] for item in report["findings"]))
 
     def test_resource_graph_skip_token_pagination_and_rg_filter(self):
         client = RecordingClient([

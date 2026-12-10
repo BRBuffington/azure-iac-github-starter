@@ -1,4 +1,4 @@
-// East US workload spoke with local Consumption ACA, shared Hub 01, and private PostgreSQL.
+// East US workload spoke with local Consumption ACA, shared Hub 01, and Private Link PostgreSQL 18.
 
 using '../resources.bicep'
 extends './common.bicepparam'
@@ -14,6 +14,8 @@ var region = 'eastus'
 var devSubId = '00000000-0000-0000-0000-000000000101'
 var dnsSubId = '00000000-0000-0000-0000-000000000900'
 var dnsRg = 'rg-connectivity-hub-eus2'
+var spokeRg = 'rg-coe-cred-net-dev-eus'
+var spokeVnet = 'vnet-coe-cred-dev-eus'
 var hubDns = buildHubPrivateDnsZones(dnsSubId, dnsRg)
 var plat = buildConventionPlatformIds(devSubId, 'coe', env, region)
 var hub01 = buildConventionHubRefs(devSubId, 'coe', 'ai-hub01', env, region)
@@ -36,17 +38,15 @@ param governanceTags = {
 }
 
 param network = {
-  privateEndpointSubnetResourceId: ''
+  privateEndpointSubnetResourceId: '/subscriptions/${devSubId}/resourceGroups/${spokeRg}/providers/Microsoft.Network/virtualNetworks/${spokeVnet}/subnets/snet-pe-credentialing-dev'
   keyVaultPrivateDnsZoneResourceId: hubDns.keyVault
   blobPrivateDnsZoneResourceId: hubDns.blob
-  // VNet-integrated PostgreSQL uses a delegated-access zone, not a Private Link zone.
-  postgresPrivateDnsZoneResourceId: '/subscriptions/${dnsSubId}/resourceGroups/${dnsRg}/providers/Microsoft.Network/privateDnsZones/cred-dev.postgres.database.azure.com'
+  postgresPrivateDnsZoneResourceId: hubDns.postgres
   carveSubnetsEscapeHatch: {
-    vnetResourceGroupName: 'rg-coe-cred-net-dev-eus'
-    vnetName: 'vnet-coe-cred-dev-eus'
+    vnetResourceGroupName: spokeRg
+    vnetName: spokeVnet
     privateEndpointSubnetPrefix: '10.240.16.0/26'
     acaSubnetPrefix: '10.240.16.64/26'
-    postgresSubnetPrefix: '10.240.16.128/27'
   }
 }
 
@@ -70,6 +70,7 @@ param hostedAgents = {
 }
 
 param postgres = {
+  networkingMode: 'privateEndpoint'
   skuName: 'Standard_B2ms'
   tier: 'Burstable'
   storageSizeGB: 64

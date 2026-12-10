@@ -109,10 +109,8 @@ def test_whatif_guard_blocks_rg_and_vnet_lifecycle_while_allowing_child_subnets(
 
 def test_whatif_guard_cli_allow_rg_create_still_blocks_vnet_delete() -> None:
     guard = _load_guard_module()
-    work_dir = REPO / ".pytest_cache"
-    work_dir.mkdir(parents=True, exist_ok=True)
-    sample = work_dir / "_whatif_mixed_probe.json"
-    try:
+    with tempfile.TemporaryDirectory() as directory:
+        sample = Path(directory) / "whatif_mixed_probe.json"
         sample.write_text(
             json.dumps(
                 {
@@ -133,8 +131,6 @@ def test_whatif_guard_cli_allow_rg_create_still_blocks_vnet_delete() -> None:
         )
         rc = guard.main(["--input", str(sample), "--allow-rg-create"])
         assert rc == 1
-    finally:
-        sample.unlink(missing_ok=True)
 
 
 def _assert_foundry_telemetry_and_rbac(by_type: dict[str, list[dict]]) -> None:
@@ -244,7 +240,10 @@ def test_production_snapshot_enforces_security_naming_and_split_rg_contracts() -
     assert caphost["properties"]["threadStorageConnections"] == ["cosno-coe-ai-hub01-prd-eus2-uj23h"]
 
     pg = by_type["Microsoft.DBforPostgreSQL/flexibleServers"][0]
-    assert pg["properties"]["network"]["publicNetworkAccess"] == "Disabled"
+    pg_network = pg["properties"]["network"]
+    assert pg_network["publicNetworkAccess"] == "Disabled"
+    assert pg_network["delegatedSubnetResourceId"].endswith("/subnets/snet-psql-prd")
+    assert pg_network["privateDnsZoneArmResourceId"]
     assert pg["properties"]["authConfig"]["activeDirectoryAuth"] == "Enabled"
     assert pg["properties"]["authConfig"]["passwordAuth"] == "Disabled"
 
@@ -532,7 +531,7 @@ def test_eastus_workload_spoke_consumption_hub_and_postgres() -> None:
         return [row for row in rows if row["type"].lower() == arm_type.lower()]
 
     subnets = {r["properties"]["addressPrefix"]: r["id"] for r in resources("Microsoft.Network/virtualNetworks/subnets")}
-    assert set(subnets) == {"10.240.16.0/26", "10.240.16.64/26", "10.240.16.128/27"}
+    assert set(subnets) == {"10.240.16.0/26", "10.240.16.64/26"}
     assert all("/resourceGroups/rg-coe-cred-net-dev-eus/" in r for r in subnets.values())
     assert all("/virtualNetworks/vnet-coe-cred-dev-eus/" in r for r in subnets.values())
     assert not resources("Microsoft.Network/virtualNetworks")
@@ -558,14 +557,86 @@ def test_eastus_workload_spoke_consumption_hub_and_postgres() -> None:
     assert postgres["location"] == "eastus" and postgres["name"].endswith("-eus")
     assert postgres["sku"] == {"name": "Standard_B2ms", "tier": "Burstable"}
     props = postgres["properties"]
-    assert props["version"] == "18"
     assert props["storage"]["storageSizeGB"] == 64
     assert props["highAvailability"]["mode"] == "Disabled"
-    assert props["authConfig"]["activeDirectoryAuth"] == "Enabled"
-    assert props["authConfig"]["passwordAuth"] == "Disabled"
-    assert props["network"]["delegatedSubnetResourceId"] == subnets["10.240.16.128/27"]
-    assert props["network"]["publicNetworkAccess"] == "Disabled"
-    assert props["network"]["privateDnsZoneArmResourceId"].endswith("/cred-dev.postgres.database.azure.com")
+    assert len(resources("Microsoft.KeyVault/vaults")) == len(resources("Microsoft.Storage/storageAccounts")) == 1
+    _assert_postgres_private_endpoint(rows, explicit_dns=True)
+
+
+def _assert_postgres_private_endpoint(rows: list[dict], *, explicit_dns: bool) -> None:
+    (postgres,) = (r for r in rows if r["type"] == "Microsoft.DBforPostgreSQL/flexibleServers")
+    props = postgres["properties"]
+    assert props["version"] == "18"
+    assert props["authConfig"] == {
+        "activeDirectoryAuth": "Enabled",
+        "passwordAuth": "Disabled",
+        "tenantId": "00000000-0000-0000-0000-000000000001",
+    }
+    assert props["network"] == {"publicNetworkAccess": "Disabled"}
+    assert not any(r["type"] == postgres["type"] + "/firewallRules" for r in rows)
+
+    (endpoint,) = (
+        r for r in rows if r["type"] == "Microsoft.Network/privateEndpoints"
+        and any(c["properties"]["privateLinkServiceId"] == postgres["id"]
+                for c in r["properties"]["privateLinkServiceConnections"])
+    )
+    (connection,) = endpoint["properties"]["privateLinkServiceConnections"]
+    assert connection["properties"]["groupIds"] == ["postgresqlServer"]
+    (subnet,) = (
+        r for r in rows if r["type"] == "Microsoft.Network/virtualNetworks/subnets"
+        and r["name"].endswith("/snet-pe-credentialing-dev")
+    )
+    assert endpoint["properties"]["subnet"]["id"] == subnet["id"]
+    workload_rg = postgres["id"].split("/providers/", 1)[0]
+    assert endpoint["id"].startswith(workload_rg + "/providers/")
+    assert not subnet["id"].startswith(workload_rg + "/providers/")
+
+    dns_groups = [r for r in rows if r["type"] == "Microsoft.Network/privateEndpoints/privateDnsZoneGroups"
+                  and r["id"].startswith(endpoint["id"] + "/")]
+    if explicit_dns:
+        (dns,) = dns_groups
+        (zone,) = dns["properties"]["privateDnsZoneConfigs"]
+        assert zone["properties"]["privateDnsZoneId"].endswith(
+            "/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/"
+            "privatelink.postgres.database.azure.com"
+        )
+    else:
+        assert not dns_groups
+
+
+def _without_postgres_dns(text: str) -> str:
+    return text.replace("  postgresPrivateDnsZoneResourceId: hubDns.postgres\n", "")
+
+
+def test_postgres_private_endpoint_supports_policy_managed_dns() -> None:
+    rows = _snapshot(STAMP_ROOT, "cred-eus-dev", "rg-coe-credentialing-dev-eus", edit=_without_postgres_dns)
+    _assert_postgres_private_endpoint(rows, explicit_dns=False)
+
+
+def test_postgres_networking_guards_fail_closed() -> None:
+    def delegated(text: str) -> str:
+        return text.replace("networkingMode: 'privateEndpoint'", "networkingMode: 'delegatedSubnet'")
+
+    def with_delegated_subnet(text: str) -> str:
+        return text.replace(
+            "param network = {", "param network = {\n  postgresDelegatedSubnetResourceId: plat.postgresSubnetId"
+        )
+
+    def without_pe_subnet(text: str) -> str:
+        return re.sub(r"(?m)^  privateEndpointSubnetResourceId: .*", "  privateEndpointSubnetResourceId: ''", text)
+
+    def with_carved_postgres_subnet(text: str) -> str:
+        return text.replace("    acaSubnetPrefix:", "    postgresSubnetPrefix: '10.240.16.128/27'\n    acaSubnetPrefix:")
+
+    for edit, failure in (
+        (without_pe_subnet, "privateEndpoint mode requires network.privateEndpointSubnetResourceId"),
+        (with_delegated_subnet, "privateEndpoint mode must not set network.postgresDelegatedSubnetResourceId"),
+        (with_carved_postgres_subnet, "privateEndpoint mode must not set network.postgresDelegatedSubnetResourceId"),
+        (delegated, "delegatedSubnet mode requires network.postgresDelegatedSubnetResourceId"),
+        (lambda text: _without_postgres_dns(with_delegated_subnet(delegated(text))),
+         "delegatedSubnet mode requires network.postgresPrivateDnsZoneResourceId"),
+    ):
+        _snapshot(STAMP_ROOT, "cred-eus-dev", "rg-coe-credentialing-dev-eus", edit=edit, failure=failure)
 
 
 def test_workload_cidr_cli_reads_both_file_formats_and_fails_closed() -> None:
@@ -698,6 +769,8 @@ def main() -> None:
     test_workload_horizondb_uses_carved_pe_subnet()
     test_workload_horizondb_guards_fail_closed()
     test_eastus_workload_spoke_consumption_hub_and_postgres()
+    test_postgres_private_endpoint_supports_policy_managed_dns()
+    test_postgres_networking_guards_fail_closed()
     test_workload_aca_logs_route_to_the_shared_workspace_without_keys()
     test_workload_cidr_cli_reads_both_file_formats_and_fails_closed()
     test_whatif_guard_fails_closed_on_malformed_or_failed_envelopes()

@@ -95,7 +95,7 @@ type CarveSubnetsSpec = {
 @sealed()
 @description('Network & Private Link DNS resource IDs owned by Platform Connectivity (RG #1 / Central Hub).')
 type NetworkFoundationRefs = {
-  @description('Pre-provisioned Private Endpoint subnet resource ID in RG #1 (leave empty when workload-carved subnets are configured via carveSubnetsEscapeHatch).')
+  @description('Private Endpoint subnet resource ID in RG #1. Required for PostgreSQL privateEndpoint mode; otherwise may be empty if the PE subnet is carved by the stamp.')
   privateEndpointSubnetResourceId: string
 
   @description('Private DNS Zone ID for privatelink.horizondb.azure.com (required when horizonDb is set).')
@@ -107,7 +107,7 @@ type NetworkFoundationRefs = {
   @description('Optional pre-provisioned Microsoft.App/environments subnet ID for Foundry Standard/Hosted Agents when central IT withholds subnets/write.')
   agentDelegatedSubnetResourceId: string?
 
-  @description('Optional delegated PostgreSQL subnet ID when deploying a workload PostgreSQL Flexible Server.')
+  @description('Pre-provisioned subnet ID for delegated PostgreSQL. Must be omitted in privateEndpoint mode.')
   postgresDelegatedSubnetResourceId: string?
 
   // [WORKAROUND #3 — SPLIT-HORIZON / HUB vs. SPOKE PRIVATE DNS ZONES]
@@ -132,7 +132,7 @@ type NetworkFoundationRefs = {
   @description('Optional Private DNS Zone ID for privatelink.services.ai.azure.com (required when foundryHub == null).')
   aiServicesPrivateDnsZoneResourceId: string?
 
-  @description('Optional Private DNS Zone ID for privatelink.postgres.database.azure.com (required when postgres != null).')
+  @description('PostgreSQL DNS zone ID. Required for delegatedSubnet; for privateEndpoint, use privatelink.postgres.database.azure.com or omit for centrally managed DNS.')
   postgresPrivateDnsZoneResourceId: string?
 
   @description('Optional Private DNS Zone ID for privatelink.search.windows.net (required when hostedAgents != null).')
@@ -290,6 +290,9 @@ type ContainerWorkloadSpec = {
 @sealed()
 @description('Optional workload-owned PostgreSQL 18 Flexible Server (Entra-only auth + Private Link/delegated subnet).')
 type PostgresWorkloadSpec = {
+  @description('Networking mode. Defaults to delegatedSubnet for existing configurations. Use privateEndpoint only for a new server.')
+  networkingMode: ('delegatedSubnet' | 'privateEndpoint')?
+
   @description('Compute SKU name (e.g. Standard_B2ms for Dev/Uat, Standard_D4ds_v5 for Prod).')
   skuName: string
 

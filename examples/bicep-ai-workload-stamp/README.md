@@ -167,16 +167,42 @@ The four-root catalog is `bicep-ai-spoke-network` (RG #1, connectivity),
 (Hub RG, Foundry and shared agent stores), and `bicep-ai-workload-stamp`
 (RG #3, per use case).
 
-[`cred-eus-dev`](configs/cred-eus-dev.bicepparam) carves PE, ACA, and PostgreSQL
-subnets in an existing workload-dedicated spoke (`vnet-coe-cred-dev-eus`). It
-creates an internal Consumption-only ACA environment with zero minimum app
-replicas ([no replica compute charge at zero replicas](https://learn.microsoft.com/azure/container-apps/billing#no-replicas-are-running);
-networking and other services can still incur charges). It creates a thin-slice project and `caphostproj` in East
-US Hub 01 and deploys Entra-only PostgreSQL 18 (`Standard_B2ms`, Burstable,
-64 GiB, HA disabled) in the delegated subnet. Provision and link the delegated
-PostgreSQL DNS zone and confirm SKU/version availability in the target subscription.
-For a cross-subscription zone, also register `Microsoft.DBforPostgreSQL` in the
-DNS subscription.
+[`cred-eus-dev`](configs/cred-eus-dev.bicepparam) carves only `snet-pe` and the
+ACA infrastructure subnet in an existing workload-dedicated spoke. It keeps Key
+Vault and Blob on Private Link and creates an internal Consumption-only ACA
+environment with zero minimum app replicas ([no replica compute charge at zero replicas](https://learn.microsoft.com/azure/container-apps/billing#no-replicas-are-running);
+networking and other services can still incur charges). It creates a thin-slice
+Foundry project and `caphostproj` in East US Hub 01 and deploys Entra-only
+PostgreSQL 18 (`Standard_B2ms`, Burstable, 64 GiB, HA disabled).
+
+### PostgreSQL 18 networking modes
+
+- **`privateEndpoint` (recommended for greenfield hub-spoke):** Set
+  `postgres.networkingMode` to `privateEndpoint` and supply the `snet-pe` ID in
+  `network.privateEndpointSubnetResourceId`, even if the stamp carves the subnet.
+  Do not set `network.postgresDelegatedSubnetResourceId` or a PostgreSQL subnet
+  prefix. The server has no VNet injection or public access; the private endpoint
+  lives in the workload resource group. This avoids PostgreSQL
+  `serviceAssociationLinks` writes on `CanNotDelete`-locked central IT VNets and
+  the need for a custom per-server delegated DNS zone. The endpoint still needs
+  permission to join the shared subnet; carving still requires subnet write access.
+- **Private Link DNS:** Set `network.postgresPrivateDnsZoneResourceId` to the hub's
+  `privatelink.postgres.database.azure.com` zone ID to create an explicit DNS zone
+  group. Omit it only when central IT manages the zone group with an Azure Policy
+  `DeployIfNotExists` assignment. Ensure the zone is linked or resolvable from
+  client VNets and verify the server FQDN resolves to the endpoint before cutover.
+- **`delegatedSubnet` (default when omitted):** Keep the existing PostgreSQL
+  delegated subnet ID or carved PostgreSQL prefix and the DNS zone ID for the
+  delegated server. Ensure that zone is linked to the server's VNet. For a
+  cross-subscription delegated DNS zone, also register
+  `Microsoft.DBforPostgreSQL` in the DNS subscription.
+
+**Council guardrail:** VNet injection to Private Link is not an in-place toggle
+in this stamp. Use `privateEndpoint` for a greenfield server or a blue/green
+restore to a new server, never to convert an existing VNet-injected server in
+place. A separate service-managed network migration is not part of this stamp.
+Confirm PostgreSQL version and SKU availability in the target region and
+subscription before deployment.
 
 Pass `--approved-supernet <CIDR>` and/or `--reserved-cidrs-file <FILE>` to
 `scripts/deploy-stack.sh` or `scripts/guard_whatif.py`. The file accepts a JSON

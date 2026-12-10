@@ -162,7 +162,17 @@ var carveAgentPrefix = carveSpec.?agentSubnetPrefix ?? ''
 var carvePostgresPrefix = carveSpec.?postgresSubnetPrefix ?? ''
 var configuredAcaSubnetId = network.?acaInfrastructureSubnetResourceId ?? ''
 var configuredAgentSubnetId = network.?agentDelegatedSubnetResourceId ?? ''
-var configuredPostgresSubnetId = network.?postgresDelegatedSubnetResourceId ?? ''
+var configuredPostgresSubnetId = trim(network.?postgresDelegatedSubnetResourceId ?? '')
+var configuredPostgresDnsZoneId = trim(network.?postgresPrivateDnsZoneResourceId ?? '')
+var usePostgresPrivateEndpoint = postgres.?networkingMode == 'privateEndpoint'
+var usePostgresDelegatedSubnet = postgres != null && !usePostgresPrivateEndpoint
+var postgresPrivateEndpointValid = !usePostgresPrivateEndpoint
+  ? true
+  : ((!empty(configuredPostgresSubnetId) || !empty(trim(carvePostgresPrefix)))
+      ? fail('PostgreSQL privateEndpoint mode must not set network.postgresDelegatedSubnetResourceId or network.carveSubnetsEscapeHatch.postgresSubnetPrefix.')
+      : (!empty(trim(network.privateEndpointSubnetResourceId))
+          ? true
+          : fail('PostgreSQL privateEndpoint mode requires network.privateEndpointSubnetResourceId.')))
 var configuredSharedAcaEnvId = sharedPlatform.?sharedContainerAppsEnvironmentResourceId ?? ''
 var configuredAiGatewayUrl = sharedPlatform.?sharedAiGatewayUrl ?? ''
 
@@ -200,7 +210,7 @@ var subnetDefinitions = [
         }
       ]
     : [])
-  ...((shouldCarveSubnets && !empty(carvePostgresPrefix))
+  ...((shouldCarveSubnets && !usePostgresPrivateEndpoint && !empty(carvePostgresPrefix))
     ? [
         {
           name: 'snet-psql-${workloadName}-${environmentName}'
@@ -247,22 +257,22 @@ var effectiveAcaSubnetId = !empty(configuredAcaSubnetId)
           ? fail('Creating a workload Container Apps Environment requires network.acaInfrastructureSubnetResourceId or network.carveSubnetsEscapeHatch.acaSubnetPrefix.')
           : ''))
 
-var effectivePostgresSubnetId = !empty(configuredPostgresSubnetId)
+var delegatedPostgresSubnetId = !empty(configuredPostgresSubnetId)
   ? configuredPostgresSubnetId
-  : ((shouldCarveSubnets && !empty(carvePostgresPrefix))
+  : ((shouldCarveSubnets && !empty(trim(carvePostgresPrefix)))
       ? resourceId(
           carveVnetRg,
           'Microsoft.Network/virtualNetworks/subnets',
           carveVnetName,
           'snet-psql-${workloadName}-${environmentName}'
         )
-      : (postgres != null
-          ? fail('Enabling postgres requires network.postgresDelegatedSubnetResourceId or network.carveSubnetsEscapeHatch.postgresSubnetPrefix.')
-          : ''))
+      : (usePostgresDelegatedSubnet
+          ? fail('PostgreSQL delegatedSubnet mode requires network.postgresDelegatedSubnetResourceId or network.carveSubnetsEscapeHatch.postgresSubnetPrefix.')
+          : null))
 
-var effectivePostgresDnsZoneId = (postgres != null && empty(network.?postgresPrivateDnsZoneResourceId))
-  ? fail('Enabling postgres requires network.postgresPrivateDnsZoneResourceId so PostgreSQL Flexible Server remains private-only.')
-  : (network.?postgresPrivateDnsZoneResourceId ?? '')
+var delegatedPostgresDnsZoneId = usePostgresDelegatedSubnet && empty(configuredPostgresDnsZoneId)
+  ? fail('PostgreSQL delegatedSubnet mode requires network.postgresPrivateDnsZoneResourceId.')
+  : configuredPostgresDnsZoneId
 
 var rawAgentSubnetId = !empty(configuredAgentSubnetId)
   ? configuredAgentSubnetId
@@ -934,7 +944,7 @@ resource projectCapabilityHost 'Microsoft.CognitiveServices/accounts/projects/ca
 }
 
 // 6. Optional PostgreSQL 18 Flexible Server (Entra-Only Auth + Resource Lock)
-module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16.2' = if (postgres != null && databaseSelectionValid) {
+module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16.2' = if (postgres != null && databaseSelectionValid && postgresPrivateEndpointValid) {
   dependsOn: [
     carvedSubnets
   ]
@@ -948,12 +958,29 @@ module postgresServer 'br/public:avm/res/db-for-postgre-sql/flexible-server:0.16
     availabilityZone: postgres.?availabilityZone ?? -1
     highAvailability: postgres.?highAvailability ?? 'Disabled'
     publicNetworkAccess: 'Disabled'
-    delegatedSubnetResourceId: !empty(effectivePostgresSubnetId) ? effectivePostgresSubnetId : null
-    privateDnsZoneArmResourceId: !empty(effectivePostgresDnsZoneId) ? effectivePostgresDnsZoneId : null
+    delegatedSubnetResourceId: delegatedPostgresSubnetId
+    privateDnsZoneArmResourceId: usePostgresPrivateEndpoint ? '' : delegatedPostgresDnsZoneId
+    privateEndpoints: usePostgresPrivateEndpoint
+      ? [
+          {
+            subnetResourceId: network.privateEndpointSubnetResourceId
+            resourceGroupResourceId: resourceGroup().id
+            service: 'postgresqlServer'
+            privateDnsZoneGroup: empty(configuredPostgresDnsZoneId)
+              ? null
+              : {
+                  privateDnsZoneGroupConfigs: [
+                    { privateDnsZoneResourceId: configuredPostgresDnsZoneId }
+                  ]
+                }
+            tags: allTags
+          }
+        ]
+      : null
     authConfig: {
       activeDirectoryAuth: 'Enabled'
       passwordAuth: 'Disabled'
-      tenantId: tenant().tenantId
+      tenantId: subscription().tenantId
     }
     administrators: postgres != null
       ? [

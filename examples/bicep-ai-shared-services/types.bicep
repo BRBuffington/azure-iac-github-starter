@@ -79,7 +79,7 @@ type CarveSharedSubnetsSpec = {
   @description('Optional CIDR for a shared ACA Environment subnet (delegated to Microsoft.App/environments) when sharedAcaEnvironment is enabled.')
   acaSubnetPrefix: string?
 
-  @description('Optional CIDR for an internal API Management subnet when nonAgentApim uses Classic Internal VNet mode.')
+  @description('Optional CIDR for the dedicated APIM subnet. V2 SKUs require an NSG and a hub firewall route table.')
   apimSubnetPrefix: string?
 
   @description('Optional Network Security Group resource ID attached to carved platform subnets.')
@@ -102,8 +102,11 @@ type SharedNetworkFoundationRefs = {
   @description('Optional pre-provisioned Microsoft.App/environments subnet ID when deploying an optional shared ACA Environment without subnet carving.')
   acaInfrastructureSubnetResourceId: string?
 
-  @description('Optional pre-provisioned subnet ID when deploying optional non-agent APIM in Classic Internal VNet mode.')
+  @description('Optional dedicated APIM subnet ID: outbound integration for StandardV2 or injection for Internal SKUs.')
   apimSubnetResourceId: string?
+
+  @description('Private DNS zone ID for privatelink.azure-api.net; required for StandardV2 inbound Private Link.')
+  apimPrivateDnsZoneResourceId: string?
 
   // [WORKAROUND #3 — HUB vs. SPOKE PRIVATE DNS ZONE PARAMETERIZATION]
   // Normal CAF: all `privatelink.*` zones live once in the Connectivity Hub
@@ -173,6 +176,49 @@ type SharedAcaEnvironmentSpec = {
   dedicatedProfiles: DedicatedWorkloadProfileSpec[]?
 }
 
+@sealed()
+type AcrRepositoryBinding = {
+  @description('Managed identity or service principal object ID (not its client ID).')
+  @minLength(36)
+  @maxLength(36)
+  principalId: string
+  access: 'pull' | 'push'
+  @minLength(1)
+  repositories: string[]
+}
+
+@sealed()
+type AcrOidcPublisher = {
+  @minLength(1)
+  githubOrganization: string
+  @minLength(1)
+  githubRepository: string
+}
+
+@export()
+@sealed()
+type ContainerRegistryGovernanceSpec = {
+  @description('Keep LegacyRegistryPermissions until workload and ACR Task identities are migrated.')
+  roleAssignmentMode: ('LegacyRegistryPermissions' | 'AbacRepositoryPermissions')?
+  @description('One entry per principal/access pair. List all exact repository names for that grant.')
+  repositoryBindings: AcrRepositoryBinding[]?
+  @description('One publisher UAMI per ACR repository map key, federated only to the GitHub acr-publish environment.')
+  oidcPublishers: { *: AcrOidcPublisher }?
+}
+
+@sealed()
+type RegulatedMcpApiSpec = {
+  @description('Audience of the gateway Entra application in the deployment tenant; requires the Mcp.Invoke app role.')
+  @minLength(1)
+  callerAudience: string
+  @description('HTTPS base URL of the upstream MCP endpoint (no query or fragment).')
+  backendApiUrl: string
+  @description('Separate HTTPS OAuth token endpoint (no query or fragment).')
+  oauthTokenUrl: string
+  @description('Versionless Key Vault secret URI for the base64-encoded OAuth Basic client credentials.')
+  oauthBasicCredentialSecretUri: string
+}
+
 @export()
 @sealed()
 @description('Optional shared API Management gateway fronting model-only Gateway Hubs (`explicitSharedAiGatewayUrl`) or multi-consumer non-agent REST APIs (Foundry Agent runtimes connect directly to regional Agent Hubs and never traverse APIM).')
@@ -183,16 +229,25 @@ type SharedNonAgentApimSpec = {
   @description('Publisher organization display name.')
   publisherName: string
 
-  @description('APIM SKU (`Developer` for non-SLA dev/test, `Premium` for Classic Internal VNet production, or `StandardV2` for VNet outbound integration).')
-  sku: ('Developer' | 'StandardV2' | 'Premium')
+  @description('StandardV2 (default) combines Private Link ingress and outbound integration. PremiumV2 uses private VNet injection.')
+  sku: ('Developer' | 'StandardV2' | 'Premium' | 'PremiumV2')?
 
   @description('Scale unit capacity (default 1).')
   @minValue(1)
   @maxValue(10)
   skuCapacity: int?
 
-  @description('Classic VNet injection mode (`Internal` supported on `Developer`/`Premium`; use `None` on `StandardV2`).')
-  virtualNetworkType: ('None' | 'Internal')
+  @description('Defaults to External for StandardV2, Internal for PremiumV2, and None for classic SKUs.')
+  virtualNetworkType: ('None' | 'External' | 'Internal')?
+
+  @description('StandardV2 first deployment only: create the gateway and private endpoint without publishing regulated APIs. Set false after endpoint approval.')
+  bootstrapPrivateEndpoint: bool?
+
+  @description('Optional name of an existing managed-identity Application Insights logger on this service; applies the same no-content diagnostic settings.')
+  applicationInsightsLoggerName: string?
+
+  @description('Optional regulated MCP APIs keyed by a unique lower-case API ID/path. Configure only after private networking and Key Vault access are ready.')
+  regulatedMcpApis: { *: RegulatedMcpApiSpec }?
 }
 
 @export()

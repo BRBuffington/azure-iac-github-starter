@@ -20,6 +20,7 @@ import {
   TelemetryExportSinkSpec
   SharedAcaEnvironmentSpec
   SharedNonAgentApimSpec
+  ContainerRegistryGovernanceSpec
   HorizonDbSpec
   SharedPlatformOutputs
 } from './types.bicep'
@@ -29,6 +30,13 @@ import {
   cafResourceName
   cafCompactUniqueName
   cafSharedRegistryName
+  acrRepositoryCondition
+  acrPublisherSubject
+  containsOnlyCharacters
+  xmlEscape
+  mcpHttpsUrl
+  mcpEntraAudience
+  versionlessKeyVaultSecretUri
 } from './functions.bicep'
 
 @description('Azure region for all regional resources. Defaults dynamically to the target Resource Group location.')
@@ -70,6 +78,9 @@ param network SharedNetworkFoundationRefs
 @description('Append a deterministic 5-character hash suffix to the shared Container Registry name (false matches `buildConventionPlatformIds`; set true when the convention name is globally taken).')
 param useDeterministicRegistryHash bool = false
 
+@description('Optional ACR repository governance and OIDC publishers. Legacy registry permissions are preserved by default.')
+param containerRegistryGovernance ContainerRegistryGovernanceSpec = {}
+
 @description('Apply resource-level CanNotDelete locks on shared stateful platform stores (true in prd).')
 param enableStatefulDeleteLocks bool = (environmentName == 'prd')
 
@@ -107,7 +118,7 @@ param sharedAcaEnvironment SharedAcaEnvironmentSpec = {
   zoneRedundant: (environmentName == 'prd')
 }
 
-@description('Optional shared API Management gateway strictly for multi-consumer non-agent REST APIs (`null` by default; never auto-wired as an AI model gateway).')
+@description('Optional shared API Management gateway for non-agent REST APIs and private regulated MCP endpoints (`null` by default; never auto-wired as an AI model gateway).')
 param nonAgentApim SharedNonAgentApimSpec?
 
 @description('Optional private-only Azure HorizonDB cluster (null = disabled).')
@@ -177,7 +188,7 @@ var subnetDefinitions = [
         {
           name: 'snet-apim-${platformName}-${environmentName}'
           prefix: carveApimPrefix
-          delegation: ''
+          delegation: apimSubnetDelegation
           networkSecurityGroupResourceId: carveSpec.?networkSecurityGroupResourceId
           routeTableResourceId: carveSpec.?routeTableResourceId
         }
@@ -224,13 +235,26 @@ var effectiveAcaSubnetId = createSharedAcaEnv && empty(rawAcaSubnetId)
   : rawAcaSubnetId
 
 var enableApim = nonAgentApim != null
-var apimVnetType = nonAgentApim.?virtualNetworkType ?? 'None'
 var apimSku = nonAgentApim.?sku ?? 'StandardV2'
-var apimVnetComboValid = !enableApim || apimVnetType != 'Internal' || (apimSku == 'Developer' || apimSku == 'Premium')
-  ? true
-  : fail('nonAgentApim.virtualNetworkType = Internal is supported on Developer or Premium SKUs; use virtualNetworkType = None on StandardV2.')
+var apimStandardV2 = apimSku == 'StandardV2'
+var apimPremiumV2 = apimSku == 'PremiumV2'
+var apimV2 = apimStandardV2 || apimPremiumV2
+var apimDefaultVnetType = apimStandardV2 ? 'External' : (apimPremiumV2 ? 'Internal' : 'None')
+var apimRequestedVnetType = nonAgentApim.?virtualNetworkType ?? apimDefaultVnetType
+var apimVnetType = (apimV2 ? apimRequestedVnetType == apimDefaultVnetType : apimRequestedVnetType != 'External')
+  ? apimRequestedVnetType
+  : fail('StandardV2 requires External outbound integration; PremiumV2 requires Internal injection; classic SKUs support None or Internal in this stamp.')
+var apimSubnetDelegation = !enableApim
+  ? ''
+  : (apimStandardV2 ? 'Microsoft.Web/serverFarms' : (apimPremiumV2 ? 'Microsoft.ApiManagement/service' : ''))
+var apimBootstrap = nonAgentApim.?bootstrapPrivateEndpoint ?? false
+var configuredMcpApis = items(nonAgentApim.?regulatedMcpApis ?? {})
+var regulatedMcpApis = empty(configuredMcpApis) || (apimV2 && !apimBootstrap)
+  ? configuredMcpApis
+  : fail('Regulated MCP APIs require StandardV2 with an approved private endpoint or injected PremiumV2. Do not configure APIs during private endpoint bootstrap.')
 
-var rawApimSubnetId = shouldCarveSubnets && !empty(carveApimPrefix)
+var carveApimSubnet = shouldCarveSubnets && !empty(carveApimPrefix)
+var rawApimSubnetId = carveApimSubnet
   ? resourceId(
       carveVnetRg,
       'Microsoft.Network/virtualNetworks/subnets',
@@ -239,9 +263,13 @@ var rawApimSubnetId = shouldCarveSubnets && !empty(carveApimPrefix)
     )
   : (network.?apimSubnetResourceId ?? '')
 
-var effectiveApimSubnetId = enableApim && apimVnetComboValid && apimVnetType == 'Internal' && empty(rawApimSubnetId)
-  ? fail('nonAgentApim with virtualNetworkType = Internal requires network.apimSubnetResourceId or network.carveSubnetsEscapeHatch.apimSubnetPrefix.')
-  : rawApimSubnetId
+var effectiveApimSubnetId = !enableApim || apimVnetType == 'None'
+  ? null
+  : (empty(rawApimSubnetId) || toLower(rawApimSubnetId) == toLower(effectivePeSubnetId)
+      ? fail('APIM requires a dedicated network.apimSubnetResourceId or network.carveSubnetsEscapeHatch.apimSubnetPrefix, separate from the Private Endpoint subnet.')
+      : (apimV2 && carveApimSubnet && (empty(carveSpec.?networkSecurityGroupResourceId ?? '') || empty(carveSpec.?routeTableResourceId ?? ''))
+          ? fail('A carved APIM v2 subnet requires an NSG and a hub firewall route table.')
+          : rawApimSubnetId))
 
 var enableTelemetrySink = telemetryExport != null
 var useTelemetryHns = telemetryExport.?enableHierarchicalNamespace ?? false
@@ -405,7 +433,7 @@ module containerRegistry 'br/public:avm/res/container-registry/registry:0.13.3' 
     acrAdminUserEnabled: false
     anonymousPullEnabled: false
     azureADAuthenticationAsArmPolicyStatus: 'enabled'
-    roleAssignmentMode: 'LegacyRegistryPermissions'
+    roleAssignmentMode: containerRegistryGovernance.?roleAssignmentMode ?? 'LegacyRegistryPermissions'
     publicNetworkAccess: 'Disabled'
     networkRuleBypassOptions: 'None'
     lock: statefulLock
@@ -434,6 +462,82 @@ module containerRegistry 'br/public:avm/res/container-registry/registry:0.13.3' 
     enableTelemetry: false
   }
 }
+
+// Stage repository grants before switching an existing registry to ABAC mode.
+var acrRepositoryReader = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  'b93aa761-3e63-49ed-ac28-beffa264f7ac'
+)
+var acrRepositoryWriter = subscriptionResourceId(
+  'Microsoft.Authorization/roleDefinitions',
+  '2a1e307c-b015-4ebd-883e-5b7698a07328'
+)
+var acrBindings = containerRegistryGovernance.?repositoryBindings ?? []
+var acrBindingKeys = map(acrBindings, binding => '${toLower(binding.principalId)}/${binding.access}')
+var validatedAcrBindings = length(union(acrBindingKeys, [])) == length(acrBindings) ? acrBindings : fail('Combine ACR repository grants into one binding per principal/access pair.')
+var acrPublishers = items(containerRegistryGovernance.?oidcPublishers ?? {})
+var acrPublisherNames = map(acrPublishers, publisher => 'id-acr-publish-${uniqueString(uniqueSeed, publisher.key)}')
+
+resource sharedRegistry 'Microsoft.ContainerRegistry/registries@2025-11-01' existing = {
+  name: names.acr
+}
+
+resource acrRepositoryGrant 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for binding in validatedAcrBindings: {
+    scope: sharedRegistry
+    name: guid(
+      sharedRegistry.id,
+      toLower(binding.principalId),
+      binding.access == 'pull' ? acrRepositoryReader : acrRepositoryWriter
+    )
+    dependsOn: [containerRegistry]
+    properties: {
+      principalId: binding.principalId
+      principalType: 'ServicePrincipal'
+      roleDefinitionId: binding.access == 'pull' ? acrRepositoryReader : acrRepositoryWriter
+      conditionVersion: '2.0'
+      condition: acrRepositoryCondition(binding.repositories)
+    }
+  }
+]
+
+module acrPublisherIdentity 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = [
+  for (publisher, i) in acrPublishers: {
+    params: {
+      name: acrPublisherNames[i]
+      location: location
+      tags: union(allTags, { AcrRepository: publisher.key })
+      enableTelemetry: false
+      federatedIdentityCredentials: [
+        {
+          name: 'acr-publish'
+          issuer: 'https://token.actions.githubusercontent.com'
+          audiences: ['api://AzureADTokenExchange']
+          subject: acrPublisherSubject(publisher.value.githubOrganization, publisher.value.githubRepository)
+        }
+      ]
+    }
+  }
+]
+
+resource acrPublisherGrant 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for (publisher, i) in acrPublishers: {
+    scope: sharedRegistry
+    name: guid(
+      sharedRegistry.id,
+      resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', acrPublisherNames[i]),
+      acrRepositoryWriter
+    )
+    dependsOn: [containerRegistry]
+    properties: {
+      principalId: acrPublisherIdentity[i].outputs.principalId
+      principalType: 'ServicePrincipal'
+      roleDefinitionId: acrRepositoryWriter
+      conditionVersion: '2.0'
+      condition: acrRepositoryCondition([publisher.key])
+    }
+  }
+]
 
 // 4. Shared internal Container Apps Environment (enabled by default; zoneRedundant: true in prd; set `enabled: false` only when product stamps deploy isolated environments)
 module sharedAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (createSharedAcaEnv) {
@@ -478,11 +582,30 @@ module sharedAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (cre
   }
 }
 
-// 5. Optional Non-Agent Shared API Management (`null` by default; never wired to `sharedAiGatewayUrl`)
+// Request diagnostics are suppressed; use platform metrics without relying on wildcard matching.
+var apimSafeMessage = {
+  body: { bytes: 0 }
+  headers: []
+  dataMasking: { queryParams: [{ value: '*', mode: 'Hide' }] }
+}
+var apimSafePipeline = {
+  request: apimSafeMessage
+  response: apimSafeMessage
+}
+var apimSafeDiagnostic = {
+  backend: apimSafePipeline
+  frontend: apimSafePipeline
+  logClientIp: false
+  sampling: { samplingType: 'fixed', percentage: 0 }
+  verbosity: 'error'
+  operationNameFormat: 'Name'
+}
+var apimDnsZoneId = network.?apimPrivateDnsZoneResourceId ?? ''
+var appInsightsLoggerName = nonAgentApim.?applicationInsightsLoggerName ?? ''
+
+// StandardV2 requires an approved Private Endpoint before public access can be disabled.
 module nonAgentApimGateway 'br/public:avm/res/api-management/service:0.16.0' = if (enableApim) {
-  dependsOn: [
-    carvedSubnets
-  ]
+  dependsOn: [carvedSubnets]
   params: {
     name: names.apim
     location: location
@@ -491,16 +614,149 @@ module nonAgentApimGateway 'br/public:avm/res/api-management/service:0.16.0' = i
     sku: apimSku
     skuCapacity: nonAgentApim.?skuCapacity ?? 1
     virtualNetworkType: apimVnetType
-    subnetResourceId: apimVnetType == 'Internal' ? effectiveApimSubnetId : null
+    subnetResourceId: effectiveApimSubnetId
+    publicNetworkAccess: apimStandardV2 ? (apimBootstrap ? 'Enabled' : 'Disabled') : null
+    managedIdentities: apimV2 ? { systemAssigned: true } : null
+    privateEndpoints: apimStandardV2
+      ? [
+          {
+            name: 'pep-${names.apim}'
+            subnetResourceId: effectivePeSubnetId
+            resourceGroupResourceId: resourceGroup().id
+            privateDnsZoneGroup: {
+              privateDnsZoneGroupConfigs: [
+                {
+                  privateDnsZoneResourceId: endsWith(
+                      toLower(apimDnsZoneId),
+                      '/privatednszones/privatelink.azure-api.net'
+                    )
+                    ? apimDnsZoneId
+                    : fail('StandardV2 requires network.apimPrivateDnsZoneResourceId for privatelink.azure-api.net.')
+                }
+              ]
+            }
+            tags: allTags
+          }
+        ]
+      : []
     diagnosticSettings: [
       {
         workspaceResourceId: logAnalytics.outputs.resourceId
+        metricCategories: [{ category: 'AllMetrics' }]
+        logCategoriesAndGroups: []
       }
     ]
     tags: allTags
     enableTelemetry: false
   }
 }
+
+resource existingApim 'Microsoft.ApiManagement/service@2024-05-01' existing = {
+  name: names.apim
+}
+
+// The AVM diagnostic child defaults alwaysLog to allErrors; omit it here so zero sampling applies to errors too.
+resource apimMonitorDiagnostic 'Microsoft.ApiManagement/service/diagnostics@2024-05-01' = if (enableApim) {
+  parent: existingApim
+  name: 'azuremonitor'
+  dependsOn: [nonAgentApimGateway]
+  properties: union(apimSafeDiagnostic, { loggerId: '/loggers/azuremonitor' })
+}
+
+resource apimAppInsightsDiagnostic 'Microsoft.ApiManagement/service/diagnostics@2024-05-01' = if (enableApim && !empty(appInsightsLoggerName)) {
+  parent: existingApim
+  name: 'applicationinsights'
+  dependsOn: [nonAgentApimGateway]
+  properties: union(apimSafeDiagnostic, {
+    loggerId: '/loggers/${appInsightsLoggerName}'
+    httpCorrelationProtocol: 'None'
+    metrics: false
+  })
+}
+
+resource regulatedApi 'Microsoft.ApiManagement/service/apis@2024-05-01' = [
+  for api in regulatedMcpApis: {
+    parent: existingApim
+    name: api.key
+    dependsOn: [nonAgentApimGateway, apimMonitorDiagnostic, apimAppInsightsDiagnostic]
+    properties: {
+      displayName: api.key
+      path: containsOnlyCharacters(api.key, 'abcdefghijklmnopqrstuvwxyz0123456789-')
+        ? api.key
+        : fail('Use a lower-case MCP API ID with letters, digits or hyphens.')
+      protocols: ['https']
+      serviceUrl: mcpHttpsUrl(api.value.backendApiUrl)
+      subscriptionRequired: false
+    }
+  }
+]
+
+resource regulatedOAuthCredential 'Microsoft.ApiManagement/service/namedValues@2024-05-01' = [
+  for api in regulatedMcpApis: {
+    parent: existingApim
+    name: '${api.key}-oauth-basic'
+    dependsOn: [nonAgentApimGateway]
+    properties: {
+      displayName: '${api.key}-oauth-basic'
+      secret: true
+      // The pre-authorized APIM system-assigned identity resolves the versionless URI.
+      keyVault: {
+        secretIdentifier: versionlessKeyVaultSecretUri(api.value.oauthBasicCredentialSecretUri)
+      }
+    }
+  }
+]
+
+var regulatedPolicyXml = replace(
+  loadTextContent('./policies/regulated-mcp.xml'),
+  '__REQUIRE_PRIVATE_ENDPOINT__',
+  apimStandardV2 ? 'true' : 'false'
+)
+resource regulatedPolicy 'Microsoft.ApiManagement/service/apis/policies@2024-05-01' = [
+  for (api, i) in regulatedMcpApis: {
+    parent: regulatedApi[i]
+    name: 'policy'
+    dependsOn: [regulatedOAuthCredential[i]]
+    properties: {
+      format: 'rawxml'
+      value: replace(
+        replace(
+          replace(
+            replace(regulatedPolicyXml, '__TENANT_ID__', tenant().tenantId),
+            '__AUDIENCE__',
+            mcpEntraAudience(api.value.callerAudience)
+          ),
+          '__OAUTH_TOKEN_URL__',
+          xmlEscape(mcpHttpsUrl(api.value.oauthTokenUrl))
+        ),
+        '__OAUTH_BASIC_NAMED_VALUE__',
+        '${api.key}-oauth-basic'
+      )
+    }
+  }
+]
+
+// Publish operations only after caller validation and outbound authentication are in place.
+var regulatedOperations = flatten(map(
+  regulatedMcpApis,
+  (api, i) =>
+    map(['POST', 'GET', 'DELETE'], method => {
+      apiIndex: i
+      method: method
+    })
+))
+resource regulatedOperation 'Microsoft.ApiManagement/service/apis/operations@2024-05-01' = [
+  for operation in regulatedOperations: {
+    parent: regulatedApi[operation.apiIndex]
+    name: toLower(operation.method)
+    dependsOn: [regulatedPolicy[operation.apiIndex]]
+    properties: {
+      displayName: 'MCP ${operation.method}'
+      method: operation.method
+      urlTemplate: '/'
+    }
+  }
+]
 
 var resolvedSharedAcaEnvId = createSharedAcaEnv ? (sharedAcaEnv.?outputs.resourceId ?? '') : ''
 

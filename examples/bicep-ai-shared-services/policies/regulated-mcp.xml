@@ -1,0 +1,46 @@
+<policies>
+    <inbound>
+        <!-- Authenticate the caller locally; do not forward the caller's Entra token. -->
+        <validate-azure-ad-token tenant-id="__TENANT_ID__" header-name="Authorization" failed-validation-httpcode="401" failed-validation-error-message="Unauthorized">
+            <audiences><audience>__AUDIENCE__</audience></audiences>
+            <required-claims><claim name="roles" match="all"><value>Mcp.Invoke</value></claim></required-claims>
+        </validate-azure-ad-token>
+        <choose>
+            <when condition="@(__REQUIRE_PRIVATE_ENDPOINT__ &amp;&amp; context.Request.PrivateEndpointConnection == null)">
+                <return-response><set-status code="403" reason="Private endpoint required" /></return-response>
+            </when>
+            <when condition="@(context.Request.OriginalUrl.Query.Count != 0)">
+                <return-response><set-status code="400" reason="Query parameters are not supported" /></return-response>
+            </when>
+        </choose>
+        <set-header name="Authorization" exists-action="delete" />
+        <set-header name="Ocp-Apim-Subscription-Key" exists-action="delete" />
+        <set-header name="Cookie" exists-action="delete" />
+        <set-header name="Proxy-Authorization" exists-action="delete" />
+        <!-- APIM's managed identity resolves a Key Vault named value; OAuth is a separate trust boundary. -->
+        <send-request mode="new" response-variable-name="oauthResponse" timeout="15" ignore-error="true">
+            <set-url>__OAUTH_TOKEN_URL__</set-url>
+            <set-method>POST</set-method>
+            <set-header name="Authorization" exists-action="override"><value>Basic {{__OAUTH_BASIC_NAMED_VALUE__}}</value></set-header>
+            <set-header name="Content-Type" exists-action="override"><value>application/x-www-form-urlencoded</value></set-header>
+            <set-body>grant_type=client_credentials</set-body>
+        </send-request>
+        <set-variable name="backendBearer" value='@{
+            var response = context.Variables.GetValueOrDefault&lt;IResponse&gt;("oauthResponse", null);
+            if (response == null || response.StatusCode != 200) { return ""; }
+            var token = response.Body.As&lt;JObject&gt;();
+            return string.Equals((string)token["token_type"], "Bearer", StringComparison.OrdinalIgnoreCase)
+                ? (string)token["access_token"] ?? "" : "";
+        }' />
+        <choose>
+            <when condition='@(string.IsNullOrWhiteSpace((string)context.Variables["backendBearer"]))'>
+                <return-response><set-status code="502" reason="Upstream authentication failed" /></return-response>
+            </when>
+        </choose>
+        <set-header name="Authorization" exists-action="override"><value>@("Bearer " + (string)context.Variables["backendBearer"])</value></set-header>
+    </inbound>
+    <!-- No inherited policies or body transforms: preserve JSON-RPC and streaming responses verbatim. -->
+    <backend><forward-request buffer-response="false" /></backend>
+    <outbound />
+    <on-error><return-response><set-status code="502" reason="Gateway request failed" /></return-response></on-error>
+</policies>

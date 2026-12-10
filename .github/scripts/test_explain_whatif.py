@@ -136,6 +136,90 @@ class ExplainWhatIfTests(unittest.TestCase):
         self.assertIn("Advisory reviewer aid based on sanitized `what-if` data", markdown)
         self.assertIn("never auto-bypasses", markdown)
 
+    def test_camel_case_credentials_and_secret_store_values_are_redacted_in_outputs(self):
+        secret_store_rid = (
+            "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-owned/"
+            "providers/Microsoft.KeyVault/vaults/example/secrets/demo"
+        )
+        secret_paths = (
+            "properties.appLogsConfiguration.logAnalyticsConfiguration.sharedKey",
+            "properties.primaryKey",
+            "properties.clientSecret",
+        )
+        changes = [
+            {
+                "resourceId": RID,
+                "changeType": "Modify",
+                "delta": [
+                    *[
+                        leaf("Modify", path, f"old-{index}", f"new-{index}")
+                        for index, path in enumerate(secret_paths)
+                    ],
+                    leaf("Modify", "properties.keyVaultUri", "https://before.example", "https://after.example"),
+                    leaf("Modify", "properties.sku.name", "Basic", "Standard"),
+                ],
+            },
+            {
+                "resourceId": secret_store_rid,
+                "changeType": "Modify",
+                "delta": [leaf("Modify", "properties.value", "old-secret-value", "new-secret-value")],
+            },
+        ]
+
+        summary = classifier.summarize_whatif(payload(*changes))
+        markdown = classifier.render_markdown_summary(summary)
+        safe_json = json.dumps(classifier._safe_output_summary(summary), sort_keys=True)
+
+        redacted_rows = [
+            row
+            for row in summary["changes"]
+            if row["property_path"] in {*secret_paths, "properties.value"}
+        ]
+        self.assertEqual(len(redacted_rows), 4)
+        self.assertTrue(
+            all(row["before"] == "[REDACTED]" and row["after"] == "[REDACTED]" for row in redacted_rows)
+        )
+        for secret in (
+            *(f"old-{index}" for index in range(3)),
+            *(f"new-{index}" for index in range(3)),
+            "old-secret-value",
+            "new-secret-value",
+        ):
+            self.assertNotIn(secret, markdown)
+            self.assertNotIn(secret, safe_json)
+        for visible in ("https://before.example", "https://after.example", "Basic", "Standard"):
+            self.assertIn(visible, markdown)
+            self.assertIn(visible, safe_json)
+
+    def test_lowercase_compound_secret_paths_match_without_redacting_key_prefixes(self):
+        secret_paths = (
+            "properties.sharedkey",
+            "properties.primarykey",
+            "properties.clientsecret",
+            "properties.accesstoken",
+            "properties.adminpassword",
+            "properties.connectionstring",
+            "properties.connstring",
+        )
+        for path in secret_paths:
+            with self.subTest(path=path):
+                rows = classifier.flatten_whatif(payload({
+                    "resourceId": RID,
+                    "changeType": "Modify",
+                    "delta": [leaf("Modify", path, "old", "new")],
+                }))
+                self.assertEqual((rows[0]["before"], rows[0]["after"]), ("[REDACTED]", "[REDACTED]"))
+
+        visible_rows = classifier.flatten_whatif(payload({
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [
+                leaf("Modify", "properties.keyVaultUri", "old-uri", "new-uri"),
+                leaf("Modify", "properties.keyName", "old-name", "new-name"),
+            ],
+        }))
+        self.assertTrue(all(row["before"] != "[REDACTED]" and row["after"] != "[REDACTED]" for row in visible_rows))
+
     def test_secret_named_value_siblings_are_redacted_in_markdown_and_json_output(self):
         nested = {
             "resourceId": RID,

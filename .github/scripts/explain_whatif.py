@@ -14,7 +14,19 @@ from typing import Any
 MAX_DEPTH = 64
 MAX_DISPLAY_CHARS = 600
 _REDACTED = "[REDACTED]"
-_SECRET_PATTERN = re.compile(r"secret|password|passwd|token|connection.?string|api.?key|access.?key|(^|[.\[\]_-])key(s)?($|[.\[\]_-])|private.?key", re.I)
+_SECRET_PATTERN = re.compile(
+    r"secret|password|passwd|passphrase|credential|token|conn(?:ection)?.?string|api.?key|access.?key|private.?key"
+    r"|(?:^|[.\[\]_\-/])key(?:s)?(?:$|[.\[\]_\-/])"
+    r"|(?:^|[.\[\]_\-/])(?:shared|primary|secondary|account|master|admin|sas|auth|signing|encryption|instrumentation|query|subscription|host|function|system)keys?(?:$|[.\[\]_\-/])",
+    re.I,
+)
+_CAMEL_CASE_SECRET_SUFFIX_PATTERN = re.compile(
+    r"[a-z0-9](?:Keys?|Secrets?|Tokens?|Password|Passphrase|Credentials?|ConnectionString|ConnString)(?=$|[.\[\]_\-/])"
+)
+_SECRET_STORE_TYPES = {
+    "microsoft.appconfiguration/configurationstores/keyvalues",
+    "microsoft.keyvault/vaults/secrets",
+}
 _UTC_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 
 
@@ -31,6 +43,33 @@ def _require_dict(value: Any, label: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise WhatIfError("invalid_payload_shape", f"{label} must be a JSON object.")
     return value
+
+
+def _has_secret_marker(value: str) -> bool:
+    return bool(_SECRET_PATTERN.search(value) or _CAMEL_CASE_SECRET_SUFFIX_PATTERN.search(value))
+
+
+def _resource_type(resource_id: str) -> str:
+    segments = [part for part in resource_id.split("/") if part]
+    lowered = [part.casefold() for part in segments]
+    if "providers" not in lowered:
+        return ""
+    provider_index = len(lowered) - 1 - lowered[::-1].index("providers")
+    provider_tail = segments[provider_index + 1 :]
+    if len(provider_tail) < 3:
+        return ""
+    return f"{provider_tail[0]}/{'/'.join(provider_tail[1::2])}".casefold()
+
+
+def _is_secret_path(path: str, resource_id: str = "") -> bool:
+    if _has_secret_marker(path):
+        return True
+    leaf_name = str(re.split(r"[.\[\]]", path)[-1]).casefold()
+    if leaf_name not in {"value", "secretvalue"}:
+        return False
+    return _resource_type(resource_id) in _SECRET_STORE_TYPES or bool(
+        re.search(r"(?:^|[.\[\]])secrets(?:$|[.\[\]])", path, re.I)
+    )
 
 
 def _is_utc_timestamp(value: Any) -> bool:
@@ -96,7 +135,7 @@ def _object_has_secret_marker(value: Any) -> bool:
     if value.get("secret") is True:
         return True
     return any(
-        isinstance(value.get(field), str) and _SECRET_PATTERN.search(value[field])
+        isinstance(value.get(field), str) and _has_secret_marker(value[field])
         for field in ("name", "key")
     )
 
@@ -109,7 +148,7 @@ def _delta_has_secret_marker(deltas: list[Any]) -> bool:
         if name not in {"name", "key"}:
             continue
         if any(
-            isinstance(raw_delta.get(side), str) and _SECRET_PATTERN.search(raw_delta[side])
+            isinstance(raw_delta.get(side), str) and _has_secret_marker(raw_delta[side])
             for side in ("before", "after")
         ):
             return True
@@ -150,7 +189,10 @@ def _flatten_delta(
             continue
         before, after = delta.get("before"), delta.get("after")
         leaf_name = str(delta.get("propertyName", delta.get("path", ""))).casefold()
-        if child_secret_context and leaf_name in {"value", "secretvalue"}:
+        if (
+            (child_secret_context and leaf_name in {"value", "secretvalue"})
+            or _is_secret_path(property_path, resource_id)
+        ):
             before = after = _REDACTED
         if property_type == "Modify" and not children:
             if children == []:
@@ -269,8 +311,10 @@ def _resource_label(resource_id: str) -> tuple[str, str]:
     return "Unknown", segments[-1] if segments else resource_id
 
 
-def _redact_value(value: Any, path: str = "", depth: int = 0) -> Any:
-    if _SECRET_PATTERN.search(path):
+def _redact_value(
+    value: Any, path: str = "", depth: int = 0, resource_id: str = ""
+) -> Any:
+    if _is_secret_path(path, resource_id):
         return _REDACTED
     if depth > MAX_DEPTH:
         return "[VALUE TOO DEEPLY NESTED]"
@@ -280,21 +324,24 @@ def _redact_value(value: Any, path: str = "", depth: int = 0) -> Any:
             str(key): (
                 _REDACTED
                 if secret_object and str(key).casefold() in {"value", "secretvalue"}
-                else _redact_value(item, _join_path(path, key), depth + 1)
+                else _redact_value(item, _join_path(path, key), depth + 1, resource_id)
             )
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_redact_value(item, f"{path}[{index}]", depth + 1) for index, item in enumerate(value)]
+        return [
+            _redact_value(item, f"{path}[{index}]", depth + 1, resource_id)
+            for index, item in enumerate(value)
+        ]
     return value
 
 
-def _safe_row_value(value: Any, property_path: str) -> Any:
+def _safe_row_value(value: Any, property_path: str, resource_id: str = "") -> Any:
     # Resource-level rows contain unbounded FullResourcePayloads. Retain the
     # change classification, but never publish those raw resource objects.
     if not property_path:
         return _REDACTED
-    return _redact_value(value, property_path)
+    return _redact_value(value, property_path, resource_id=resource_id)
 
 
 def _display(value: Any) -> str:
@@ -311,8 +358,12 @@ def _table(rows: list[dict[str, Any]]) -> list[str]:
     ]
     for row in rows:
         resource_type, name = _resource_label(row["resource_id"])
-        before = _display(_safe_row_value(row["before"], row["property_path"]))
-        after = _display(_safe_row_value(row["after"], row["property_path"]))
+        before = _display(
+            _safe_row_value(row["before"], row["property_path"], row["resource_id"])
+        )
+        after = _display(
+            _safe_row_value(row["after"], row["property_path"], row["resource_id"])
+        )
         resource = _display(f"{resource_type} / {name}")
         lines.append(
             f"| {resource} | {_display(row['change_type'])} | {_display(row['property_path'] or '<resource>')} | "
@@ -354,8 +405,12 @@ def _safe_output_summary(summary: dict[str, Any]) -> dict[str, Any]:
     changes = []
     for row in summary["changes"]:
         safe = dict(row)
-        safe["before"] = _safe_row_value(row["before"], row["property_path"])
-        safe["after"] = _safe_row_value(row["after"], row["property_path"])
+        safe["before"] = _safe_row_value(
+            row["before"], row["property_path"], row["resource_id"]
+        )
+        safe["after"] = _safe_row_value(
+            row["after"], row["property_path"], row["resource_id"]
+        )
         changes.append(safe)
     return summary | {"changes": changes}
 

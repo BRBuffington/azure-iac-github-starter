@@ -350,12 +350,16 @@ jobs:
                   if kind not in kinds or not rid.startswith("/"):
                       raise ValueError
                   counts[kind] += 1
+                  if is_sub:
+                      normalized_rid = rid.lower().rstrip("/")
+                      normalized_owned = owned_rg.lower().rstrip("/")
+                      # Fail closed: subscription stacks may target the owned RG or its
+                      # descendants only. Merely checking RG-root IDs misses child
+                      # resources placed in a foreign resource group.
+                      if normalized_rid != normalized_owned and not normalized_rid.startswith(normalized_owned + "/"):
+                          sys.exit("ARM what-if proposed a change outside the resource group this stack owns.")
                   if kind == "Delete":
                       sys.exit("ARM what-if proposed a resource deletion; deployment blocked.")
-                  if (is_sub and kind not in {"Ignore", "NoChange"}
-                      and re.fullmatch(r"/subscriptions/[^/]+/resourcegroups/[^/]+", rid, re.IGNORECASE)
-                      and rid.lower() != owned_rg.lower()):
-                      sys.exit("ARM what-if proposed a change to a resource group this stack doesn't own.")
           except (AttributeError, KeyError, TypeError, ValueError):
               sys.exit("Invalid ARM what-if result.")
 
@@ -376,9 +380,15 @@ jobs:
               "change_counts": {kind: counts[kind] for kind in kinds},
               "guard_material_count": len(guarded["material_changes"]),
           }
-          (Path(env["RUNNER_TEMP"]) / "bicep-cd-preview.json").write_text(
+          preview_dir = Path(env["RUNNER_TEMP"])
+          (preview_dir / "bicep-cd-preview.json").write_text(
               json.dumps(summary, indent=2) + "\n", encoding="utf-8",
           )
+          # Preserve the full ARM payload as a review artifact. The separate
+          # classifier is an advisory reader aid; guard_whatif.py remains the
+          # authoritative fail-closed blocker and this cannot bypass the
+          # human <env>-apply Environment approval gate.
+          (preview_dir / "bicep-cd-whatif.json").write_bytes(arm.stdout)
           with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as md:
               print(f'### Guarded ARM what-if ({summary["validation_level"]})\n', file=md)
               print(f'- Target scope: `{summary["scope"]}`\n- Commit: `{summary["commit_sha"]}`', file=md)
@@ -386,11 +396,22 @@ jobs:
               print(f'- Material changes per guard: {summary["guard_material_count"]}', file=md)
           PY
 
-      - name: Upload sanitized preview summary
+      # Advisory only: this reader aid sits alongside the full raw what-if
+      # artifact and never bypasses the <env>-apply human Environment gate.
+      - name: Render advisory ARM what-if summary
+        shell: bash
+        run: |
+          python3 .github/scripts/explain_whatif.py \
+            --input "$RUNNER_TEMP/bicep-cd-whatif.json" \
+            --markdown-output "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload preview artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bicep-cd-preview-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/bicep-cd-preview.json
+          path: |
+            ${{ runner.temp }}/bicep-cd-preview.json
+            ${{ runner.temp }}/bicep-cd-whatif.json
           retention-days: 5
           if-no-files-found: error
 

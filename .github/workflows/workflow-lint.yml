@@ -15,6 +15,9 @@ on:
     paths:
       - ".github/workflows/**"
       - ".github/scripts/test_bicep_cd_workflow.py"
+      - ".github/scripts/explain_whatif.py"
+      - ".github/scripts/test_explain_whatif.py"
+      - "examples/*/scripts/guard_whatif.py"
   workflow_dispatch:
 
 permissions:
@@ -57,3 +60,4 @@ jobs:
           python="$RUNNER_TEMP/bicep-cd-contract/bin/python"
           "$python" -m pip install --only-binary=:all: 'PyYAML==6.0.3'
           "$python" .github/scripts/test_bicep_cd_workflow.py
+          "$python" .github/scripts/test_explain_whatif.py

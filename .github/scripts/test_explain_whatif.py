@@ -1,0 +1,191 @@
+"""Focused unit tests for the advisory ARM what-if classifier."""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import explain_whatif as classifier  # noqa: E402
+
+RID = "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-owned/providers/Microsoft.Example/widgets/demo"
+STAMP_A = "2026-01-02T03:04:05Z"
+STAMP_B = "2026-01-03T03:04:05Z"
+
+
+def payload(*changes):
+    return {"status": "Succeeded", "changes": list(changes)}
+
+
+def leaf(property_type, name, before=None, after=None, **extra):
+    return {
+        "propertyChangeType": property_type,
+        "propertyName": name,
+        "before": before,
+        "after": after,
+        **extra,
+    }
+
+
+class ExplainWhatIfTests(unittest.TestCase):
+    def test_nested_modify_rolls_up_only_leaf_rows_and_never_hides_material_children(self):
+        change = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [
+                {
+                    "propertyChangeType": "Modify",
+                    "propertyName": "tags",
+                    "delta": [leaf("Modify", "DateModified", STAMP_A, STAMP_B)],
+                },
+                {
+                    "propertyChangeType": "Modify",
+                    "propertyName": "properties",
+                    "delta": [
+                        leaf("Modify", "isolationScope", "None", None),
+                        leaf("Modify", "zoneRedundant", None, False),
+                        leaf("Modify", "setting", "old", "new"),
+                    ],
+                },
+            ],
+        }
+
+        rows = classifier.flatten_whatif(payload(change))
+
+        self.assertEqual([(row["property_path"], row["classification"]) for row in rows], [
+            ("properties.isolationScope", "cosmetic"),
+            ("properties.setting", "material"),
+            ("properties.zoneRedundant", "cosmetic"),
+            ("tags.DateModified", "cosmetic"),
+        ])
+        self.assertTrue(all(row["property_path"] != "properties" for row in rows))
+
+    def test_empty_delta_modify_at_resource_and_property_levels_stays_material(self):
+        resource_modify = {"resourceId": RID, "changeType": "Modify", "delta": []}
+        nested_modify = {
+            "resourceId": RID + "2",
+            "changeType": "Modify",
+            "delta": [leaf("Modify", "properties", delta=[])],
+        }
+
+        rows = classifier.flatten_whatif(payload(resource_modify, nested_modify))
+
+        self.assertEqual([row["classification"] for row in rows], ["material", "material"])
+        self.assertTrue(all("empty-delta" in row["reason"] for row in rows))
+
+    def test_non_modify_and_unknown_resource_changes_are_always_material(self):
+        for change_type in ("Create", "Delete", "Deploy", "Unsupported", "NoEffect", "FutureType"):
+            with self.subTest(change_type=change_type):
+                rows = classifier.flatten_whatif(payload({"resourceId": RID, "changeType": change_type}))
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["classification"], "material")
+
+    def test_non_modify_and_unknown_property_changes_are_always_material(self):
+        for property_type in ("Create", "Delete", "Deploy", "Unsupported", "NoEffect", "FutureType", None):
+            with self.subTest(property_type=property_type):
+                change = {
+                    "resourceId": RID,
+                    "changeType": "Modify",
+                    "delta": [leaf(property_type, "properties.example", "before", "after")],
+                }
+                self.assertEqual(classifier.flatten_whatif(payload(change))[0]["classification"], "material")
+
+    def test_only_documented_value_checked_normalizations_are_cosmetic(self):
+        change = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [
+                leaf("Modify", "tags.DateModified", STAMP_A, STAMP_B),
+                leaf("Modify", "properties.isolationScope", "None", None),
+                leaf("Modify", "properties.zoneRedundant", False, None),
+                leaf("Modify", "sku.capacity", None, 0),
+                leaf("Modify", "sku.capacity", None, False),
+                leaf("Modify", "tags.DateModified", "not-a-date", STAMP_B),
+                leaf("Modify", "properties.isolationScope", "None", "none"),
+            ],
+        }
+        classifications = [row["classification"] for row in classifier.flatten_whatif(payload(change))]
+        self.assertEqual(
+            classifications,
+            ["cosmetic", "material", "cosmetic", "cosmetic", "material", "cosmetic", "material"],
+        )
+
+    def test_markdown_redacts_secret_paths_and_secret_object_keys(self):
+        change = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [
+                leaf("Modify", "properties.password", "visible-secret-before", "visible-secret-after"),
+                leaf("Modify", "properties.settings", {"safe": "old"}, {"clientSecret": "visible-nested-secret"}),
+            ],
+        }
+        summary = classifier.summarize_whatif(payload(change))
+        markdown = classifier.render_markdown_summary(summary)
+
+        for secret in ("visible-secret-before", "visible-secret-after", "visible-nested-secret"):
+            self.assertNotIn(secret, markdown)
+        self.assertIn("[REDACTED]", markdown)
+        self.assertIn("Material Changes", markdown)
+        self.assertIn("Known ARM Cosmetic Noise (0)", markdown)
+        self.assertIn("Advisory reviewer aid alongside the full `what-if` artifact", markdown)
+        self.assertIn("never auto-bypasses", markdown)
+
+    def test_cli_fails_closed_with_structured_error(self):
+        cases = (
+            ("{", "invalid_json"),
+            ("[]", "invalid_payload_shape"),
+            (json.dumps({"status": "Failed", "changes": []}), "whatif_not_succeeded"),
+            (
+                json.dumps({"status": "Succeeded", "error": {"code": "Denied"}, "changes": []}),
+                "whatif_operation_error",
+            ),
+            (json.dumps({"status": "Succeeded", "changes": {}}), "invalid_payload_shape"),
+        )
+        for raw, code in cases:
+            with self.subTest(code=code):
+                stdin, stderr = io.StringIO(raw), io.StringIO()
+                with patch.object(sys, "stdin", stdin), redirect_stderr(stderr), redirect_stdout(io.StringIO()):
+                    result = classifier.main([])
+                structured = json.loads(stderr.getvalue())
+                self.assertNotEqual(result, 0)
+                self.assertIs(structured["ok"], False)
+                self.assertEqual(structured["error"], code)
+                self.assertTrue(structured["detail"])
+
+    def test_cli_supports_file_input_and_optional_appended_and_json_outputs(self):
+        source = payload({
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [leaf("Modify", "tags.DateModified", STAMP_A, STAMP_B)],
+        })
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            input_path = directory / "what-if.json"
+            markdown_path = directory / "summary.md"
+            json_path = directory / "summary.json"
+            input_path.write_text(json.dumps(source), encoding="utf-8")
+            markdown_path.write_text("existing\n", encoding="utf-8")
+
+            result = classifier.main([
+                "--input", str(input_path),
+                "--markdown-output", str(markdown_path),
+                "--json-output", str(json_path),
+            ])
+
+            self.assertEqual(result, 0)
+            markdown = markdown_path.read_text(encoding="utf-8")
+            output = json.loads(json_path.read_text(encoding="utf-8"))
+            self.assertTrue(markdown.startswith("existing\n"))
+            self.assertIn("Material changes: 0 | Known ARM cosmetic noise: 1 | Total resources: 1", markdown)
+            self.assertIs(output["ok"], True)
+            self.assertEqual(output["changes"][0]["classification"], "cosmetic")
+
+
+if __name__ == "__main__":
+    unittest.main()

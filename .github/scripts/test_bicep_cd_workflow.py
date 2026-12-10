@@ -14,6 +14,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/bicep-cd.yml"
+WORKFLOW_LINT = ROOT / ".github/workflows/workflow-lint.yml"
 ROOTS = {
     "examples/bicep-ai-spoke-network",
     "examples/bicep-ai-shared-services",
@@ -166,8 +167,45 @@ class BicepCdContract(unittest.TestCase):
             {k: v for k, v in stack_steps[1]["with"].items() if k != "operation"},
         )
         artifact = next(s for s in self.preview["steps"] if s.get("uses", "").startswith("actions/upload-artifact@"))
-        self.assertEqual(artifact["with"]["path"], "${{ runner.temp }}/bicep-cd-preview.json")
+        self.assertEqual(
+            artifact["with"]["path"].splitlines(),
+            ["${{ runner.temp }}/bicep-cd-preview.json", "${{ runner.temp }}/bicep-cd-whatif.json"],
+        )
         self.assertEqual(artifact["with"]["retention-days"], 5)
+
+    def test_advisory_classifier_runs_after_guard_and_preserves_raw_artifact(self):
+        summary_step = next(
+            step for step in self.preview["steps"] if step.get("name") == "Render advisory ARM what-if summary"
+        )
+        guard = self.guard_step(self.preview)
+        upload = next(
+            step for step in self.preview["steps"] if step.get("name") == "Upload preview artifacts"
+        )
+        self.assertEqual(self.preview["steps"].index(summary_step), self.preview["steps"].index(guard) + 1)
+        self.assertLess(self.preview["steps"].index(summary_step), self.preview["steps"].index(upload))
+        self.assertNotIn("continue-on-error", summary_step)
+        self.assertIn(".github/scripts/explain_whatif.py", summary_step["run"])
+        self.assertIn("--input \"$RUNNER_TEMP/bicep-cd-whatif.json\"", summary_step["run"])
+        self.assertIn("--markdown-output \"$GITHUB_STEP_SUMMARY\"", summary_step["run"])
+        self.assertIn("advisory", self.text.lower())
+        self.assertIn("never bypasses", self.text.lower())
+        self.assertIn("guard_whatif.py remains", self.text)
+        self.assertIn("bicep-cd-whatif.json", self.guard_step(self.preview)["run"])
+
+    def test_workflow_lint_covers_classifier_and_guard_contracts(self):
+        text = WORKFLOW_LINT.read_text(encoding="utf-8")
+        lint = yaml.load(text, Loader=ActionsLoader)
+        expected = {
+            ".github/workflows/**",
+            ".github/scripts/test_bicep_cd_workflow.py",
+            ".github/scripts/explain_whatif.py",
+            ".github/scripts/test_explain_whatif.py",
+            "examples/*/scripts/guard_whatif.py",
+        }
+        self.assertEqual(set(lint["on"]["pull_request"]["paths"]), expected)
+        step = next(s for s in lint["jobs"]["actionlint"]["steps"] if "Test Bicep CD" in s.get("name", ""))
+        self.assertIn(".github/scripts/test_bicep_cd_workflow.py", step["run"])
+        self.assertIn(".github/scripts/test_explain_whatif.py", step["run"])
 
     def test_input_validation_rejects_unsafe_paths_scopes_and_protected_branch_applies(self):
         step = next(s for s in self.preview["steps"] if s.get("id") == "validate")
@@ -280,9 +318,21 @@ class BicepCdContract(unittest.TestCase):
                 markdown = (Path(directory) / "summary").read_text(encoding="utf-8")
                 self.assertIn(SHA, markdown)
                 self.assertNotIn("do-not-publish", markdown)
+                raw = (Path(directory) / "bicep-cd-whatif.json").read_bytes()
+                self.assertIn(b"do-not-publish", raw)
+                self.assertEqual(json.loads(raw)["changes"][0]["resourceId"], OWNED_RG)
 
     def test_unowned_resource_groups_and_deletes_block_promotion(self):
-        cases = ((OWNED_RG + "-other", "Create", "doesn't own"), (OWNED_RG, "Delete", "deletion"))
+        foreign_child = (
+            f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-foreign/providers/"
+            "Microsoft.Example/widgets/unowned"
+        )
+        cases = (
+            (OWNED_RG + "-other", "Create", "outside the resource group"),
+            (foreign_child, "Modify", "outside the resource group"),
+            (foreign_child, "Delete", "outside the resource group"),
+            (OWNED_RG, "Delete", "deletion"),
+        )
         for rid, change, message in cases:
             with self.subTest(change=change), TemporaryDirectory() as directory:
                 with self.assertRaisesRegex(SystemExit, message):

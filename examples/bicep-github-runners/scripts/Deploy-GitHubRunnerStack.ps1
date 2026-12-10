@@ -13,7 +13,7 @@ param(
     [string] $ExistingSubnetName = '', [string] $ExistingNsgName = '',
     [string] $ApprovedSupernet = '', [string] $ReservedCidrsFile = '',
     [ValidateSet('', 'none', 'denyDelete', 'denyWriteAndDelete')][string] $DenySettingsMode = '',
-    [string] $NetworkSettingsName = '', [switch] $Apply
+    [string] $NetworkSettingsName = '', [switch] $Apply, [switch] $SkipBranchGuard
 )
 
 Set-StrictMode -Version Latest
@@ -52,6 +52,16 @@ if (-not (Test-Path -LiteralPath $ParametersFile -PathType Leaf)) { throw "Param
 if ($Apply -and [string]::IsNullOrWhiteSpace($DenySettingsMode)) { throw '-DenySettingsMode is required with -Apply.' }
 if ($ExistingSubnetName -and -not $ExistingVNetName) { throw '-ExistingVNetName is required with -ExistingSubnetName.' }
 
+$templateName = if ($Scope -eq 'rg') { '../resources.bicep' } else { '../main.bicep' }
+$templateFile = (Resolve-Path (Join-Path $PSScriptRoot $templateName)).Path
+$python = if ($env:PYTHON_BIN) { $env:PYTHON_BIN } elseif (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
+if ($Apply -and -not $SkipBranchGuard) {
+    $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+    $branchGuard = Join-Path $repositoryRoot '.github/scripts/_guard_branch.py'
+    $null = & $python $branchGuard --entrypoint $templateFile --parameters $ParametersFile --apply
+    if ($LASTEXITCODE -ne 0) { throw "_guard_branch.py failed with exit code $LASTEXITCODE." }
+}
+
 Invoke-AzureCli account set --subscription $SubscriptionId
 $networkRg = if ($ExistingVNetResourceGroupName) { $ExistingVNetResourceGroupName } else { $ResourceGroupName }
 if ($ExistingVNetName) {
@@ -76,8 +86,6 @@ if ($RunnerMode -eq 'apnHosted') {
     }
 }
 
-$templateName = if ($Scope -eq 'rg') { '../resources.bicep' } else { '../main.bicep' }
-$templateFile = (Resolve-Path (Join-Path $PSScriptRoot $templateName)).Path
 Invoke-Bicep lint $templateFile
 Invoke-Bicep build-params $ParametersFile
 $scopeArgs = if ($Scope -eq 'rg') { @('--resource-group', $ResourceGroupName) } else { @('--location', $Location) }
@@ -89,7 +97,6 @@ $whatIfPath = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName
 try {
     $whatIf = Invoke-AzureCli deployment @deploymentArgs
     Set-Content -LiteralPath $whatIfPath -Value $whatIf -Encoding utf8
-    $python = if ($env:PYTHON_BIN) { $env:PYTHON_BIN } elseif (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
     $guardArgs = @((Join-Path $PSScriptRoot 'guard_whatif.py'), '--input', $whatIfPath)
     if ($Scope -eq 'sub') { $guardArgs += @('--owned-rg-id', "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName") }
     if ($ApprovedSupernet) { $guardArgs += @('--approved-supernet', $ApprovedSupernet) }

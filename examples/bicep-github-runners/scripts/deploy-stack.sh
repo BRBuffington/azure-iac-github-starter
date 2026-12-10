@@ -2,8 +2,8 @@
 # Dry-run by default; apply only from an approved deployment job.
 set -euo pipefail
 scope=rg subscription='' resource_group='' location=eastus stack='' parameters=''
-deny_mode='' apply=false validation=ProviderNoRbac
-guard=() extra=()
+deny_mode='' apply=false skip_branch_guard=false allow_offline_no_origin=false validation=ProviderNoRbac
+guard=() extra=() branch_guard=()
 usage() {
   echo "Usage: $0 --subscription ID --resource-group RUNNER_RG --stack-name NAME --parameters FILE [--scope rg|sub] [--location REGION] [--approved-supernet CIDR] [--reserved-cidrs-file FILE] [--apply --deny-mode MODE]" >&2
   exit 2
@@ -11,6 +11,8 @@ usage() {
 while (($#)); do
   case "$1" in
     --apply) apply=true; shift; continue ;;
+    --skip-branch-guard) skip_branch_guard=true; shift; continue ;;
+    --allow-offline-no-origin) allow_offline_no_origin=true; shift; continue ;;
     --help) usage ;;
   esac
   [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || usage
@@ -37,6 +39,11 @@ case "$scope" in
   *) usage ;;
 esac
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[[ "$allow_offline_no_origin" != true ]] || branch_guard+=(--allow-offline-no-origin)
+if [[ "$apply" == true && "$skip_branch_guard" != true ]]; then
+  "${PYTHON_BIN:-python3}" "$(cd "$root/../.." && pwd)/.github/scripts/_guard_branch.py" \
+    --entrypoint "$root/$template.bicep" --parameters "$parameters" --apply ${branch_guard[@]+"${branch_guard[@]}"}
+fi
 bicep="${BICEP_BIN:-$HOME/.azure/bin/bicep}"
 "$bicep" lint "$root/$template.bicep"
 "$bicep" build-params "$parameters" --stdout >/dev/null

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 scope=rg subscription= resource_group= location=eastus stack= parameters=
-deny_mode= unmanage=detachAll apply=false allow_delete=false
+deny_mode= unmanage=detachAll apply=false allow_delete=false skip_branch_guard=false
 principal_list=() action_list=() guard=(--allow-vnet-create)
 
 usage() {
@@ -14,6 +14,7 @@ usage() {
 while (($#)); do
   case "$1" in
     --apply) apply=true; shift; continue ;;
+    --skip-branch-guard) skip_branch_guard=true; shift; continue ;;
     --allow-delete) allow_delete=true; shift; continue ;;
     --help) usage ;;
   esac
@@ -48,6 +49,11 @@ case "$scope" in
   sub) deploy_scope=sub; target=(--location "$location"); template=main; guard+=(--allow-rg-create) ;;
   *) usage ;;
 esac
+
+if [[ "$apply" == true && "$skip_branch_guard" != true ]]; then
+  "${PYTHON_BIN:-python3}" "$(cd "$root/../.." && pwd)/.github/scripts/_guard_branch.py" \
+    --entrypoint "$root/$template.bicep" --parameters "$parameters" --apply
+fi
 
 if [[ -n "${BICEP_BIN:-}" ]]; then
   "$BICEP_BIN" lint "$root/$template.bicep"

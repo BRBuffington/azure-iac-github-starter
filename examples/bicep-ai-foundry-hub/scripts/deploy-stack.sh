@@ -26,6 +26,7 @@ EXCLUDED_PRINCIPALS=""
 EXCLUDED_ACTIONS=""
 ALLOW_DELETE="false"
 APPLY="false"
+SKIP_BRANCH_GUARD="false"
 GUARD_FLAGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -45,6 +46,7 @@ while [[ $# -gt 0 ]]; do
       GUARD_FLAGS+=("$1" "$2"); shift 2 ;;
     --allow-delete) ALLOW_DELETE="true"; shift ;;
     --apply) APPLY="true"; shift ;;
+    --skip-branch-guard) SKIP_BRANCH_GUARD="true"; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -108,6 +110,11 @@ if [[ "$SCOPE" == "sub" ]]; then
 fi
 if [[ "$ALLOW_DELETE" != "true" ]]; then
   GUARD_FLAGS+=("--fail-on-delete")
+fi
+
+if [[ "$APPLY" == "true" && "$SKIP_BRANCH_GUARD" != "true" ]]; then
+  "$PYTHON_BIN" "$(cd "$ROOT_DIR/../.." && pwd)/.github/scripts/_guard_branch.py" \
+    --entrypoint "$TEMPLATE_FILE" --parameters "$PARAM_FILE" --apply
 fi
 
 echo "==> [1/4] Compiling & linting Bicep (${TEMPLATE_FILE} + ${PARAM_FILE})"

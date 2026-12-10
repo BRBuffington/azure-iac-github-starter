@@ -16,6 +16,9 @@ on:
       - ".github/scripts/test_bicep_ai_foundry_hub.py"
       - ".github/scripts/test_bicep_ai_workload_stamp.py"
       - ".github/scripts/test_bicep_github_runners.py"
+      - ".github/scripts/_guard_branch.py"
+      - ".github/scripts/snapshot.sh"
+      - ".github/scripts/test_guard_branch_and_snapshot.py"
       - ".github/workflows/bicep-validate.yml"
   workflow_dispatch:
 
@@ -358,3 +361,19 @@ jobs:
           ./examples/bicep-github-runners/tests/Deploy-GitHubRunnerStack.tests.ps1
       - name: Validate runner snapshots
         run: python3 .github/scripts/test_bicep_github_runners.py
+
+
+  validate-stale-checkout-and-snapshots:
+    name: validate-stale-checkout-and-snapshots
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test stale-checkout guard and snapshot contracts
+        shell: bash
+        run: |
+          python3 .github/scripts/test_guard_branch_and_snapshot.py
+          bash -n .github/scripts/snapshot.sh

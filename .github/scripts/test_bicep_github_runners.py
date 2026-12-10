@@ -142,8 +142,8 @@ class GuardTests(unittest.TestCase):
         clean = '{"status":"Succeeded","changes":[]}'
         denied = preview(VNET, 'Modify')
         for raw, flags, status, applied in ((clean, (), 0, False),
-                                             (clean, ('--apply', '--deny-mode', 'none'), 0, True),
-                                             (denied, ('--apply', '--deny-mode', 'none'), 1, False)):
+                                             (clean, ('--apply', '--deny-mode', 'none', '--allow-offline-no-origin'), 0, True),
+                                             (denied, ('--apply', '--deny-mode', 'none', '--allow-offline-no-origin'), 1, False)):
             with self.subTest(flags=flags, status=status):
                 result = self.wrapper(*flags, command=mock_az, PREVIEW=raw, BICEP_BIN='true', PYTHON_BIN=sys.executable)
                 self.assertEqual(result.returncode, status, result.stderr)

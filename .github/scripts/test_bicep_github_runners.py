@@ -2,6 +2,7 @@
 """Offline runner resource and guarded deployment contracts."""
 
 import importlib.util
+import ipaddress
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ guard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(guard)
 APN = 'runners-apn-eus-prd'
 ACA = 'runners-aca-eus-dev'
+ACA_PREFIX = '10.240.24.0/23'
 PRD_SUB = '00000000-0000-0000-0000-000000000103'
 DEV_SUB = '00000000-0000-0000-0000-000000000101'
 TENANT = '00000000-0000-0000-0000-000000000001'
@@ -249,13 +251,32 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(rule['properties']['priority'], 4096)
         self.assertEqual(rule['properties']['access'], 'Deny')
 
+    def test_aca_prefix_is_outside_static_portfolio_spokes(self):
+        _, deployed = self.load(ACA, baseline=True)
+        subnet = deployed['microsoft.network/virtualnetworks/subnets']
+        runner = ipaddress.ip_network(subnet['properties']['addressPrefix'])
+        self.assertEqual(runner.prefixlen, 23)
+        self.assertTrue(runner.subnet_of(ipaddress.ip_network('10.240.16.0/20')))
+        fixtures = ROOT.parent / 'bicep-ai-spoke-network/tests'
+        for env in ('dev', 'prd'):
+            # The checked-in spoke snapshots are validated against derivePortfolioSubnets in the spoke suite.
+            path = fixtures / f'portfolio-eus-{env}.snapshot.json'
+            portfolio = json.loads(path.read_text(encoding='utf-8'))['predictedResources']
+            vnet, = (r for r in portfolio if r['type'].lower() == 'microsoft.network/virtualnetworks')
+            prefixes = list(vnet['properties']['addressSpace']['addressPrefixes'])
+            prefixes.extend(r['properties']['addressPrefix'] for r in portfolio
+                            if r['type'].lower() == 'microsoft.network/virtualnetworks/subnets')
+            for cidr in prefixes:
+                with self.subTest(env=env, portfolio_prefix=cidr):
+                    self.assertFalse(runner.overlaps(ipaddress.ip_network(cidr)))
+
     def test_aca_network_identity_and_scaler_contract(self):
         _, resources = self.load(ACA, baseline=True)
         self.assertNotIn('microsoft.network/virtualnetworks', resources)
         self.assertNotIn('github.network/networksettings', resources)
         subnet = resources['microsoft.network/virtualnetworks/subnets']
         network = subnet['properties']
-        self.assertEqual(network['addressPrefix'], '10.240.20.0/23')
+        self.assertEqual(network['addressPrefix'], ACA_PREFIX)
         self.assertFalse(network['defaultOutboundAccess'])
         self.assertEqual(network['delegations'][0]['properties']['serviceName'], 'Microsoft.App/environments')
         nsg = resources['microsoft.network/networksecuritygroups']
@@ -358,7 +379,7 @@ class SnapshotTests(unittest.TestCase):
              'existing environment ID or Log Analytics workspace ID'),
             (ACA, 'aca-two-subnets', lambda s: s + f"\nparam runnerSubnetResourceId = '{SUBNET}'\n",
              'Provide exactly one of runnerSubnetResourceId or carveRunnerSubnet'),
-            (ACA, 'aca-empty-subnet-prefix', lambda s: s.replace("'10.240.20.0/23'", "' '"),
+            (ACA, 'aca-empty-subnet-prefix', lambda s: s.replace(f"runnerSubnetPrefix: '{ACA_PREFIX}'", "runnerSubnetPrefix: ' '"),
              'carveRunnerSubnet.runnerSubnetPrefix must not be empty'),
             (ACA, 'aca-bad-repos', lambda s: s.replace("'ai-platform-infra'", "'example-org/ai-platform-infra'"),
              'scalerRepositories must contain repository basenames'),

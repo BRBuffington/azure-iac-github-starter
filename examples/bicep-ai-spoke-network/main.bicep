@@ -9,6 +9,8 @@ param orgPrefix string = 'coe'
 param networkName string = 'network'
 param environmentName 'dev' | 'uat' | 'prd'
 param governanceTags GovernanceTags
+param dateModified string = utcNow('yyyy-MM-ddTHH:mm:ssZ')
+param modifiedBy string = 'github-oidc@example.org'
 param addressPrefixes string[] = []
 param ipamAllocation IpamAllocationSpec?
 param subnets SpokeSubnetSpec[]
@@ -21,6 +23,10 @@ param budgetContactEmails string[] = []
 param monthlyBudgetAmount int = 1000
 param budgetStartDate string = '${utcNow('yyyy-MM')}-01T00:00:00Z'
 
+var allTags = union(governanceTags, {
+  DateModified: dateModified
+  ModifiedBy: modifiedBy
+})
 var rgName = cafResourceName(
   'rg',
   orgPrefix,
@@ -33,7 +39,7 @@ var budgetName = 'budget-${rgName}'
 resource networkRg 'Microsoft.Resources/resourceGroups@2025-04-01' = {
   name: rgName
   location: location
-  tags: governanceTags
+  tags: allTags
 }
 
 @nullIfNotFound()
@@ -67,6 +73,8 @@ module spoke './resources.bicep' = {
     networkName: networkName
     environmentName: environmentName
     governanceTags: governanceTags
+    dateModified: dateModified
+    modifiedBy: modifiedBy
     addressPrefixes: addressPrefixes
     ipamAllocation: ipamAllocation
     subnets: subnets

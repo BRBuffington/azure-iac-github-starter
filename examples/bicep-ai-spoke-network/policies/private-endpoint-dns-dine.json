@@ -1,0 +1,141 @@
+{
+  "displayName": "Configure hub Private DNS zones for spoke private endpoints",
+  "description": "Audit or deploy a single DNS zone group that contains all required hub zones for a private endpoint group ID.",
+  "mode": "Indexed",
+  "metadata": {
+    "category": "Network"
+  },
+  "parameters": {
+    "privateEndpointGroupId": {
+      "type": "String",
+      "metadata": {
+        "displayName": "Private endpoint group ID",
+        "description": "Target subresource group ID, such as blob, vault, postgresqlServer, registry, searchService, Sql, or account. Scope the assignment to endpoints with the same DNS requirements."
+      }
+    },
+    "privateDnsZoneIds": {
+      "type": "Array",
+      "metadata": {
+        "displayName": "Hub Private DNS zones",
+        "description": "Supply 1 to 5 full hub Private DNS zone resource IDs with distinct DNS zone names. Include every zone the endpoint needs in one assignment.",
+        "strongType": "Microsoft.Network/privateDnsZones",
+        "assignPermissions": true
+      }
+    },
+    "effect": {
+      "type": "String",
+      "allowedValues": ["AuditIfNotExists", "DeployIfNotExists", "Disabled"],
+      "defaultValue": "AuditIfNotExists",
+      "metadata": {
+        "displayName": "Effect",
+        "description": "Audit the zone group before enabling deployment or remediation."
+      }
+    }
+  },
+  "policyRule": {
+    "if": {
+      "allOf": [
+        {
+          "field": "type",
+          "equals": "Microsoft.Network/privateEndpoints"
+        },
+        {
+          "field": "tags['ExcludePrivateDnsPolicy']",
+          "notEquals": "true"
+        },
+        {
+          "count": {
+            "field": "Microsoft.Network/privateEndpoints/privateLinkServiceConnections[*].groupIds[*]",
+            "where": {
+              "field": "Microsoft.Network/privateEndpoints/privateLinkServiceConnections[*].groupIds[*]",
+              "equals": "[parameters('privateEndpointGroupId')]"
+            }
+          },
+          "greaterOrEquals": 1
+        }
+      ]
+    },
+    "then": {
+      "effect": "[parameters('effect')]",
+      "details": {
+        "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+        "evaluationDelay": "AfterProvisioningSuccess",
+        "existenceCondition": {
+          "count": {
+            "value": "[parameters('privateDnsZoneIds')]",
+            "name": "zoneId",
+            "where": {
+              "count": {
+                "field": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups/privateDnsZoneConfigs[*].privateDnsZoneId",
+                "where": {
+                  "field": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups/privateDnsZoneConfigs[*].privateDnsZoneId",
+                  "equals": "[current('zoneId')]"
+                }
+              },
+              "equals": 0
+            }
+          },
+          "equals": 0
+        },
+        "roleDefinitionIds": [
+          "/providers/Microsoft.Authorization/roleDefinitions/b12aa53e-6015-4669-85d0-8515ebb3ae7f",
+          "/providers/Microsoft.Authorization/roleDefinitions/4d97b98b-1d4f-4787-a291-c67834d212e7"
+        ],
+        "deployment": {
+          "properties": {
+            "mode": "Incremental",
+            "template": {
+              "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+              "contentVersion": "1.0.0.0",
+              "parameters": {
+                "privateEndpointName": {
+                  "type": "string"
+                },
+                "privateEndpointGroupId": {
+                  "type": "string"
+                },
+                "privateDnsZoneIds": {
+                  "type": "array",
+                  "minLength": 1,
+                  "maxLength": 5
+                }
+              },
+              "resources": [
+                {
+                  "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                  "apiVersion": "2023-11-01",
+                  "name": "[concat(parameters('privateEndpointName'), '/default')]",
+                  "properties": {
+                    "copy": [
+                      {
+                        "name": "privateDnsZoneConfigs",
+                        "count": "[length(parameters('privateDnsZoneIds'))]",
+                        "input": {
+                          "name": "[concat(parameters('privateEndpointGroupId'), '-', copyIndex('privateDnsZoneConfigs'))]",
+                          "properties": {
+                            "privateDnsZoneId": "[parameters('privateDnsZoneIds')[copyIndex('privateDnsZoneConfigs')]]"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            "parameters": {
+              "privateEndpointName": {
+                "value": "[field('name')]"
+              },
+              "privateEndpointGroupId": {
+                "value": "[parameters('privateEndpointGroupId')]"
+              },
+              "privateDnsZoneIds": {
+                "value": "[parameters('privateDnsZoneIds')]"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

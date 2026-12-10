@@ -16,7 +16,9 @@
         "CreatedBy": "github-oidc@example.org",
         "DateCreated": "2026-01-01",
         "DataClassification": "ReviewRequired",
-        "DeployedByRepo": "example-org/azure-iac-github-starter"
+        "DeployedByRepo": "example-org/azure-iac-github-starter",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
       },
       "properties": {
         "securityRules": [
@@ -60,7 +62,9 @@
         "CreatedBy": "github-oidc@example.org",
         "DateCreated": "2026-01-01",
         "DataClassification": "ReviewRequired",
-        "DeployedByRepo": "example-org/azure-iac-github-starter"
+        "DeployedByRepo": "example-org/azure-iac-github-starter",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
       },
       "properties": {
         "ipAllocations": null,

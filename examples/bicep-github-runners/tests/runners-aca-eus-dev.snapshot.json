@@ -42,9 +42,9 @@
               "direction": "Inbound",
               "access": "Allow",
               "protocol": "*",
-              "sourceAddressPrefix": "10.240.20.0/23",
+              "sourceAddressPrefix": "10.240.24.0/23",
               "sourcePortRange": "*",
-              "destinationAddressPrefix": "10.240.20.0/23",
+              "destinationAddressPrefix": "10.240.24.0/23",
               "destinationPortRange": "*"
             }
           },
@@ -70,7 +70,7 @@
       "name": "vnet-coe-spoke-dev-eus/snet-runners-aca-dev",
       "apiVersion": "2025-05-01",
       "properties": {
-        "addressPrefix": "10.240.20.0/23",
+        "addressPrefix": "10.240.24.0/23",
         "defaultOutboundAccess": false,
         "privateEndpointNetworkPolicies": "Enabled",
         "networkSecurityGroup": {

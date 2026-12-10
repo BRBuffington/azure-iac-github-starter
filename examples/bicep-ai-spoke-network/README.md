@@ -10,6 +10,7 @@ two stacks.
 
 | Example | Scope | Allocation |
 | --- | --- | --- |
+| `configs/portfolio-eus-dev.bicepparam` | Existing network RG | Static IPv4 `10.240.16.0/21`; seven derived subnets |
 | `configs/portfolio-eus-prd.bicepparam` | Existing network RG | One approved IPv4 `/21`; seven derived subnets |
 | `configs/portfolio-eus-prd.sub.bicepparam` | Subscription | Same spoke plus the network RG; optional budget |
 | `configs/workload-ipam-eus-dev.bicepparam` | Existing workload network RG | 256 addresses requested from an existing AVNM IPAM pool; three child requests |
@@ -21,6 +22,12 @@ addresses within each subnet. Use an approved `/21` as the single portfolio
 input; do not edit the child CIDRs. The IPAM sample contains no static prefixes.
 Register all applicable routed/reserved ranges in the authoritative IPAM design
 before use; IPAM cannot prevent collision with allocations it does not know.
+
+The optional ACA runner sample uses `10.240.24.0/23`, outside the DEV
+portfolio `/21`. To carve it in the same VNet, the network owner must reserve
+and add that separate `/23` to the VNet address space in a reviewed parent
+network change before deploying runners. The runner stamp does not resize the
+VNet; the stock DEV portfolio config declares only the `/21`.
 
 ## Before deploying
 
@@ -41,6 +48,56 @@ before use; IPAM cannot prevent collision with allocations it does not know.
 - Use explicit OIDC principal object IDs only when VNet-scoped **Network
   Contributor** is approved; this is not a subnet-only join grant. Verify any
   required delegated services and role-assignment permissions before rollout.
+
+## Central hub Private DNS policy
+
+Central IT can publish the optional [Azure Policy definition](policies/private-endpoint-dns-dine.json)
+separately from this stamp. Assign it to the spoke resource groups that own the
+private endpoints, not the hub DNS resource group. For each target
+`privateEndpointGroupId`, supply `privateDnsZoneIds` as **1–5 full resource IDs**
+for existing hub Private DNS zones with distinct zone names. For example:
+
+| Group ID | Hub Private DNS zone names |
+| --- | --- |
+| `blob` | `privatelink.blob.core.windows.net` |
+| `account` (Foundry `AIServices`) | `privatelink.cognitiveservices.azure.com`, `privatelink.openai.azure.com`, `privatelink.services.ai.azure.com` |
+
+For Foundry, pass all three IDs in **one assignment**. An endpoint can have only
+one zone group; separate policies can overwrite the same `/default` group. Group
+IDs can be reused by other services, so scope assignments to endpoints with the
+same DNS requirements and do not let multiple policies or IaC stacks manage a
+single endpoint's zone group. The rule matches `privateLinkServiceConnections`,
+not manually requested connections. Set `ExcludePrivateDnsPolicy=true` on an
+endpoint only for an approved exception with separate DNS ownership.
+
+1. Pilot with the default `AuditIfNotExists`. Confirm each scoped endpoint has
+   all required zones in its group, check for competing assignments, and review
+   any existing zone configs before allowing writes. Zone groups that already
+   include all required IDs are compliant, even if they also include other zones.
+2. For `DeployIfNotExists`, use an assignment managed identity. Grant **Network
+   Contributor** only on the spoke endpoint resource groups and **Private DNS
+   Zone Contributor** only on each referenced hub zone. Verify the per-zone
+   grants explicitly, especially across subscriptions; do not rely on portal
+   role creation for the array parameter or grant both roles at both scopes.
+3. Switch effects through reviewed deployment, and run a remediation task for
+   existing noncompliant endpoints. Remediation writes the complete configured
+   list to `/default`, not a merge. Include any zones that must be retained and
+   migrate or exempt endpoints with an incomplete, non-default group before
+   enabling remediation. Verify private resolution from the spokes after rollout.
+   Switching back to audit or `Disabled` stops new policy writes; it does not
+   undo zone group changes. Cancel active remediation tasks separately.
+
+For tighter permissions, central IT can replace `roleDefinitionIds` in its
+reviewed copy with custom role IDs and bind them at the scopes below:
+
+| Assignment scope | Custom role actions |
+| --- | --- |
+| Spoke endpoint resource groups | `Microsoft.Network/privateEndpoints/read`, `Microsoft.Network/privateEndpoints/privateDnsZoneGroups/read`, `Microsoft.Network/privateEndpoints/privateDnsZoneGroups/write`, `Microsoft.Resources/deployments/*` |
+| Exact hub DNS zones | `Microsoft.Network/privateDnsZones/read`, `Microsoft.Network/privateDnsZones/join/action` |
+
+The policy manages DNS zone associations only. Central IT still owns zone
+creation, VNet links, resolvers, and forwarding. See [Private DNS zone group
+limits and resolution patterns](https://learn.microsoft.com/azure/private-link/private-endpoint-dns-integration#private-dns-zone-group).
 
 ## Preview, review, then deploy from approved CI
 

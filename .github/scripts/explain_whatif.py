@@ -99,7 +99,9 @@ _CREDENTIAL_STRING_MARKERS = (
     "-----" + "begin",
     "ey" + "j",
 )
-_UTC_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
+_TAG_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})?)?$")
+_TAG_ENVIRONMENTS = {"dev", "tst", "test", "qa", "uat", "stg", "stage", "staging", "prd", "prod", "production", "nonprod", "sandbox", "shared"}
+_SUBSCRIPTION_GUID_PATTERN = re.compile(r"/subscriptions/[0-9a-f-]{36}", re.I)
 
 
 class WhatIfError(ValueError):
@@ -150,11 +152,15 @@ def _is_secret_path(path: str, resource_id: str = "") -> bool:
     )
 
 
-def _is_safe_string_path(path: str) -> bool:
-    """Return whether a path is explicitly safe structural metadata."""
+def _is_safe_string_path(path: str, value: str | None = None) -> bool:
+    """Return whether a path and optional tag value are explicitly safe."""
     segments = [segment.casefold() for segment in re.findall(r"[A-Za-z0-9_$-]+", path)]
     if len(segments) == 2 and segments[0] == "tags":
-        return True
+        if value is None:
+            return False
+        if segments[1] in {"datemodified", "datecreated"}:
+            return _is_tag_date(value)
+        return segments[1] == "environment" and value.casefold() in _TAG_ENVIRONMENTS
     if segments and segments[-1] not in _SAFE_STRING_LEAF_NAMES:
         return False
     if len(segments) == 1:
@@ -187,11 +193,11 @@ def _is_credential_free_string(value: str) -> bool:
     return not any(marker in folded for marker in _CREDENTIAL_STRING_MARKERS)
 
 
-def _is_utc_timestamp(value: Any) -> bool:
-    if not isinstance(value, str) or not _UTC_TIMESTAMP.fullmatch(value):
+def _is_tag_date(value: Any) -> bool:
+    if not isinstance(value, str) or not _TAG_DATE_PATTERN.fullmatch(value):
         return False
     try:
-        datetime.fromisoformat(value.removesuffix("Z") + "+00:00")
+        datetime.fromisoformat(value.removesuffix("Z") + ("+00:00" if value.endswith("Z") else ""))
     except ValueError:
         return False
     return True
@@ -202,11 +208,11 @@ def _cosmetic_reason(path: str, before: Any, after: Any) -> str | None:
     normalized = path.casefold()
     if (
         normalized == "tags.datemodified"
-        and _is_utc_timestamp(before)
-        and _is_utc_timestamp(after)
+        and _is_tag_date(before)
+        and _is_tag_date(after)
         and before != after
     ):
-        return "provenance timestamp-only tag update (UTC value checked)"
+        return "provenance timestamp-only tag update (ISO-8601 value checked)"
     if normalized == "properties.isolationscope" and ((before == "None" and after is None) or (before is None and after == "None")):
         return "known ARM isolationScope None/null readback normalization"
     if normalized == "properties.zoneredundant" and ((before is False and after is None) or (before is None and after is False)):
@@ -421,6 +427,10 @@ def summarize_whatif(payload: Any) -> dict[str, Any]:
     }
 
 
+def _mask_subscription_id(value: str) -> str:
+    return _SUBSCRIPTION_GUID_PATTERN.sub("/subscriptions/[REDACTED]", value)
+
+
 def _resource_label(resource_id: str) -> tuple[str, str]:
     match = re.fullmatch(r"/subscriptions/[^/]+/resourceGroups/([^/]+)", resource_id, re.I)
     if match:
@@ -462,7 +472,7 @@ def _redact_value(
             for index, item in enumerate(value)
         ]
     if isinstance(value, str):
-        if _is_safe_string_path(path) and _is_credential_free_string(value):
+        if _is_safe_string_path(path, value) and _is_credential_free_string(value):
             return value
         return _REDACTED
     # JSON primitives are non-secret by type and remain visible unless the path
@@ -532,13 +542,14 @@ def render_markdown_summary(summary: dict[str, Any]) -> str:
         "</details>",
         "",
     ]
-    return "\n".join(lines)
+    return _mask_subscription_id("\n".join(lines))
 
 
 def _safe_output_summary(summary: dict[str, Any]) -> dict[str, Any]:
     changes = []
     for row in summary["changes"]:
         safe = dict(row)
+        safe["resource_id"] = _mask_subscription_id(row["resource_id"])
         safe["before"] = _safe_row_value(
             row["before"], row["property_path"], row["resource_id"]
         )

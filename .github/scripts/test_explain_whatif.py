@@ -431,6 +431,48 @@ class ExplainWhatIfTests(unittest.TestCase):
         ]
         self.assertTrue(all(row["after"] == "[REDACTED]" for row in credential_rows))
 
+    def test_only_exactly_allowlisted_tag_values_are_visible_in_outputs(self):
+        opaque = "x9f2k8q7m4v6n2p"
+        change = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [
+                leaf("Modify", "tags.CustomNote", "old-note", opaque),
+                leaf("Modify", "tags.DateModified", "old-note", opaque),
+                leaf("Modify", "tags.DateModified", "2026-12-09", "2026-12-10"),
+            ],
+        }
+
+        summary = classifier.summarize_whatif(payload(change))
+        markdown = classifier.render_markdown_summary(summary)
+        safe_json = json.dumps(classifier._safe_output_summary(summary), sort_keys=True)
+
+        self.assertNotIn(opaque, markdown)
+        self.assertNotIn(opaque, safe_json)
+        self.assertIn("[REDACTED]", markdown)
+        self.assertIn("[REDACTED]", safe_json)
+        self.assertIn("2026-12-09", markdown)
+        self.assertIn("2026-12-10", safe_json)
+        valid_date = next(row for row in summary["changes"] if row["after"] == "2026-12-10")
+        self.assertEqual(valid_date["classification"], "cosmetic")
+
+    def test_subscription_guid_is_masked_in_emitted_summary_outputs(self):
+        change = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [leaf("Modify", "tags.DateModified", STAMP_A, STAMP_B)],
+        }
+        summary = classifier.summarize_whatif(payload(change))
+        safe = classifier._safe_output_summary(summary)
+        masked_id = "/subscriptions/[REDACTED]/resourceGroups/rg-owned/providers/Microsoft.Example/widgets/demo"
+
+        self.assertEqual(safe["changes"][0]["resource_id"], masked_id)
+        self.assertNotIn("00000000-0000-0000-0000-000000000001", json.dumps(safe))
+        summary["changes"][0]["reason"] = f"Reference {RID}"
+        markdown = classifier.render_markdown_summary(summary)
+        self.assertIn(masked_id, markdown)
+        self.assertNotIn("00000000-0000-0000-0000-000000000001", markdown)
+
     def test_status_defaults_only_when_omitted_and_children_alias_is_walked(self):
         change = {
             "resourceId": RID,

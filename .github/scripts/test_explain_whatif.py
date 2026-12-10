@@ -79,12 +79,34 @@ class ExplainWhatIfTests(unittest.TestCase):
         self.assertEqual([row["classification"] for row in rows], ["material", "material"])
         self.assertTrue(all("empty-delta" in row["reason"] for row in rows))
 
-    def test_non_modify_and_unknown_resource_changes_are_always_material(self):
+    def test_non_modify_and_unknown_resource_changes_are_fail_closed_as_material(self):
         for change_type in ("Create", "Delete", "Deploy", "Unsupported", "NoEffect", "FutureType"):
             with self.subTest(change_type=change_type):
                 rows = classifier.flatten_whatif(payload({"resourceId": RID, "changeType": change_type}))
                 self.assertEqual(len(rows), 1)
                 self.assertEqual(rows[0]["classification"], "material")
+
+    def test_nochange_and_ignore_are_benign_without_inflating_material_count(self):
+        summary = classifier.summarize_whatif(payload(
+            {"resourceId": RID, "changeType": "NoChange"},
+            {"resourceId": RID + "2", "changeType": "Ignore"},
+            {
+                "resourceId": RID + "3",
+                "changeType": "Modify",
+                "delta": [leaf("Modify", "tags.DateModified", STAMP_A, STAMP_B)],
+            },
+        ))
+
+        self.assertEqual(summary["material_count"], 0)
+        self.assertEqual(
+            {row["classification"] for row in summary["changes"]},
+            {"benign", "cosmetic"},
+        )
+        benign_rows = [row for row in summary["changes"] if row["classification"] == "benign"]
+        self.assertEqual(
+            {row["reason"] for row in benign_rows},
+            {"Unchanged resource (NoChange)", "Ignored resource (Ignore)"},
+        )
 
     def test_non_modify_and_unknown_property_changes_are_always_material(self):
         for property_type in ("Create", "Delete", "Deploy", "Unsupported", "NoEffect", "FutureType", None):
@@ -253,6 +275,46 @@ class ExplainWhatIfTests(unittest.TestCase):
         value_rows = [row for row in summary["changes"] if row["property_path"].endswith(".value")]
         self.assertTrue(value_rows)
         self.assertTrue(all(row["before"] == "[REDACTED]" and row["after"] == "[REDACTED]" for row in value_rows))
+
+    def test_value_only_setting_deltas_are_redacted_in_markdown_and_json(self):
+        change = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [
+                leaf(
+                    "Modify",
+                    "properties.template.containers[0].env[0].value",
+                    "old-env-secret",
+                    "new-env-secret",
+                ),
+                leaf(
+                    "Modify",
+                    "properties.siteConfig.appSettings[1].value",
+                    "old-app-setting-secret",
+                    "new-app-setting-secret",
+                ),
+            ],
+        }
+
+        summary = classifier.summarize_whatif(payload(change))
+        markdown = classifier.render_markdown_summary(summary)
+        safe_json = json.dumps(classifier._safe_output_summary(summary), sort_keys=True)
+
+        self.assertTrue(summary["changes"])
+        self.assertTrue(all(
+            row["before"] == "[REDACTED]" and row["after"] == "[REDACTED]"
+            for row in summary["changes"]
+        ))
+        for secret in (
+            "old-env-secret",
+            "new-env-secret",
+            "old-app-setting-secret",
+            "new-app-setting-secret",
+        ):
+            self.assertNotIn(secret, markdown)
+            self.assertNotIn(secret, safe_json)
+        self.assertIn("[REDACTED]", markdown)
+        self.assertIn("[REDACTED]", safe_json)
 
     def test_status_defaults_only_when_omitted_and_children_alias_is_walked(self):
         change = {

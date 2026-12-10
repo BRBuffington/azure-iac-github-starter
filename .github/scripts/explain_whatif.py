@@ -27,6 +27,27 @@ _SECRET_STORE_TYPES = {
     "microsoft.appconfiguration/configurationstores/keyvalues",
     "microsoft.keyvault/vaults/secrets",
 }
+_SECRET_VALUE_CONTAINERS = {
+    "appsettings",
+    "authsettings",
+    "authsettingsv2",
+    "connectionstrings",
+    "customheaders",
+    "dapr",
+    "env",
+    "environmentvariables",
+    "headers",
+    "keyvalues",
+    "namedvalues",
+    "parameters",
+    "protectedsettings",
+    "registries",
+    "scale",
+    "secrets",
+    "secureenvironmentvariables",
+    "settings",
+    "siteconfig",
+}
 _UTC_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 
 
@@ -64,11 +85,16 @@ def _resource_type(resource_id: str) -> str:
 def _is_secret_path(path: str, resource_id: str = "") -> bool:
     if _has_secret_marker(path):
         return True
-    leaf_name = str(re.split(r"[.\[\]]", path)[-1]).casefold()
+    path_segments = re.findall(r"[A-Za-z0-9_$-]+", path)
+    leaf_name = path_segments[-1].casefold() if path_segments else ""
     if leaf_name not in {"value", "secretvalue"}:
         return False
-    return _resource_type(resource_id) in _SECRET_STORE_TYPES or bool(
-        re.search(r"(?:^|[.\[\]])secrets(?:$|[.\[\]])", path, re.I)
+    if _resource_type(resource_id) in _SECRET_STORE_TYPES:
+        return True
+    return bool(
+        _SECRET_VALUE_CONTAINERS.intersection(
+            segment.casefold() for segment in path_segments[:-1]
+        )
     )
 
 
@@ -270,6 +296,12 @@ def flatten_whatif(payload: Any) -> list[dict[str, Any]]:
                 )
             )
         else:
+            normalized_change_type = change_type.casefold()
+            benign_reasons = {
+                "nochange": "Unchanged resource (NoChange)",
+                "ignore": "Ignored resource (Ignore)",
+            }
+            reason = benign_reasons.get(normalized_change_type)
             rows.append(
                 _row(
                     resource_id,
@@ -277,8 +309,8 @@ def flatten_whatif(payload: Any) -> list[dict[str, Any]]:
                     "",
                     change.get("before"),
                     change.get("after"),
-                    "material",
-                    f"{change_type} resource change is always treated as material",
+                    "benign" if reason else "material",
+                    reason or f"{change_type} resource change is always treated as material",
                 )
             )
 

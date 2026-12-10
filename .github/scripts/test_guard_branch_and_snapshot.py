@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 GUARD = ROOT / ".github/scripts/_guard_branch.py"
@@ -150,6 +152,48 @@ class GuardBranchAndSnapshotTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["status"], "fresh")
 
+    def test_markdown_loaded_as_text_is_a_dependency(self) -> None:
+        repo = self.repo()
+        write(repo, "stack/main.bicep", "var prompt = loadTextContent('./prompt.md')\n")
+        write(repo, "stack/prompt.md", "version=1\n")
+        git(repo, "add", "stack")
+        git(repo, "commit", "-m", "add prompt dependency")
+        set_stale_base(repo, "stack/prompt.md", "version=2\n")
+
+        result = invoke_guard(repo)
+
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("stack/prompt.md", result.stderr)
+
+    def test_yaml_base64_and_bicepconfig_are_dependencies(self) -> None:
+        repo = self.repo()
+        write(
+            repo,
+            "stack/main.bicep",
+            "var yaml = loadYamlContent('./values.yaml')\nvar image = loadFileAsBase64('./logo.bin')\n",
+        )
+        write(repo, "stack/values.yaml", "version: 1\n")
+        write(repo, "stack/logo.bin", "binary\n")
+        write(repo, "stack/bicepconfig.json", '{"analyzers": {}}\n')
+        git(repo, "add", "stack")
+        git(repo, "commit", "-m", "add data dependencies")
+
+        for index, (changed, content) in enumerate(
+            (
+                ("stack/values.yaml", "version: 2\n"),
+                ("stack/logo.bin", "new-binary\n"),
+                ("stack/bicepconfig.json", '{"analyzers": {"core": {}}}\n'),
+            )
+        ):
+            with self.subTest(changed=changed):
+                case = self.root / f"load-dependency-{index}"
+                cloned = run(["git", "clone", str(repo), str(case)], self.root)
+                self.assertEqual(cloned.returncode, 0, cloned.stderr)
+                set_stale_base(case, changed, content)
+                result = invoke_guard(case)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(changed, result.stderr)
+
     def test_up_to_date_or_ahead_feature_branch_is_allowed(self) -> None:
         for ahead in (False, True):
             with self.subTest(ahead=ahead):
@@ -178,16 +222,88 @@ class GuardBranchAndSnapshotTests(unittest.TestCase):
         repo = self.repo()
         blocked = invoke_guard(repo, "--apply")
         self.assertEqual(blocked.returncode, 2)
-        self.assertIn("missing-base-ref", blocked.stderr)
+        self.assertIn("silent-git-fetch-failure-stale-data", blocked.stderr)
+        local_ref = invoke_guard(repo, "--apply", "--base-ref", "main")
+        self.assertEqual(local_ref.returncode, 2)
+        self.assertIn("Cannot select a configured remote", local_ref.stderr)
         allowed = invoke_guard(repo, "--apply", "--allow-offline-no-origin")
         self.assertEqual(allowed.returncode, 0)
         self.assertTrue(json.loads(allowed.stdout)["allowed"])
+
+    def test_apply_fetches_advanced_origin_before_comparing(self) -> None:
+        origin = self.repo("origin")
+        clone = self.root / "clone"
+        cloned = run(["git", "clone", str(origin), str(clone)], self.root)
+        self.assertEqual(cloned.returncode, 0, cloned.stderr)
+        git(clone, "checkout", "-b", "feature")
+
+        write(origin, "stack/main.bicep", "output advanced string = 'yes'\n")
+        git(origin, "add", "stack/main.bicep")
+        git(origin, "commit", "-m", "advance origin")
+        advanced_commit = git(origin, "rev-parse", "HEAD")
+
+        before_fetch = invoke_guard(clone, "--allow-offline-no-origin")
+        self.assertEqual(before_fetch.returncode, 0, before_fetch.stderr)
+        self.assertEqual(json.loads(before_fetch.stdout)["status"], "fresh")
+
+        result = invoke_guard(clone, "--apply")
+
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        payload = json.loads(result.stderr.splitlines()[-1])
+        self.assertEqual(payload["status"], "stale")
+        self.assertEqual(payload["behind_commits"][0]["commit"], advanced_commit)
+        self.assertEqual(git(clone, "rev-parse", "origin/main"), advanced_commit)
+
+    def test_agent_network_fetch_without_safe_git_fails_before_raw_git(self) -> None:
+        spec = importlib.util.spec_from_file_location("guard_branch", GUARD)
+        if spec is None or spec.loader is None:
+            self.fail("Could not load branch guard module")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        repo = self.root / "network-repo"
+        repo.mkdir()
+        remote_url = "https://example.invalid/repo.git"
+
+        def fake_git(_repo: Path, *args: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            if args == ("remote",):
+                return subprocess.CompletedProcess(["git", *args], 0, "origin\n", "")
+            if args == ("remote", "get-url", "origin"):
+                return subprocess.CompletedProcess(["git", *args], 0, remote_url + "\n", "")
+            raise AssertionError(f"Unexpected git command: {args}")
+
+        environment = {
+            "COPILOT_AGENT_MODEL": "test",
+            "HOME": str(self.root),
+            "USERPROFILE": str(self.root),
+        }
+        with (
+            mock.patch.dict(os.environ, environment, clear=True),
+            mock.patch.object(guard, "git", side_effect=fake_git) as mocked_git,
+            mock.patch.object(guard.subprocess, "run") as raw_run,
+        ):
+            error = guard.fetch_base_ref(repo, "origin/main")
+
+        self.assertEqual(
+            error, "Agent network Git requires safe-git.py; refusing raw network fetch"
+        )
+        self.assertEqual(mocked_git.call_count, 2)
+        raw_run.assert_not_called()
+
+    def test_apply_fails_closed_when_origin_fetch_fails(self) -> None:
+        repo = self.repo()
+        git(repo, "remote", "add", "origin", str(self.root / "missing-origin.git"))
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        result = invoke_guard(repo, "--apply")
+
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("silent-git-fetch-failure-stale-data", result.stderr)
 
     def test_shallow_detached_checkout_requires_explicit_offline_override(self) -> None:
         source = self.repo("source")
         shallow = self.root / "shallow"
         cloned = run(
-            ["git", "clone", "--depth=1", "--no-local", str(source), str(shallow)], self.root
+            ["git", "clone", "--depth=1", "file://" + source.as_posix(), str(shallow)], self.root
         )
         self.assertEqual(cloned.returncode, 0, cloned.stderr)
         git(shallow, "checkout", "--detach", "HEAD")

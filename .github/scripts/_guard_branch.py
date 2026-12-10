@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -16,17 +17,41 @@ REFERENCE_PATTERNS = (
     re.compile(r"\b(?:using|extends)\s+['\"]([^'\"]+)['\"]", re.IGNORECASE),
     re.compile(r"\bimport\b.*?\bfrom\s+['\"]([^'\"]+)['\"]", re.IGNORECASE | re.DOTALL),
     re.compile(r"\bmodule\s+[A-Za-z_][\w.-]*\s+['\"]([^'\"]+)['\"]", re.IGNORECASE),
-    re.compile(r"\bload(?:Text|Json)Content\s*\(\s*['\"]([^'\"]+)['\"]", re.IGNORECASE),
+    re.compile(
+        r"\b(?:load(?:Text|Json|Yaml)Content|loadFileAsBase64)\s*\(\s*['\"]([^'\"]+)['\"]",
+        re.IGNORECASE,
+    ),
 )
+PROMPT_ENV_VARS = (
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
+    "VSCODE_GIT_ASKPASS_NODE",
+    "VSCODE_GIT_ASKPASS_EXTRA_ARGS",
+    "VSCODE_GIT_ASKPASS_MAIN",
+    "VSCODE_GIT_IPC_HANDLE",
+)
+
+
+def non_interactive_env() -> dict[str, str]:
+    env = os.environ.copy()
+    for key in PROMPT_ENV_VARS:
+        env.pop(key, None)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GCM_INTERACTIVE"] = "never"
+    env["GIT_SSH_COMMAND"] = "ssh -oBatchMode=yes"
+    return env
 
 
 def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", "-C", str(repo), *args],
         check=check,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env=non_interactive_env(),
     )
 
 
@@ -63,6 +88,15 @@ def dependency_closure(repo: Path, roots: list[Path], script_dir: Path) -> set[s
         closure.add(relative)
         if not source.is_file():
             raise ValueError(f"dependency does not exist: {relative}")
+        if source.suffix.lower() in {".bicep", ".bicepparam"}:
+            parent = source.parent
+            while True:
+                bicepconfig = parent / "bicepconfig.json"
+                if bicepconfig.is_file():
+                    closure.add(relative_to(bicepconfig, repo))
+                if parent == repo:
+                    break
+                parent = parent.parent
         content = source.read_text(encoding="utf-8")
         for pattern in REFERENCE_PATTERNS:
             for match in pattern.finditer(content):
@@ -85,7 +119,7 @@ def dependency_closure(repo: Path, roots: list[Path], script_dir: Path) -> set[s
 
 
 def touched_paths(repo: Path, commit: str) -> set[str]:
-    process = git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "-m", commit)
+    process = git(repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", commit)
     return {line.replace("\\", "/") for line in process.stdout.splitlines() if line.strip()}
 
 
@@ -110,6 +144,108 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def fetch_base_ref(repo: Path, base_ref: str) -> str | None:
+    remotes = git(repo, "remote").stdout.splitlines()
+    remote: str | None = None
+    branch: str | None = None
+
+    if base_ref.startswith("refs/remotes/"):
+        remote_ref = base_ref.removeprefix("refs/remotes/")
+        remote, separator, branch = remote_ref.partition("/")
+        if not separator or not remote or not branch:
+            return f"Cannot parse remote base ref {base_ref!r}; refusing stale checkout state."
+    elif "/" in base_ref and not base_ref.startswith(("refs/heads/", "refs/tags/")):
+        remote, separator, branch = base_ref.partition("/")
+        if not separator or not remote or not branch:
+            return f"Cannot parse remote base ref {base_ref!r}; refusing stale checkout state."
+    else:
+        branch = base_ref.removeprefix("refs/heads/")
+        if "origin" in remotes:
+            remote = "origin"
+        elif len(remotes) == 1:
+            remote = remotes[0]
+        else:
+            return (
+                f"Cannot select a configured remote for local base ref {base_ref!r}; "
+                "refusing stale checkout state."
+            )
+
+    if remote is None or branch is None or not branch:
+        return f"Cannot parse base ref {base_ref!r}; refusing stale checkout state."
+
+    remote_url = git(repo, "remote", "get-url", remote, check=False)
+    if remote_url.returncode != 0:
+        return f"silent-git-fetch-failure-stale-data: could not resolve remote {remote!r}."
+    remote_value = remote_url.stdout.strip()
+    local_remote = remote_value.lower().startswith("file://")
+    if not local_remote:
+        remote_path = Path(remote_value).expanduser()
+        if not remote_path.is_absolute():
+            remote_path = repo / remote_path
+        local_remote = remote_path.exists()
+
+    safe_git_value = os.environ.get("SAFE_GIT_PY")
+    safe_git = Path(safe_git_value) if safe_git_value else None
+    if safe_git is None or not safe_git.is_file():
+        fallback_safe_git = Path.home() / ".copilot-tools" / "bin" / "safe-git.py"
+        safe_git = fallback_safe_git if fallback_safe_git.is_file() else None
+
+    agent_runtime = any(
+        os.environ.get(key)
+        for key in ("COPILOT_AGENT_MODEL", "CLAUDECODE", "CODEX_SANDBOX", "GEMINI_CLI")
+    )
+    if not local_remote and safe_git is not None:
+        command = [
+            sys.executable,
+            str(safe_git),
+            "--repo",
+            str(repo),
+            *(
+                ["--identity", identity]
+                if (identity := os.environ.get("SAFE_GIT_IDENTITY"))
+                else []
+            ),
+            "--",
+            "fetch",
+            "--quiet",
+            remote,
+            f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}",
+        ]
+    else:
+        if not local_remote and agent_runtime:
+            return "Agent network Git requires safe-git.py; refusing raw network fetch"
+        command = [
+            "git",
+            "--no-pager",
+            "-C",
+            str(repo),
+            "-c",
+            "credential.interactive=never",
+            "-c",
+            "core.askPass=",
+            "fetch",
+            "--quiet",
+            remote,
+            f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}",
+        ]
+    try:
+        fetched = subprocess.run(
+            command,
+            check=False,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=non_interactive_env(),
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return f"silent-git-fetch-failure-stale-data: could not fetch {remote}/{branch}."
+    if fetched.returncode != 0:
+        return f"silent-git-fetch-failure-stale-data: could not fetch {remote}/{branch}."
+    return None
+
+
 def main() -> int:
     args = parse_args()
     entrypoint = Path(args.entrypoint).resolve(strict=False)
@@ -125,24 +261,44 @@ def main() -> int:
     except (OSError, subprocess.CalledProcessError, ValueError) as exc:
         return fail({"status": "error", "error": str(exc)}, f"Branch guard could not inspect dependencies: {exc}")
 
+    strict = args.apply or args.require_fresh_fetch
+    offline = args.allow_offline_no_origin
+    if strict and not offline:
+        fetch_error = fetch_base_ref(repo, args.base_ref)
+        if fetch_error is not None:
+            return fail(
+                {"status": "fetch-failure", "base_ref": args.base_ref, "error": fetch_error},
+                fetch_error,
+            )
+
+        shallow = git(repo, "rev-parse", "--is-shallow-repository", check=False)
+        if shallow.returncode != 0 or shallow.stdout.strip() == "true":
+            return fail(
+                {"status": "incomplete-history", "base_ref": args.base_ref},
+                "Shallow repository cannot prove transitive branch freshness; convert to a full clone before applying",
+            )
+
     base = git(repo, "rev-parse", "--verify", f"{args.base_ref}^{{commit}}", check=False)
     if base.returncode != 0:
         payload = {"status": "missing-base-ref", "base_ref": args.base_ref}
-        strict = args.apply or args.require_fresh_fetch
-        if strict and not args.allow_offline_no_origin:
+        if strict and not offline:
             return fail(payload, f"Base ref {args.base_ref!r} is missing; refusing an apply without fresh checkout state.")
         payload["allowed"] = True
         print(json.dumps(payload, sort_keys=True))
         return 0
 
+    if strict and not offline:
+        merge_base = git(repo, "merge-base", "HEAD", args.base_ref, check=False)
+        if merge_base.returncode != 0:
+            return fail(
+                {"status": "incomplete-history", "base_ref": args.base_ref},
+                f"Cannot establish a common ancestor between HEAD and {args.base_ref!r}; refusing stale checkout state.",
+            )
+
     commits = git(repo, "rev-list", "--reverse", f"HEAD..{args.base_ref}").stdout.splitlines()
     stale_commits: list[dict[str, object]] = []
     for commit in commits:
-        paths = sorted(
-            path
-            for path in touched_paths(repo, commit)
-            if not path.lower().endswith(".md") and is_dependency(path, closure)
-        )
+        paths = sorted(path for path in touched_paths(repo, commit) if is_dependency(path, closure))
         if not paths:
             continue
         metadata = git(repo, "show", "-s", "--format=%H%x00%ct%x00%s", commit).stdout.rstrip("\n").split("\0")

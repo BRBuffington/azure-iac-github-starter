@@ -13,6 +13,7 @@ $base = @{
 $global:azCalls = [Collections.Generic.List[string[]]]::new()
 $global:bicepCalls = [Collections.Generic.List[string[]]]::new()
 $global:guardArgs = $null
+$global:branchGuardArgs = $null
 $global:guardInput = ''
 $global:guardExitCode = 0
 $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
@@ -35,7 +36,7 @@ function Get-CallIndex {
     return -1
 }
 function Reset-Mocks {
-    $global:azCalls.Clear(); $global:bicepCalls.Clear(); $global:guardArgs=$null; $global:guardInput=''; $global:guardExitCode=0
+    $global:azCalls.Clear(); $global:bicepCalls.Clear(); $global:guardArgs=$null; $global:branchGuardArgs=$null; $global:guardInput=''; $global:guardExitCode=0
     $global:stackJson='{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123","githubNetworkSettingsResourceId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-runners-eus/providers/GitHub.Network/networkSettings/network-settings"}}}}'
     $global:resourceGitHubId='github-id-from-resource'; $global:providerRegistrationState='Registered'; $global:blankNetworkCommand=''; $env:BICEP_BIN='bicep'
 }
@@ -63,7 +64,13 @@ function az {
 }
 function bicep { $global:bicepCalls.Add([string[]]$args); $global:LASTEXITCODE=0 }
 function python {
-    $global:guardArgs = [string[]]$args
+    $invocation = [string[]]$args
+    if ($invocation[0] -like '*_guard_branch.py') {
+        $global:branchGuardArgs = $invocation
+        $global:LASTEXITCODE = 0
+        return
+    }
+    $global:guardArgs = $invocation
     $i = [Array]::IndexOf($global:guardArgs, '--input')
     $global:guardInput = $global:guardArgs[$i + 1]
     Assert-True (Test-Path -LiteralPath $global:guardInput) 'guard_whatif.py input must exist during invocation'
@@ -118,6 +125,8 @@ try {
     $applied = & $scriptPath @base -Apply -DenySettingsMode denyDelete
     Assert-Equal $applied.applied $true 'Applied summary'
     Assert-Equal $applied.gitHubId $resourceGitHubId 'Return live resource GitHubId'
+    Assert-True ($branchGuardArgs -contains '--apply') 'Apply invokes the stale-checkout guard'
+    Assert-True ($branchGuardArgs -contains '--entrypoint') 'Branch guard receives the selected template'
     Assert-True ((Get-Call '^provider show --namespace GitHub\.Network ') -ne $null) 'Check provider before apply what-if'
     Assert-True (-not (Get-Call '^provider register ')) 'Never register an already Registered provider'
     $liveShow = Get-Call '^resource show '
@@ -148,6 +157,10 @@ try {
     Assert-Throws -Pattern '*requires githubNetworkSettingsResourceId output or -NetworkSettingsName*' -Action {
         & $scriptPath @base -Apply -DenySettingsMode denyDelete
     }
+
+    Reset-Mocks
+    & $scriptPath @base -Apply -DenySettingsMode denyDelete -SkipBranchGuard -RunnerMode acaJob | Out-Null
+    Assert-True ($branchGuardArgs -eq $null) 'SkipBranchGuard is an explicit apply-only break glass'
 
     # 6. Case B: apply registers a NotRegistered provider before Provider-level what-if.
     Reset-Mocks

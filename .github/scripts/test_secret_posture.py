@@ -29,9 +29,10 @@ def resource(kind: str, name: str, properties: dict) -> dict:
 
 
 class RecordingClient:
-    def __init__(self, pages=(), apim_pages=()):
+    def __init__(self, pages=(), apim_pages=(), redis_pages=()):
         self.pages = list(pages)
         self.apim_pages = list(apim_pages)
+        self.redis_pages = list(redis_pages)
         self.posts = []
         self.gets = []
 
@@ -41,9 +42,11 @@ class RecordingClient:
 
     def get(self, url):
         self.gets.append(url)
-        if self.apim_pages:
-            return self.apim_pages.pop(0)
-        return {"value": []}
+        pages = self.redis_pages if "/databases?" in url else self.apim_pages
+        response = pages.pop(0) if pages else {"value": []}
+        if isinstance(response, Exception):
+            raise response
+        return response
 
 
 class SecretPostureTests(unittest.TestCase):
@@ -75,7 +78,19 @@ class SecretPostureTests(unittest.TestCase):
         pages = [{"data": compliant + bad, "resultTruncated": "false"}]
         apim_good = {"value": [{"name": "plain", "properties": {"secret": True, "keyVault": {"secretIdentifier": "https://vault/plain"}}}]}
         apim_bad = {"value": [{"name": "inline", "properties": {"secret": True, "keyVault": {}}}]}
-        client = RecordingClient(pages, [apim_good, apim_bad])
+        redis_good = {"value": [{
+            "id": compliant[5]["id"] + "/databases/default",
+            "name": "default",
+            "type": "Microsoft.Cache/redisEnterprise/databases",
+            "properties": {"accessKeysAuthentication": "Disabled"},
+        }]}
+        redis_bad = {"value": [{
+            "id": bad[5]["id"] + "/databases/default",
+            "name": "default",
+            "type": "Microsoft.Cache/redisEnterprise/databases",
+            "properties": {"accessKeysAuthentication": "Enabled"},
+        }]}
+        client = RecordingClient(pages, [apim_good, apim_bad], [redis_good, redis_bad])
 
         report = posture.audit(client, SUB, RG)
 
@@ -91,20 +106,24 @@ class SecretPostureTests(unittest.TestCase):
                 "apim-inline-secret-named-value",
             },
         )
-        self.assertEqual(len(client.gets), 2)
+        self.assertEqual(len(client.gets), 4)
+        database_urls = [url for url in client.gets if "/databases?" in url]
+        self.assertEqual(len(database_urls), 2)
+        self.assertTrue(all("/databases?api-version=2024-10-01" in url for url in database_urls))
 
     def test_resource_graph_skip_token_pagination_and_rg_filter(self):
         client = RecordingClient([
-            {"data": [], "resultTruncated": "true", "skipToken": "page-2"},
-            {"data": [], "resultTruncated": "false",},
+            {"data": [], "resultTruncated": "true", "$skipToken": "page-2"},
+            {"data": [], "resultTruncated": "false"},
         ])
 
         report = posture.audit(client, SUB, RG)
 
         self.assertEqual(report["unreadable_count"], 0)
         self.assertEqual(len(client.posts), 2)
-        self.assertNotIn("skipToken", client.posts[0][1].get("options", {}))
-        self.assertEqual(client.posts[1][1]["options"]["skipToken"], "page-2")
+        self.assertNotIn("$skipToken", client.posts[0][1].get("options", {}))
+        self.assertEqual(client.posts[0][1]["options"]["$top"], 1000)
+        self.assertEqual(client.posts[1][1]["options"]["$skipToken"], "page-2")
         self.assertIn(f"resourceGroup =~ '{RG}'", client.posts[0][1]["query"])
 
     def test_resource_graph_truncation_without_progress_is_unreadable(self):
@@ -118,6 +137,83 @@ class SecretPostureTests(unittest.TestCase):
         self.assertEqual(finding["status"], "unreadable")
         self.assertIn(f"subscription:{SUB}", finding["resource_id"])
         self.assertIn("skipToken progress", finding["message"])
+
+    def test_redis_enterprise_databases_are_checked_and_paginated(self):
+        cluster = resource("Microsoft.Cache/redisEnterprise", "redis-enterprise", {})
+        next_link = f"https://management.azure.com{cluster['id']}/databases?api-version=2024-10-01&skip=1"
+        client = RecordingClient(
+            [{"data": [cluster], "resultTruncated": "false"}],
+            redis_pages=[
+                {
+                    "value": [{
+                        "id": cluster["id"] + "/databases/first",
+                        "type": "Microsoft.Cache/redisEnterprise/databases",
+                        "properties": {"accessKeysAuthentication": "Disabled"},
+                    }],
+                    "nextLink": next_link,
+                },
+                {"value": [{
+                    "id": cluster["id"] + "/databases/second",
+                    "type": "Microsoft.Cache/redisEnterprise/databases",
+                    "properties": {},
+                }]},
+            ],
+        )
+
+        report = posture.audit(client, SUB, RG)
+
+        self.assertEqual(report["compliant_count"], 1)
+        self.assertEqual(report["noncompliant_count"], 1)
+        self.assertEqual(client.gets[1], next_link)
+        self.assertTrue(any(item["message"] == "Redis local access key authentication is enabled" for item in report["findings"]))
+
+    def test_redis_enterprise_without_databases_has_no_key_surface(self):
+        cluster = resource("Microsoft.Cache/redisEnterprise", "redis-enterprise", {})
+        client = RecordingClient(
+            [{"data": [cluster], "resultTruncated": "false"}],
+            redis_pages=[{"value": []}],
+        )
+
+        report = posture.audit(client, SUB, RG)
+
+        self.assertEqual(report["compliant_count"], 1)
+        self.assertEqual(report["findings"][0]["resource_id"], cluster["id"])
+        self.assertEqual(report["findings"][0]["message"], "0 databases (no access-key database surface)")
+
+    def test_direct_redis_database_rows_are_deduplicated_against_cluster_listing(self):
+        cluster = resource("Microsoft.Cache/redisEnterprise", "redis-enterprise", {})
+        database = {
+            "id": cluster["id"] + "/databases/default",
+            "type": "Microsoft.Cache/redisEnterprise/databases",
+            "properties": {"accessKeysAuthentication": "Disabled"},
+        }
+        client = RecordingClient(
+            [{"data": [cluster, database, dict(database, id=database["id"].upper())], "resultTruncated": "false"}],
+            redis_pages=[{"value": [database]}],
+        )
+
+        report = posture.audit(client, SUB, RG)
+
+        self.assertEqual(report["compliant_count"], 1)
+        self.assertEqual(len(report["findings"]), 1)
+
+    def test_redis_database_http_failure_is_unreadable_and_strict_fails(self):
+        cluster = resource("Microsoft.Cache/redisEnterprise", "redis-enterprise", {})
+        client = RecordingClient(
+            [{"data": [cluster], "resultTruncated": "false"}],
+            redis_pages=[posture.AuditFailure("ARM request failed with HTTP 403", 403)],
+        )
+        with patch.object(posture, "_get_access_token", return_value=SYNTHETIC_TOKEN), patch.object(
+            posture, "ArmClient", return_value=client
+        ), patch("sys.stdout", new=io.StringIO()), patch("sys.stderr", new=io.StringIO()):
+            self.assertEqual(posture.main(["--subscription", SUB, "--strict"]), 3)
+
+        report = posture.audit(RecordingClient(
+            [{"data": [cluster], "resultTruncated": "false"}],
+            redis_pages=[posture.AuditFailure("ARM request failed with HTTP 403", 403)],
+        ), SUB, RG)
+        self.assertEqual(report["unreadable_count"], 1)
+        self.assertEqual(report["findings"][0]["http_status"], 403)
 
     def test_apim_next_link_pagination(self):
         apim = resource("Microsoft.ApiManagement/service", "apim", {})
@@ -211,6 +307,7 @@ class SecretPostureTests(unittest.TestCase):
             markdown = markdown_path.read_text(encoding="utf-8")
             self.assertEqual(exit_code, 3)
             self.assertEqual(output["scope_disclaimer"], posture.DISCLAIMER)
+            self.assertIn(f"the {len(posture.SUPPORTED_TYPES)} supported resource types", posture.DISCLAIMER)
             self.assertIn(posture.DISCLAIMER, markdown)
             self.assertTrue(markdown.startswith("existing\n### Read-only"))
             self.assertEqual(output["noncompliant_count"], 1)
@@ -236,6 +333,14 @@ class SecretPostureTests(unittest.TestCase):
         ) as stderr:
             self.assertEqual(posture.main(["--subscription", SUB]), 2)
             self.assertNotIn("accessToken", stderr.getvalue())
+
+        command = ["az", "account", "get-access-token", "--subscription", SUB]
+        with patch.object(
+            posture, "_get_access_token", side_effect=posture.subprocess.TimeoutExpired(command, 30)
+        ), patch("sys.stderr", new=io.StringIO()) as stderr:
+            self.assertEqual(posture.main(["--subscription", SUB]), 2)
+            self.assertNotIn(SUB, stderr.getvalue())
+            self.assertIn("[REDACTED]", stderr.getvalue())
 
 
 if __name__ == "__main__":

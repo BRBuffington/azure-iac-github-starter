@@ -16,11 +16,6 @@ from urllib import error, parse, request
 ARM_ORIGIN = "https://management.azure.com"
 GRAPH_PATH = "/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"
 MAX_PAGES = 100
-DISCLAIMER = (
-    "Audits live ARM control-plane local-auth and inline-secret configuration across "
-    "the 7 supported resource surfaces; does not inspect secret values, application code, "
-    "container images, or external SaaS credentials."
-)
 GUID_PATTERN = re.compile(
     r"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"
 )
@@ -31,10 +26,16 @@ SUPPORTED_TYPES = (
     "microsoft.dbforpostgresql/flexibleservers",
     "microsoft.cache/redis",
     "microsoft.cache/redisenterprise",
+    "microsoft.cache/redisenterprise/databases",
     "microsoft.cognitiveservices/accounts",
     "microsoft.insights/components",
     "microsoft.storage/storageaccounts",
     "microsoft.apimanagement/service",
+)
+DISCLAIMER = (
+    "Audits live ARM control-plane local-auth and inline-secret configuration across "
+    f"the {len(SUPPORTED_TYPES)} supported resource types; does not inspect secret values, "
+    "application code, container images, or external SaaS credentials."
 )
 
 
@@ -158,11 +159,13 @@ def _query_resources(client: ArmClient, subscription: str, resource_group: str |
         if pages > MAX_PAGES:
             findings.append(_unreadable(scope, AuditFailure("Resource Graph pagination exceeded the bounded page limit")))
             return resources, findings
-        body: dict[str, Any] = {"subscriptions": [subscription], "query": _graph_query(resource_group)}
+        body: dict[str, Any] = {
+            "subscriptions": [subscription],
+            "query": _graph_query(resource_group),
+            "options": {"$top": 1000, "resultFormat": "objectArray"},
+        }
         if skip_token:
-            body["options"] = {"skipToken": skip_token, "resultFormat": "objectArray"}
-        else:
-            body["options"] = {"resultFormat": "objectArray"}
+            body["options"]["$skipToken"] = skip_token
         try:
             page = client.post(ARM_ORIGIN + GRAPH_PATH, body)
         except AuditFailure as exc:
@@ -173,7 +176,7 @@ def _query_resources(client: ArmClient, subscription: str, resource_group: str |
             findings.append(_unreadable(scope, AuditFailure("Resource Graph returned an invalid data shape")))
             return resources, findings
         resources.extend(page_data)
-        next_token = page.get("skipToken")
+        next_token = page.get("$skipToken")
         truncated = str(page.get("resultTruncated", "false")).casefold() == "true"
         if not next_token and not truncated:
             break
@@ -190,40 +193,111 @@ def _properties(resource: dict[str, Any]) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def _apim_named_values(client: ArmClient, resource: dict[str, Any]) -> tuple[list[dict[str, Any]], AuditFailure | None]:
-    resource_id = resource["id"]
-    url = ARM_ORIGIN + resource_id + "/namedValues?api-version=2022-08-01"
+def _arm_get_collection(
+    client: ArmClient, url: str, collection_name: str
+) -> tuple[list[dict[str, Any]], AuditFailure | None]:
+    """Read every page of a bounded ARM collection without returning partial data as valid."""
     values: list[dict[str, Any]] = []
     seen: set[str] = set()
     pages = 0
     while True:
         pages += 1
         if pages > MAX_PAGES:
-            return values, AuditFailure("APIM namedValues pagination exceeded the bounded page limit")
+            return values, AuditFailure(f"{collection_name} pagination exceeded the bounded page limit")
         try:
             page = client.get(url)
         except AuditFailure as exc:
             return values, exc
         page_values = page.get("value")
         if not isinstance(page_values, list) or any(not isinstance(item, dict) for item in page_values):
-            return values, AuditFailure("APIM namedValues response was not a list")
+            return values, AuditFailure(f"{collection_name} response was not a list")
         values.extend(page_values)
         next_link = page.get("nextLink")
         if not next_link:
             break
         if not isinstance(next_link, str) or next_link in seen:
-            return values, AuditFailure("APIM namedValues nextLink made no progress")
+            return values, AuditFailure(f"{collection_name} nextLink made no progress")
         seen.add(next_link)
         url = next_link
     return values, None
 
 
-def _inspect_resource(client: ArmClient, resource: dict[str, Any]) -> list[dict[str, Any]]:
+def _apim_named_values(client: ArmClient, resource: dict[str, Any]) -> tuple[list[dict[str, Any]], AuditFailure | None]:
+    resource_id = resource["id"]
+    return _arm_get_collection(
+        client,
+        ARM_ORIGIN + resource_id + "/namedValues?api-version=2022-08-01",
+        "APIM namedValues",
+    )
+
+
+def _redis_database_finding(database: dict[str, Any]) -> dict[str, Any]:
+    database_id = database.get("id")
+    database_type = database.get("type")
+    if (
+        not isinstance(database_id, str)
+        or not database_id.startswith("/")
+        or not isinstance(database_type, str)
+        or database_type.casefold() != "microsoft.cache/redisenterprise/databases"
+    ):
+        return _unreadable(
+            "Redis Enterprise database result",
+            AuditFailure("Redis Enterprise database response had an invalid id or type"),
+            "redis-access-keys-readability",
+        )
+    properties = _properties(database)
+    disabled = isinstance(properties, dict) and properties.get("accessKeysAuthentication") == "Disabled"
+    return _finding(
+        database_id,
+        database_type,
+        "redis-access-keys-enabled",
+        "compliant" if disabled else "noncompliant",
+        "configuration is compliant" if disabled else "Redis local access key authentication is enabled",
+    )
+
+
+def _inspect_resource(
+    client: ArmClient,
+    resource: dict[str, Any],
+    known_redis_database_ids: set[str] | None = None,
+) -> list[dict[str, Any]]:
     resource_id = resource.get("id")
     raw_type = resource.get("type")
     resource_type = raw_type.casefold() if isinstance(raw_type, str) else ""
     if not isinstance(resource_id, str) or not resource_id.startswith("/") or resource_type not in SUPPORTED_TYPES:
         return [_unreadable("Resource Graph result", AuditFailure("Resource Graph result had an invalid id or type"))]
+
+    if resource_type == "microsoft.cache/redisenterprise":
+        databases, failure = _arm_get_collection(
+            client,
+            ARM_ORIGIN + resource_id + "/databases?api-version=2024-10-01",
+            "Redis Enterprise databases",
+        )
+        if failure:
+            return [_unreadable(resource_id, failure, "redis-enterprise-databases-readability")]
+        if not databases:
+            return [_finding(
+                resource_id,
+                raw_type,
+                "redis-access-keys-enabled",
+                "compliant",
+                "0 databases (no access-key database surface)",
+            )]
+        seen_database_ids = set(known_redis_database_ids or ())
+        unseen_databases: list[dict[str, Any]] = []
+        for database in databases:
+            database_id = database.get("id")
+            if isinstance(database_id, str):
+                database_key = database_id.casefold()
+                if database_key in seen_database_ids:
+                    continue
+                seen_database_ids.add(database_key)
+            unseen_databases.append(database)
+        return [_redis_database_finding(database) for database in unseen_databases]
+
+    if resource_type == "microsoft.cache/redisenterprise/databases":
+        return [_redis_database_finding(resource)]
+
     properties = _properties(resource)
     if properties is None:
         return [_unreadable(resource_id, AuditFailure("resource properties were unreadable"))]
@@ -248,9 +322,12 @@ def _inspect_resource(client: ArmClient, resource: dict[str, Any]) -> list[dict[
         auth = properties.get("authConfig")
         bad = not isinstance(auth, dict) or auth.get("passwordAuth") != "Disabled" or auth.get("activeDirectoryAuth") != "Enabled"
         checks.append(("postgres-password-auth-enabled", bad, "password authentication is not disabled or Entra authentication is not enabled"))
-    elif resource_type in {"microsoft.cache/redis", "microsoft.cache/redisenterprise"}:
-        bad = properties.get("disableAccessKeyAuthentication") is not True if resource_type.endswith("/redis") else properties.get("accessKeysAuthentication") != "Disabled"
-        checks.append(("redis-access-keys-enabled", bad, "Redis local access key authentication is enabled"))
+    elif resource_type == "microsoft.cache/redis":
+        checks.append((
+            "redis-access-keys-enabled",
+            properties.get("disableAccessKeyAuthentication") is not True,
+            "Redis local access key authentication is enabled",
+        ))
     elif resource_type in {"microsoft.cognitiveservices/accounts", "microsoft.insights/components"}:
         checks.append(("local-auth-enabled", properties.get("disableLocalAuth") is not True, "local authentication is enabled"))
     elif resource_type == "microsoft.storage/storageaccounts":
@@ -281,11 +358,35 @@ def _inspect_resource(client: ArmClient, resource: dict[str, Any]) -> list[dict[
 
 
 def audit(client: ArmClient, subscription: str, resource_group: str | None = None) -> dict[str, Any]:
-    """Audit the documented seven surfaces and return a deterministic report."""
+    """Audit the configured ARM resource surfaces and return a deterministic report."""
     resources, failures = _query_resources(client, subscription, resource_group)
     findings = list(failures)
+    unique_resources: list[dict[str, Any]] = []
+    seen_resources: set[str] = set()
     for resource in resources:
-        findings.extend(_inspect_resource(client, resource))
+        resource_id = resource.get("id")
+        key = resource_id.casefold() if isinstance(resource_id, str) else ""
+        if key and key in seen_resources:
+            continue
+        if key:
+            seen_resources.add(key)
+        unique_resources.append(resource)
+    redis_database_ids = {
+        resource["id"].casefold()
+        for resource in unique_resources
+        if isinstance(resource.get("id"), str)
+        and isinstance(resource.get("type"), str)
+        and resource["type"].casefold() == "microsoft.cache/redisenterprise/databases"
+    }
+    ordered_resources = sorted(
+        unique_resources,
+        key=lambda item: not (
+            isinstance(item.get("type"), str)
+            and item["type"].casefold() == "microsoft.cache/redisenterprise/databases"
+        ),
+    )
+    for resource in ordered_resources:
+        findings.extend(_inspect_resource(client, resource, redis_database_ids))
     findings.sort(key=lambda item: (item["resource_id"].casefold(), item["check"], item["status"]))
     return {
         "scope_disclaimer": DISCLAIMER,
@@ -366,7 +467,8 @@ def main(argv: list[str] | None = None) -> int:
         report = audit(ArmClient(token), args.subscription, args.resource_group)
         _write_outputs(report, args)
     except (AuditFailure, OSError, subprocess.SubprocessError) as exc:
-        print(json.dumps({"error": "authentication_or_output_error", "message": str(exc)}, ensure_ascii=True), file=sys.stderr)
+        message = _redact_emitted_value(str(exc))
+        print(json.dumps({"error": "authentication_or_output_error", "message": message}, ensure_ascii=True), file=sys.stderr)
         return 2
     return 3 if args.strict and (report["noncompliant_count"] or report["unreadable_count"]) else 0
 

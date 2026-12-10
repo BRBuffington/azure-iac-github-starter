@@ -38,9 +38,15 @@ def relative_to(path: Path, repo: Path) -> str:
 
 
 def local_dependency(source: Path, reference: str, repo: Path) -> Path | None:
+    reference = reference.strip()
     lowered = reference.lower()
-    if lowered.startswith(("br:", "ts:")):
+    if lowered.startswith(("br:", "br/", "ts:", "ts/")):
         return None
+    windows_drive = re.match(r"^[A-Za-z]:[\\/]", reference) is not None
+    if not windows_drive and re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", reference):
+        if not lowered.startswith("file://"):
+            return None
+        reference = reference.removeprefix("file://")
     if "${" in reference:
         raise ValueError(f"unsupported dynamic dependency in {relative_to(source, repo)}: {reference}")
     return (source.parent / reference).resolve(strict=False)

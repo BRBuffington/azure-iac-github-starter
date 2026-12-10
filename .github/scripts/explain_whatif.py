@@ -90,27 +90,68 @@ def _join_path(parent: str, property_name: Any) -> str:
     return ".".join(part for part in (parent, name) if part)
 
 
+def _object_has_secret_marker(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    if value.get("secret") is True:
+        return True
+    return any(
+        isinstance(value.get(field), str) and _SECRET_PATTERN.search(value[field])
+        for field in ("name", "key")
+    )
+
+
+def _delta_has_secret_marker(deltas: list[Any]) -> bool:
+    for raw_delta in deltas:
+        if not isinstance(raw_delta, dict):
+            continue
+        name = str(raw_delta.get("propertyName", raw_delta.get("path", ""))).casefold()
+        if name not in {"name", "key"}:
+            continue
+        if any(
+            isinstance(raw_delta.get(side), str) and _SECRET_PATTERN.search(raw_delta[side])
+            for side in ("before", "after")
+        ):
+            return True
+    return False
+
+
 def _flatten_delta(
     resource_id: str,
     deltas: list[Any],
     parent_path: str,
     depth: int,
+    secret_context: bool = False,
 ) -> list[dict[str, Any]]:
     if depth > MAX_DEPTH:
         raise WhatIfError("excessive_nesting", f"ARM delta nesting exceeds {MAX_DEPTH} levels.")
     rows: list[dict[str, Any]] = []
+    parent_is_secret = secret_context or _delta_has_secret_marker(deltas)
     for index, raw_delta in enumerate(deltas):
         delta = _require_dict(raw_delta, f"delta[{index}]")
         property_path = _join_path(parent_path, delta.get("propertyName", delta.get("path", "")))
         property_type = delta.get("propertyChangeType")
-        children = delta.get("delta")
-        if children is not None and not isinstance(children, list):
-            raise WhatIfError("invalid_delta", f"delta at {property_path or '<root>'} must be a list.")
+        for child_key in ("delta", "children"):
+            if child_key in delta and delta[child_key] is not None and not isinstance(delta[child_key], list):
+                raise WhatIfError("invalid_delta", f"delta at {property_path or '<root>'} must be a list.")
+        children = delta.get("delta") or delta.get("children")
+        if children is None and ("delta" in delta or "children" in delta):
+            children = []
 
+        child_secret_context = (
+            parent_is_secret
+            or _object_has_secret_marker(delta.get("before"))
+            or _object_has_secret_marker(delta.get("after"))
+        )
         if property_type == "Modify" and children:
-            rows.extend(_flatten_delta(resource_id, children, property_path, depth + 1))
+            rows.extend(
+                _flatten_delta(resource_id, children, property_path, depth + 1, child_secret_context)
+            )
             continue
         before, after = delta.get("before"), delta.get("after")
+        leaf_name = str(delta.get("propertyName", delta.get("path", ""))).casefold()
+        if child_secret_context and leaf_name in {"value", "secretvalue"}:
+            before = after = _REDACTED
         if property_type == "Modify" and not children:
             if children == []:
                 rows.append(
@@ -150,8 +191,9 @@ def _flatten_delta(
 def flatten_whatif(payload: Any) -> list[dict[str, Any]]:
     """Flatten a successful ARM what-if payload into deterministic leaf rows."""
     envelope = _require_dict(payload, "what-if payload")
-    if envelope.get("status") != "Succeeded":
-        raise WhatIfError("whatif_not_succeeded", f"Expected status 'Succeeded', got {envelope.get('status')!r}.")
+    status = envelope.get("status", "Succeeded")
+    if status != "Succeeded":
+        raise WhatIfError("whatif_not_succeeded", f"Expected status 'Succeeded', got {status!r}.")
     if envelope.get("error"):
         raise WhatIfError("whatif_operation_error", "Top-level ARM what-if error is present.")
     changes = envelope.get("changes")
@@ -233,10 +275,26 @@ def _redact_value(value: Any, path: str = "", depth: int = 0) -> Any:
     if depth > MAX_DEPTH:
         return "[VALUE TOO DEEPLY NESTED]"
     if isinstance(value, dict):
-        return {str(key): _redact_value(item, _join_path(path, key), depth + 1) for key, item in value.items()}
+        secret_object = _object_has_secret_marker(value)
+        return {
+            str(key): (
+                _REDACTED
+                if secret_object and str(key).casefold() in {"value", "secretvalue"}
+                else _redact_value(item, _join_path(path, key), depth + 1)
+            )
+            for key, item in value.items()
+        }
     if isinstance(value, list):
         return [_redact_value(item, f"{path}[{index}]", depth + 1) for index, item in enumerate(value)]
     return value
+
+
+def _safe_row_value(value: Any, property_path: str) -> Any:
+    # Resource-level rows contain unbounded FullResourcePayloads. Retain the
+    # change classification, but never publish those raw resource objects.
+    if not property_path:
+        return _REDACTED
+    return _redact_value(value, property_path)
 
 
 def _display(value: Any) -> str:
@@ -253,8 +311,8 @@ def _table(rows: list[dict[str, Any]]) -> list[str]:
     ]
     for row in rows:
         resource_type, name = _resource_label(row["resource_id"])
-        before = _display(_redact_value(row["before"], row["property_path"]))
-        after = _display(_redact_value(row["after"], row["property_path"]))
+        before = _display(_safe_row_value(row["before"], row["property_path"]))
+        after = _display(_safe_row_value(row["after"], row["property_path"]))
         resource = _display(f"{resource_type} / {name}")
         lines.append(
             f"| {resource} | {_display(row['change_type'])} | {_display(row['property_path'] or '<resource>')} | "
@@ -273,7 +331,7 @@ def render_markdown_summary(summary: dict[str, Any]) -> str:
     lines = [
         "### Advisory ARM what-if classification",
         "",
-        "> **Advisory reviewer aid alongside the full `what-if` artifact.** This summary never auto-bypasses any `<env>-apply` human Environment approval gate; `guard_whatif.py` remains the authoritative fail-closed blocker.",
+        "> **Advisory reviewer aid based on sanitized `what-if` data.** This summary never auto-bypasses any `<env>-apply` human Environment approval gate; `guard_whatif.py` remains the authoritative fail-closed blocker.",
         "",
         f"**Material changes: {summary['material_count']} | Known ARM cosmetic noise: {summary['cosmetic_count']} | Total resources: {summary['total_resources']}**",
         "",
@@ -296,8 +354,8 @@ def _safe_output_summary(summary: dict[str, Any]) -> dict[str, Any]:
     changes = []
     for row in summary["changes"]:
         safe = dict(row)
-        safe["before"] = _redact_value(row["before"], row["property_path"])
-        safe["after"] = _redact_value(row["after"], row["property_path"])
+        safe["before"] = _safe_row_value(row["before"], row["property_path"])
+        safe["after"] = _safe_row_value(row["after"], row["property_path"])
         changes.append(safe)
     return summary | {"changes": changes}
 

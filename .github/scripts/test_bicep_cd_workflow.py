@@ -169,11 +169,11 @@ class BicepCdContract(unittest.TestCase):
         artifact = next(s for s in self.preview["steps"] if s.get("uses", "").startswith("actions/upload-artifact@"))
         self.assertEqual(
             artifact["with"]["path"].splitlines(),
-            ["${{ runner.temp }}/bicep-cd-preview.json", "${{ runner.temp }}/bicep-cd-whatif.json"],
+            ["${{ runner.temp }}/bicep-cd-preview.json", "${{ runner.temp }}/bicep-cd-whatif-summary.json"],
         )
         self.assertEqual(artifact["with"]["retention-days"], 5)
 
-    def test_advisory_classifier_runs_after_guard_and_preserves_raw_artifact(self):
+    def test_advisory_classifier_keeps_raw_payload_local_and_uploads_only_sanitized_files(self):
         summary_step = next(
             step for step in self.preview["steps"] if step.get("name") == "Render advisory ARM what-if summary"
         )
@@ -187,6 +187,10 @@ class BicepCdContract(unittest.TestCase):
         self.assertIn(".github/scripts/explain_whatif.py", summary_step["run"])
         self.assertIn("--input \"$RUNNER_TEMP/bicep-cd-whatif.json\"", summary_step["run"])
         self.assertIn("--markdown-output \"$GITHUB_STEP_SUMMARY\"", summary_step["run"])
+        self.assertIn("--json-output \"$RUNNER_TEMP/bicep-cd-whatif-summary.json\"", summary_step["run"])
+        uploaded_paths = upload["with"]["path"].splitlines()
+        self.assertNotIn("${{ runner.temp }}/bicep-cd-whatif.json", uploaded_paths)
+        self.assertIn("${{ runner.temp }}/bicep-cd-whatif-summary.json", uploaded_paths)
         self.assertIn("advisory", self.text.lower())
         self.assertIn("never bypasses", self.text.lower())
         self.assertIn("guard_whatif.py remains", self.text)
@@ -318,9 +322,38 @@ class BicepCdContract(unittest.TestCase):
                 markdown = (Path(directory) / "summary").read_text(encoding="utf-8")
                 self.assertIn(SHA, markdown)
                 self.assertNotIn("do-not-publish", markdown)
-                raw = (Path(directory) / "bicep-cd-whatif.json").read_bytes()
+                raw_path = Path(directory) / "bicep-cd-whatif.json"
+                raw = raw_path.read_bytes()
                 self.assertIn(b"do-not-publish", raw)
                 self.assertEqual(json.loads(raw)["changes"][0]["resourceId"], OWNED_RG)
+
+                sanitized_path = Path(directory) / "bicep-cd-whatif-summary.json"
+                subprocess.run([
+                    sys.executable,
+                    str(ROOT / ".github/scripts/explain_whatif.py"),
+                    "--input", str(raw_path),
+                    "--markdown-output", str(Path(directory) / "classifier-summary.md"),
+                    "--json-output", str(sanitized_path),
+                ], check=True, cwd=ROOT, capture_output=True)
+                artifact_paths = (
+                    Path(directory) / "bicep-cd-preview.json",
+                    sanitized_path,
+                )
+                for artifact_path in artifact_paths:
+                    self.assertTrue(artifact_path.is_file())
+                    self.assertNotIn("do-not-publish", artifact_path.read_text(encoding="utf-8"))
+
+    def test_subscription_scope_ignores_read_only_foreign_change_types(self):
+        foreign_child = (
+            f"/subscriptions/{SUBSCRIPTION}/resourceGroups/rg-foreign/providers/"
+            "Microsoft.Example/widgets/reference"
+        )
+        for change_type in ("Ignore", "NoChange"):
+            with self.subTest(change_type=change_type), TemporaryDirectory() as directory:
+                self.run_guard(directory, "examples/bicep-ai-shared-services", {
+                    "resourceId": foreign_child, "changeType": change_type,
+                })
+                self.assertTrue((Path(directory) / "bicep-cd-preview.json").is_file())
 
     def test_unowned_resource_groups_and_deletes_block_promotion(self):
         foreign_child = (

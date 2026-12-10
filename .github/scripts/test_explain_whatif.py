@@ -133,8 +133,61 @@ class ExplainWhatIfTests(unittest.TestCase):
         self.assertIn("[REDACTED]", markdown)
         self.assertIn("Material Changes", markdown)
         self.assertIn("Known ARM Cosmetic Noise (0)", markdown)
-        self.assertIn("Advisory reviewer aid alongside the full `what-if` artifact", markdown)
+        self.assertIn("Advisory reviewer aid based on sanitized `what-if` data", markdown)
         self.assertIn("never auto-bypasses", markdown)
+
+    def test_secret_named_value_siblings_are_redacted_in_markdown_and_json_output(self):
+        nested = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [{
+                "propertyChangeType": "Modify",
+                "propertyName": "settings",
+                "children": [
+                    leaf("Modify", "name", "CLIENT_SECRET", "CLIENT_SECRET"),
+                    leaf("Modify", "value", "old-leaf-secret", "new-leaf-secret"),
+                ],
+            }],
+        }
+        direct = {
+            "resourceId": RID + "2",
+            "changeType": "Create",
+            "after": {
+                "items": [
+                    {"key": "api-key", "value": "direct-value-secret"},
+                    {"name": "safe", "secret": True, "secretValue": "flagged-secret"},
+                ]
+            },
+        }
+        summary = classifier.summarize_whatif(payload(nested, direct))
+        markdown = classifier.render_markdown_summary(summary)
+        safe_json = json.dumps(classifier._safe_output_summary(summary), sort_keys=True)
+
+        for secret in ("old-leaf-secret", "new-leaf-secret", "direct-value-secret", "flagged-secret"):
+            self.assertNotIn(secret, markdown)
+            self.assertNotIn(secret, safe_json)
+        value_rows = [row for row in summary["changes"] if row["property_path"].endswith(".value")]
+        self.assertTrue(value_rows)
+        self.assertTrue(all(row["before"] == "[REDACTED]" and row["after"] == "[REDACTED]" for row in value_rows))
+
+    def test_status_defaults_only_when_omitted_and_children_alias_is_walked(self):
+        change = {
+            "resourceId": RID,
+            "changeType": "Modify",
+            "delta": [{
+                "propertyChangeType": "Modify",
+                "propertyName": "properties",
+                "children": [leaf("Modify", "setting", "old", "new")],
+            }],
+        }
+
+        rows = classifier.flatten_whatif({"changes": [change]})
+
+        self.assertEqual([row["property_path"] for row in rows], ["properties.setting"])
+        with self.assertRaisesRegex(classifier.WhatIfError, "status 'Succeeded'"):
+            classifier.flatten_whatif({"status": None, "changes": [change]})
+        with self.assertRaisesRegex(classifier.WhatIfError, "ARM what-if error"):
+            classifier.flatten_whatif({"error": {"code": "Denied"}, "changes": []})
 
     def test_cli_fails_closed_with_structured_error(self):
         cases = (

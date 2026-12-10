@@ -356,7 +356,11 @@ jobs:
                       # Fail closed: subscription stacks may target the owned RG or its
                       # descendants only. Merely checking RG-root IDs misses child
                       # resources placed in a foreign resource group.
-                      if normalized_rid != normalized_owned and not normalized_rid.startswith(normalized_owned + "/"):
+                      if (
+                          kind not in ("Ignore", "NoChange")
+                          and normalized_rid != normalized_owned
+                          and not normalized_rid.startswith(normalized_owned + "/")
+                      ):
                           sys.exit("ARM what-if proposed a change outside the resource group this stack owns.")
                   if kind == "Delete":
                       sys.exit("ARM what-if proposed a resource deletion; deployment blocked.")
@@ -384,10 +388,8 @@ jobs:
           (preview_dir / "bicep-cd-preview.json").write_text(
               json.dumps(summary, indent=2) + "\n", encoding="utf-8",
           )
-          # Preserve the full ARM payload as a review artifact. The separate
-          # classifier is an advisory reader aid; guard_whatif.py remains the
-          # authoritative fail-closed blocker and this cannot bypass the
-          # human <env>-apply Environment approval gate.
+          # Keep FullResourcePayloads strictly local to this job for guarded
+          # evaluation. Never upload this potentially secret-bearing payload.
           (preview_dir / "bicep-cd-whatif.json").write_bytes(arm.stdout)
           with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as md:
               print(f'### Guarded ARM what-if ({summary["validation_level"]})\n', file=md)
@@ -396,14 +398,16 @@ jobs:
               print(f'- Material changes per guard: {summary["guard_material_count"]}', file=md)
           PY
 
-      # Advisory only: this reader aid sits alongside the full raw what-if
-      # artifact and never bypasses the <env>-apply human Environment gate.
+      # Advisory only: the raw payload remains in RUNNER_TEMP and is never
+      # uploaded; this reader aid never bypasses the human Environment gate.
+      # guard_whatif.py remains the authoritative fail-closed blocker.
       - name: Render advisory ARM what-if summary
         shell: bash
         run: |
           python3 .github/scripts/explain_whatif.py \
             --input "$RUNNER_TEMP/bicep-cd-whatif.json" \
-            --markdown-output "$GITHUB_STEP_SUMMARY"
+            --markdown-output "$GITHUB_STEP_SUMMARY" \
+            --json-output "$RUNNER_TEMP/bicep-cd-whatif-summary.json"
 
       - name: Upload preview artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -411,7 +415,7 @@ jobs:
           name: bicep-cd-preview-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/bicep-cd-preview.json
-            ${{ runner.temp }}/bicep-cd-whatif.json
+            ${{ runner.temp }}/bicep-cd-whatif-summary.json
           retention-days: 5
           if-no-files-found: error
 

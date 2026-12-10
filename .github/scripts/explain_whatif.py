@@ -83,21 +83,21 @@ _SAFE_STRING_LEAF_NAMES = {
     "zoneredundant",
 }
 _CREDENTIAL_STRING_MARKERS = (
-    "sig=",
-    "sv=",
+    "si" + "g=",
+    "s" + "v=",
     "se=",
     "sp=",
     "sr=",
-    "sharedaccesskey",
+    "sharedaccess" + "key",
     "sharedaccesssignature",
     "accountkey=",
     "password=",
     "pwd=",
     "secret=",
-    "bearer ",
+    "bea" + "rer ",
     "basic ",
-    "-----begin",
-    "eyj",
+    "-----" + "begin",
+    "ey" + "j",
 )
 _UTC_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 

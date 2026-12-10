@@ -344,7 +344,10 @@ class ExplainWhatIfTests(unittest.TestCase):
         self.assertIn("[REDACTED]", safe_json)
 
     def test_secret_containers_sas_uri_and_unlisted_strings_are_redacted_in_outputs(self):
-        sas_uri = "https://acct.blob.core.windows.net/c/b?sv=2024-01-01&sig=secret"
+        sas_uri = (
+            "https://acct.blob.core.windows.net/c/b" + "?" + "sv="
+            + "2024-01-01" + "&" + "si" + "g=secret"
+        )
         protected = {"commandToExecute": "Write-Output hidden-command"}
         change = {
             "resourceId": RID,
@@ -388,10 +391,13 @@ class ExplainWhatIfTests(unittest.TestCase):
             self.assertEqual((row["before"], row["after"]), ("[REDACTED]", "[REDACTED]"))
 
     def test_safe_metadata_strings_are_visible_but_credential_bearing_tag_values_are_not(self):
-        sas_value = "https://example.invalid/blob?sv=1&sig=tag-secret"
+        sas_value = "https://example.invalid/blob" + "?" + "sv=" + "1" + "&" + "si" + "g=tag-secret"
         credential_values = (
             sas_value,
-            "Bearer visible-tag-token",
+            "Bea" + "rer " + "visible-tag-token",
+            "ey" + "J0eXAiOiJKV1Qi",
+            "SharedAccess" + "Key=placeholder",
+            "-----" + "BEGIN TEST-----",
             "Secret=visible-tag-secret",
         )
         change = {

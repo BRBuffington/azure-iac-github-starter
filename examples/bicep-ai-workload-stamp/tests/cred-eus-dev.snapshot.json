@@ -58,27 +58,6 @@
       }
     },
     {
-      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-cred-net-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-cred-dev-eus/subnets/snet-psql-credentialing-dev",
-      "type": "Microsoft.Network/virtualNetworks/subnets",
-      "name": "vnet-coe-cred-dev-eus/snet-psql-credentialing-dev",
-      "apiVersion": "2025-05-01",
-      "properties": {
-        "addressPrefix": "10.240.16.128/27",
-        "privateEndpointNetworkPolicies": "Disabled",
-        "privateLinkServiceNetworkPolicies": "Disabled",
-        "networkSecurityGroup": null,
-        "routeTable": null,
-        "delegations": [
-          {
-            "name": "Microsoft.DBforPostgreSQL.flexibleServers",
-            "properties": {
-              "serviceName": "Microsoft.DBforPostgreSQL/flexibleServers"
-            }
-          }
-        ]
-      }
-    },
-    {
       "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.Insights/components/appi-coe-credentialing-dev-eus",
       "type": "Microsoft.Insights/components",
       "name": "appi-coe-credentialing-dev-eus",
@@ -818,8 +797,6 @@
           "startMinute": 0
         },
         "network": {
-          "delegatedSubnetResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-cred-net-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-cred-dev-eus/subnets/snet-psql-credentialing-dev",
-          "privateDnsZoneArmResourceId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/cred-dev.postgres.database.azure.com",
           "publicNetworkAccess": "Disabled"
         },
         "pointInTimeUTC": null,
@@ -883,6 +860,65 @@
       "apiVersion": "2026-01-01-preview",
       "properties": {
         "state": "Enabled"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.Network/privateEndpoints/pep-psql-coe-credentialing-dev-eus-postgresqlServer-0",
+      "type": "Microsoft.Network/privateEndpoints",
+      "name": "pep-psql-coe-credentialing-dev-eus-postgresqlServer-0",
+      "apiVersion": "2025-05-01",
+      "location": "[coalesce(null(), reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-cred-net-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-cred-dev-eus', '2020-06-01', 'Full').location)]",
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000-AI",
+        "ApplicationName": "credentialing",
+        "Environment": "Dev",
+        "Owner": "workload-owner@example.org",
+        "Maintainer": "ai-platform-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-12-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/credentialing-infra",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "applicationSecurityGroups": [],
+        "customDnsConfigs": [],
+        "customNetworkInterfaceName": "",
+        "ipConfigurations": [],
+        "manualPrivateLinkServiceConnections": [],
+        "privateLinkServiceConnections": [
+          {
+            "name": "psql-coe-credentialing-dev-eus-postgresqlServer-0",
+            "properties": {
+              "privateLinkServiceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.DBforPostgreSQL/flexibleServers/psql-coe-credentialing-dev-eus",
+              "groupIds": [
+                "postgresqlServer"
+              ]
+            }
+          }
+        ],
+        "subnet": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-cred-net-dev-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-cred-dev-eus/subnets/snet-pe-credentialing-dev"
+        },
+        "ipVersionType": "IPv4"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.Network/privateEndpoints/pep-psql-coe-credentialing-dev-eus-postgresqlServer-0/privateDnsZoneGroups/default",
+      "type": "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+      "name": "pep-psql-coe-credentialing-dev-eus-postgresqlServer-0/default",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "privateDnsZoneConfigs": [
+          {
+            "name": "privatelink.postgres.database.azure.com",
+            "properties": {
+              "privateDnsZoneId": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+            }
+          }
+        ]
       }
     },
     {
@@ -1201,16 +1237,16 @@
   ],
   "diagnostics": [],
   "outputs": {
-    "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-dev-eus', '2024-11-30').clientId]",
-    "cosmosDbAccountName": "cosno-coe-ai-hub01-dev-eus-lmwrn",
     "keyVaultUri": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.KeyVault/vaults/kv-coecredentialingsuq7x', '2026-02-01').vaultUri]",
-    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-dev-eus",
-    "workloadIdentityPrincipalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-dev-eus', '2024-11-30').principalId]",
-    "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.App/managedEnvironments/cae-coe-credentialing-dev-eus",
+    "cosmosDbAccountName": "cosno-coe-ai-hub01-dev-eus-lmwrn",
     "keyVaultName": "kv-coecredentialingsuq7x",
-    "storageAccountName": "stcoecredentialingdsuq7x",
     "foundryProjectResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/credentialing-psv",
+    "storageAccountName": "stcoecredentialingdsuq7x",
+    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-dev-eus",
+    "foundryAccountName": "aif-coe-ai-hub01-dev-eus-lmwrn",
+    "workloadIdentityPrincipalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-dev-eus', '2024-11-30').principalId]",
     "aiSearchServiceName": "srch-coe-ai-hub01-dev-eus-lmwrn",
-    "foundryAccountName": "aif-coe-ai-hub01-dev-eus-lmwrn"
+    "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-dev-eus', '2024-11-30').clientId]",
+    "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus/providers/Microsoft.App/managedEnvironments/cae-coe-credentialing-dev-eus"
   }
 }

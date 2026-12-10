@@ -6,7 +6,7 @@
 
 targetScope = 'resourceGroup'
 
-import { FoundryModelDeploymentSpec } from '../types.bicep'
+import { CosmosIsolationScope, FoundryModelDeploymentSpec } from '../types.bicep'
 
 @description('Azure region matching the Hub Foundry account.')
 param location string
@@ -25,6 +25,9 @@ param foundryProjectName string
 
 @description('Per-use-case model deployments provisioned on the Hub Foundry account.')
 param foundryModels FoundryModelDeploymentSpec[] = []
+
+@description('Normalized, distinct Entra group object IDs to grant Azure AI User on this project.')
+param developerGroupPrincipalIds string[] = []
 
 @description('Compile-time ARM resource ID of the use-case UAMI (used for BCP120-safe deterministic role assignment GUIDs).')
 param workloadIdentityResourceId string
@@ -49,6 +52,12 @@ param agentStorageResourceId string = ''
 
 @description('Shared Hub Agent Blob Storage primary endpoint URL (derived from storage name when empty).')
 param agentStorageBlobEndpoint string = ''
+
+@description('Exact project Blob container allowlist; null keeps the legacy shared-store grant.')
+param allowedBlobContainerNames string[]?
+
+@description('Project database or container Cosmos RBAC scope; null keeps the legacy shared-store grant.')
+param cosmosIsolationScope CosmosIsolationScope?
 
 @description('Workload Application Insights ARM resource ID. Empty omits the project trace connection.')
 param appInsightsResourceId string = ''
@@ -87,6 +96,8 @@ resource foundryProject 'Microsoft.CognitiveServices/accounts/projects@2026-09-0
   }
 }
 
+var deploymentGovernanceTagKeys = union(map(items(allTags), tag => toLower(tag.key)), ['workload', 'deploymentmode'])
+
 @batchSize(1)
 resource useCaseDeployments 'Microsoft.CognitiveServices/accounts/deployments@2026-09-01' = [
   for m in foundryModels: {
@@ -96,16 +107,29 @@ resource useCaseDeployments 'Microsoft.CognitiveServices/accounts/deployments@20
       name: m.skuName
       capacity: m.capacity
     }
-    tags: union(allTags, {
-      Workload: workloadName
-      DeploymentMode: m.skuName
-    })
+    tags: union(
+      toObject(
+        filter(items(m.?tags ?? {}), tag => !contains(deploymentGovernanceTagKeys, toLower(tag.key))),
+        tag => tag.key,
+        tag => tag.value
+      ),
+      allTags,
+      {
+        Workload: workloadName
+        DeploymentMode: m.skuName
+      }
+    )
     properties: {
       model: {
         format: m.?modelFormat ?? 'OpenAI'
         name: m.modelName
         version: m.modelVersion
       }
+      ...(m.?raiPolicyName == null
+        ? {}
+        : {
+            raiPolicyName: m.?raiPolicyName ?? ''
+          })
     }
   }
 ]
@@ -155,6 +179,18 @@ resource workloadProjectAiUserRole 'Microsoft.Authorization/roleAssignments@2022
   }
 }
 
+resource developerGroupProjectAiUserRoles 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for groupId in developerGroupPrincipalIds: {
+    scope: foundryProject
+    name: guid(foundryProject.id, groupId, azureAiUserRoleId)
+    properties: {
+      roleDefinitionId: azureAiUserRoleId
+      principalId: groupId
+      principalType: 'Group'
+    }
+  }
+]
+
 var hubSearchName = !empty(aiSearchResourceId) ? last(split(aiSearchResourceId, '/')) : 'unused-search'
 var hubCosmosName = !empty(cosmosDbResourceId) ? last(split(cosmosDbResourceId, '/')) : 'unused-cosmos'
 var hubStorageName = !empty(agentStorageResourceId) ? last(split(agentStorageResourceId, '/')) : 'unused-storage'
@@ -176,7 +212,7 @@ var cosmosDbOperatorRoleId = subscriptionResourceId(
   '230815da-be43-4aae-9cb4-875f7bd000aa'
 )
 
-module projectStorageBlobRole 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (enableHostedAgents) {
+module projectStorageBlobRole 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (enableHostedAgents && allowedBlobContainerNames == null) {
   params: {
     resourceId: agentStorageResourceId
     name: guid(agentStorageResourceId, foundryProject.id, storageBlobContributorRoleId)
@@ -187,6 +223,72 @@ module projectStorageBlobRole 'br/public:avm/ptn/authorization/resource-role-ass
     enableTelemetry: false
   }
 }
+
+func isSafeName(name string, alphabet string, minSize int, maxSize int) bool =>
+  length(name) >= minSize && length(name) <= maxSize && empty(filter(
+    range(0, length(name)),
+    i => !contains(alphabet, substring(name, i, 1))
+  ))
+
+var blobContainerNames = union(allowedBlobContainerNames ?? [], [])
+var invalidBlobNames = filter(
+  blobContainerNames,
+  name =>
+    !isSafeName(name, 'abcdefghijklmnopqrstuvwxyz0123456789-', 3, 63) || startsWith(name, '-') || endsWith(name, '-') || contains(
+      name,
+      '--'
+    )
+)
+var scopedBlobContainerNames = !enableHostedAgents || allowedBlobContainerNames == null
+  ? []
+  : ((empty(blobContainerNames) || !empty(invalidBlobNames))
+      ? fail('allowedBlobContainerNames must contain exact lowercase Blob container names, without wildcards.')
+      : (toLower(hubStorage.id) == toLower(agentStorageResourceId)
+          ? blobContainerNames
+          : fail('Scoped Blob roles require the agentStorageResourceId to identify a storage account in the Hub resource group.')))
+
+resource hubStorage 'Microsoft.Storage/storageAccounts@2025-06-01' existing = {
+  name: hubStorageName
+}
+
+resource hubBlobService 'Microsoft.Storage/storageAccounts/blobServices@2025-06-01' existing = {
+  parent: hubStorage
+  name: 'default'
+}
+
+resource hubBlobContainers 'Microsoft.Storage/storageAccounts/blobServices/containers@2025-06-01' existing = [
+  for name in scopedBlobContainerNames: {
+    parent: hubBlobService
+    name: name
+  }
+]
+
+// Container scope also bounds container management Actions, which Blob ABAC does not cover.
+// The resource-role-assignment AVM 0.1.2 does not expose condition or conditionVersion.
+var blobAbacActions = map(
+  [
+    'read'
+    'write'
+    'delete'
+    'add/action'
+    'move/action'
+  ],
+  action => '!(ActionMatches{\'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/${action}\'})'
+)
+
+resource projectScopedStorageBlobRoles 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
+  for (containerName, i) in scopedBlobContainerNames: {
+    scope: hubBlobContainers[i]
+    name: guid(hubBlobContainers[i].id, foundryProject.id, storageBlobContributorRoleId)
+    properties: {
+      roleDefinitionId: storageBlobContributorRoleId
+      principalId: foundryProject.identity.principalId
+      principalType: 'ServicePrincipal'
+      conditionVersion: '2.0'
+      condition: '((${join(blobAbacActions, ' AND ')}) OR (@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name] StringEquals \'${containerName}\'))'
+    }
+  }
+]
 
 module projectSearchDataRole 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (enableHostedAgents) {
   params: {
@@ -228,15 +330,42 @@ resource hubCosmosExisting 'Microsoft.DocumentDB/databaseAccounts@2026-03-15' ex
   name: hubCosmosName
 }
 
-resource projectCosmosDataRole 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2026-03-15' = if (enableHostedAgents) {
-  parent: hubCosmosExisting
-  name: guid(cosmosDbResourceId, foundryProject.id, '00000000-0000-0000-0000-000000000002')
-  properties: {
-    roleDefinitionId: '${hubCosmosExisting.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002'
-    scope: hubCosmosExisting.id
-    principalId: foundryProject.identity.principalId
+var cosmosDataContributorRole = '00000000-0000-0000-0000-000000000002'
+var cosmosIdAlphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-'
+var cosmosDatabaseName = cosmosIsolationScope.?databaseName ?? ''
+var cosmosContainerNames = union(cosmosIsolationScope.?containerNames ?? [], [])
+var cosmosContainerIdsValid = cosmosIsolationScope.?containerNames == null || (!empty(cosmosContainerNames) && empty(filter(
+  cosmosContainerNames,
+  name => !isSafeName(name, cosmosIdAlphabet, 1, 255)
+)))
+var cosmosDatabaseScope = '${hubCosmosExisting.id}/dbs/${cosmosDatabaseName}'
+var cosmosDataScopes = !enableHostedAgents
+  ? []
+  : (cosmosIsolationScope == null
+      ? [hubCosmosExisting.id]
+      : (toLower(hubCosmosExisting.id) != toLower(cosmosDbResourceId)
+          ? fail('Scoped Cosmos roles require cosmosDbResourceId to identify an account in the Hub resource group.')
+          : ((!isSafeName(cosmosDatabaseName, cosmosIdAlphabet, 1, 255) || !cosmosContainerIdsValid)
+              ? fail('cosmosIsolationScope must specify an exact database name and, if provided, nonempty exact container names (letters, digits, hyphens, underscores).')
+              : (empty(cosmosContainerNames)
+                  ? [cosmosDatabaseScope]
+                  : map(cosmosContainerNames, name => '${cosmosDatabaseScope}/colls/${name}')))))
+
+resource projectCosmosDataRoles 'Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments@2026-03-15' = [
+  for dataScope in cosmosDataScopes: {
+    parent: hubCosmosExisting
+    name: guid(
+      cosmosIsolationScope == null ? cosmosDbResourceId : dataScope,
+      foundryProject.id,
+      cosmosDataContributorRole
+    )
+    properties: {
+      roleDefinitionId: '${hubCosmosExisting.id}/sqlRoleDefinitions/${cosmosDataContributorRole}'
+      scope: dataScope
+      principalId: foundryProject.identity.principalId
+    }
   }
-}
+]
 
 var resolvedBlobEndpoint = !empty(agentStorageBlobEndpoint)
   ? agentStorageBlobEndpoint
@@ -313,8 +442,7 @@ resource projectAppInsightsConnection 'Microsoft.CognitiveServices/accounts/proj
   }
 }
 
-// A shared agentHub assumes a co-governed trust boundary: project identities have service-scoped
-// roles on the Hub Search, Cosmos DB and Blob stores. Use foundryHub = null for hard RBAC isolation.
+// Search roles and Cosmos control-plane permissions are still shared; this is not physical isolation.
 resource projectCapabilityHost 'Microsoft.CognitiveServices/accounts/projects/capabilityHosts@2026-09-01' = if (enableHostedAgents) {
   parent: foundryProject
   name: capabilityHostName
@@ -323,10 +451,11 @@ resource projectCapabilityHost 'Microsoft.CognitiveServices/accounts/projects/ca
     projectSearchConnection
     projectCosmosConnection
     projectStorageBlobRole
+    projectScopedStorageBlobRoles
     projectSearchDataRole
     projectSearchServiceRole
     projectCosmosOperatorRole
-    projectCosmosDataRole
+    projectCosmosDataRoles
   ]
   properties: {
     #disable-next-line BCP037

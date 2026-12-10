@@ -66,7 +66,20 @@ In both thin-slice and dedicated mode, the project gets one `AppInsights` connec
 
 Connections are project-only by default. The workload identity gets project-scoped Azure AI User (Foundry User); it does not get account-wide Cognitive Services OpenAI User or Cognitive Services Speech User by default. A thin slice can opt in to `shareConnectionsToAll`, `grantAccountOpenAiUser`, or `grantSpeechUser` in `foundryHub`. In dedicated mode, set the same properties in `hostedAgents`, or use the corresponding RG-entrypoint parameters (`shareProjectConnectionsToAll`, `grantAccountOpenAiUser`, `grantSpeechUser`) if hosted agents are disabled. Enable an account grant only for workloads that need the corresponding direct service access. For other tool-specific permissions (such as Content Understanding Reader), grant only on the target tool resource.
 
-A shared `agentHub` is a common trust boundary: project `capabilityHost` bindings grant project identities service-scoped access to the Hub's Search, Cosmos DB, and Blob stores. Private connection visibility does not change that RBAC. Use `foundryHub = null` (Dedicated Hub) if workloads require hard data-plane RBAC isolation.
+Set `developerGroupPrincipalIds` to Entra security group **object IDs** (not client IDs) on either entrypoint. Each group receives Azure AI User only on the workload project (`<workload>-proj` by default), for interactive CLI/SDK access with Entra credentials. Omitting the list grants no developer access.
+
+**Shared `agentHub` data access** (Foundry project managed identity, not the workload UAMI):
+
+| `foundryHub` setting | Result when supplied |
+|---|---|
+| `allowedBlobContainerNames` | Exact allowlist of existing project Blob containers in the Hub RG. Each gets Storage Blob Data Contributor at container scope, with ABAC 2.0 matching the container name on blob reads (including list), writes, deletes, adds and moves. Container scope also bounds container management operations. |
+| `cosmosIsolationScope` | Cosmos DB Built-in Data Contributor at `/dbs/<database>/colls/<container>` for each listed container. Omit `containerNames` only when the whole database belongs to this project. Never use database scope for a database shared by multiple projects. |
+
+Omitting either setting preserves its legacy account-scoped grant. The settings narrow access; they do **not** create containers or change how Foundry names and routes to them. Verify that the Hub has provisioned the required stores and that the allowlists use the actual Foundry workspace ID and every container used by the selected runtime. [`cred-eus-dev`](configs/cred-eus-dev.bicepparam) uses illustrative IDs: replace them before deployment. Validate hosted-agent bootstrap and durable state access as well as file upload. Some runtime modes may require permissions this Contributor-only pattern intentionally does not grant; do not widen a shared assignment to work around a failure.
+
+For brownfield rollout, inventory direct and inherited access, verify the scoped grants and permitted operations, then explicitly retire the old account-scoped Blob and Cosmos assignments through reviewed deployment. `detachAll` and incremental deployment do not revoke those grants automatically. Test that a second project's Blob and Cosmos data are denied before declaring isolation. Roll back only through reviewed deployment; reverting the inputs restores the broader trust boundary. Search roles and Cosmos control-plane permissions remain shared. Private connection visibility does not change RBAC. For strict physical isolation use `foundryHub = null` (Dedicated Hub).
+
+For model deployments, `raiPolicyName` selects an existing account content policy. Optional `tags` apply to shared slice deployments only; the stamp's governance, `Workload`, and `DeploymentMode` values win on key conflicts.
 
 **Existing projects:** Foundry accepts only one `AppInsights` connection per project. If one exists under a different name, adopt that name in the template or plan a migration before deploying the template's `app-insights` child; updating the old connection's auth type does not free the slot. Review legacy account-wide grants explicitly: `detachAll` can leave the previous OpenAI assignment in Azure even when the template stops declaring it.
 
@@ -197,7 +210,7 @@ PostgreSQL 18 (`Standard_B2ms`, Burstable, 64 GiB, HA disabled).
   cross-subscription delegated DNS zone, also register
   `Microsoft.DBforPostgreSQL` in the DNS subscription.
 
-**Council guardrail:** VNet injection to Private Link is not an in-place toggle
+**Migration guardrail:** VNet injection to Private Link is not an in-place toggle
 in this stamp. Use `privateEndpoint` for a greenfield server or a blue/green
 restore to a new server, never to convert an existing VNet-injected server in
 place. A separate service-managed network migration is not part of this stamp.

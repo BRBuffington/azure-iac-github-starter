@@ -591,13 +591,72 @@
       }
     },
     {
-      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/sqlRoleAssignments/84b9c699-a354-5d5c-a508-ed4a61f73f1d",
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/credentialing-psv/providers/Microsoft.Authorization/roleAssignments/247733d1-6b38-5dcd-af15-f05a3efd2ca4",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "247733d1-6b38-5dcd-af15-f05a3efd2ca4",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/53ca6127-db72-4b80-b1b0-d745d6d5456d",
+        "principalId": "00000000-0000-0000-0000-000000000602",
+        "principalType": "Group"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoeaihub01deveuslmwrn/blobServices/default/containers/00000000-0000-0000-0000-000000000601-azureml-blobstore/providers/Microsoft.Authorization/roleAssignments/87be980c-8ead-516b-9203-6cac30a0c177",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "87be980c-8ead-516b-9203-6cac30a0c177",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/credentialing-psv', '2026-09-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "conditionVersion": "2.0",
+        "condition": "((!(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read'}) AND !(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write'}) AND !(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete'}) AND !(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action'}) AND !(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/move/action'})) OR (@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name] StringEquals '00000000-0000-0000-0000-000000000601-azureml-blobstore'))"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoeaihub01deveuslmwrn/blobServices/default/containers/00000000-0000-0000-0000-000000000601-azureml-agent/providers/Microsoft.Authorization/roleAssignments/0d879bd1-a258-56cc-80b2-3925f42afea5",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "0d879bd1-a258-56cc-80b2-3925f42afea5",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/credentialing-psv', '2026-09-01', 'full').identity.principalId]",
+        "principalType": "ServicePrincipal",
+        "conditionVersion": "2.0",
+        "condition": "((!(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read'}) AND !(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write'}) AND !(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete'}) AND !(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action'}) AND !(ActionMatches{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/move/action'})) OR (@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name] StringEquals '00000000-0000-0000-0000-000000000601-azureml-agent'))"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/sqlRoleAssignments/3d5a70ae-06c5-5976-9eb4-cf7523e0cf0b",
       "type": "Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments",
-      "name": "cosno-coe-ai-hub01-dev-eus-lmwrn/84b9c699-a354-5d5c-a508-ed4a61f73f1d",
+      "name": "cosno-coe-ai-hub01-dev-eus-lmwrn/3d5a70ae-06c5-5976-9eb4-cf7523e0cf0b",
       "apiVersion": "2026-03-15",
       "properties": {
         "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002",
-        "scope": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn",
+        "scope": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/dbs/enterprise_memory/colls/00000000-0000-0000-0000-000000000601-agent-definitions-v1",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/credentialing-psv', '2026-09-01', 'full').identity.principalId]"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/sqlRoleAssignments/4403f447-9635-569c-96d2-34220d38b32a",
+      "type": "Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments",
+      "name": "cosno-coe-ai-hub01-dev-eus-lmwrn/4403f447-9635-569c-96d2-34220d38b32a",
+      "apiVersion": "2026-03-15",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002",
+        "scope": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/dbs/enterprise_memory/colls/00000000-0000-0000-0000-000000000601-run-state-v1",
+        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/credentialing-psv', '2026-09-01', 'full').identity.principalId]"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/sqlRoleAssignments/fefcb2b8-8745-5d58-8ae6-8a882f7f2512",
+      "type": "Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments",
+      "name": "cosno-coe-ai-hub01-dev-eus-lmwrn/fefcb2b8-8745-5d58-8ae6-8a882f7f2512",
+      "apiVersion": "2026-03-15",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002",
+        "scope": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.DocumentDB/databaseAccounts/cosno-coe-ai-hub01-dev-eus-lmwrn/dbs/enterprise_memory/colls/00000000-0000-0000-0000-000000000601-state-storage-v1",
         "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/credentialing-psv', '2026-09-01', 'full').identity.principalId]"
       }
     },
@@ -700,18 +759,6 @@
       "apiVersion": "2022-04-01",
       "properties": {
         "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/7ca78c08-252a-4471-8644-bb5ff32d4ba0",
-        "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/credentialing-psv', '2026-09-01', 'full').identity.principalId]",
-        "principalType": "ServicePrincipal",
-        "description": ""
-      }
-    },
-    {
-      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.Storage/storageAccounts/stcoeaihub01deveuslmwrn/providers/Microsoft.Authorization/roleAssignments/c3bea9d1-ffdb-5d15-88bc-dbb5f872b93a",
-      "type": "Microsoft.Authorization/roleAssignments",
-      "name": "c3bea9d1-ffdb-5d15-88bc-dbb5f872b93a",
-      "apiVersion": "2022-04-01",
-      "properties": {
-        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000101/providers/Microsoft.Authorization/roleDefinitions/ba92f5b4-2d11-453d-a403-e96b0029c9fe",
         "principalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/credentialing-psv', '2026-09-01', 'full').identity.principalId]",
         "principalType": "ServicePrincipal",
         "description": ""

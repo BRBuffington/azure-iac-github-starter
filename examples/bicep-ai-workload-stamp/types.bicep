@@ -190,6 +190,14 @@ type FoundryHubRefs = {
   @description('Optional Shared Hub Agent Blob Storage primary endpoint URL.')
   agentStorageBlobEndpoint: string?
 
+  @description('Opt in to Blob ABAC on these exact, pre-provisioned project container names; omit for legacy shared-store compatibility.')
+  @minLength(1)
+  @maxLength(16)
+  allowedBlobContainerNames: string[]?
+
+  @description('Opt in to Cosmos DB native data-plane RBAC scoped to this project database or its named containers.')
+  cosmosIsolationScope: CosmosIsolationScope?
+
   @description('Opt in to sharing project connections beyond the project. Defaults to false; does not change RBAC on shared Hub stores.')
   shareConnectionsToAll: bool?
 
@@ -198,6 +206,18 @@ type FoundryHubRefs = {
 
   @description('Opt in to Cognitive Services Speech User on the Hub account for Speech workloads. Defaults to false.')
   grantSpeechUser: bool?
+}
+
+@export()
+@sealed()
+type CosmosIsolationScope = {
+  @description('Cosmos DB database name; must be project-exclusive if containerNames is omitted.')
+  databaseName: string
+
+  @description('Exact container names within the database. Omit only for a project-exclusive database.')
+  @minLength(1)
+  @maxLength(16)
+  containerNames: string[]?
 }
 
 @export()
@@ -218,6 +238,13 @@ type FoundryModelDeploymentSpec = {
 
   @description('Deployment SKU — default DataZoneStandard so regulated/PHI traffic stays inside US Data Zone boundaries.')
   skuName: ('DataZoneStandard' | 'GlobalStandard' | 'ProvisionedManaged')
+
+  @description('Optional name of an existing Responsible AI content policy on the Foundry account.')
+  @minLength(1)
+  raiPolicyName: string?
+
+  @description('Additional string tags on shared Hub slice deployments. Governance tags take precedence.')
+  tags: { *: string }?
 
   @description('Quota capacity (TPM in thousands).')
   capacity: int

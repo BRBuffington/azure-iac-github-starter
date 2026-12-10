@@ -98,7 +98,7 @@
           "name": "gpt-4.1",
           "version": "2025-04-14"
         },
-        "raiPolicyName": null,
+        "raiPolicyName": "Microsoft.DefaultV2",
         "versionUpgradeOption": null,
         "modelProviderData": null
       }

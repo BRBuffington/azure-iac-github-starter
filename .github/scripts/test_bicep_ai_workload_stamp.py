@@ -12,6 +12,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import ModuleType
+from uuid import UUID, uuid5
 
 from test_bicep_ai_shared_services import (
     HORIZON_CLUSTER_TYPE,
@@ -563,6 +564,143 @@ def test_eastus_workload_spoke_consumption_hub_and_postgres() -> None:
     _assert_postgres_private_endpoint(rows, explicit_dns=True)
 
 
+def _predicted(stamp_name: str) -> list[dict]:
+    snapshot = STAMP_ROOT / "tests" / f"{stamp_name}.snapshot.json"
+    return json.loads(snapshot.read_text(encoding="utf-8"))["predictedResources"]
+
+
+def _assignments(rows: list[dict], role_id: str) -> list[dict]:
+    return [r for r in rows if r["type"] == "Microsoft.Authorization/roleAssignments"
+            and r["properties"]["roleDefinitionId"].endswith("/" + role_id)]
+
+
+def _assert_developer_group(rows: list[dict], group_id: str) -> None:
+    (project,) = (r for r in rows if r["type"] == "Microsoft.CognitiveServices/accounts/projects")
+    users = _assignments(rows, "53ca6127-db72-4b80-b1b0-d745d6d5456d")
+    (group,) = (r for r in users if r["properties"]["principalType"] == "Group")
+    (runtime,) = (r for r in users if r["properties"]["principalType"] == "ServicePrincipal")
+    props = group["properties"]
+    assert props["principalId"] == group_id
+    guid_namespace = UUID("11fb06fb-712d-4ddd-98c7-e71bbd588830")
+    expected = uuid5(guid_namespace, "-".join((project["id"], group_id, props["roleDefinitionId"])))
+    assignment_root = project["id"] + "/providers/Microsoft.Authorization/roleAssignments/"
+    assert group["id"] == assignment_root + str(expected)
+    assert runtime["id"].startswith(assignment_root)
+    assert not [r for r in rows if r["type"] == "Microsoft.Authorization/roleAssignments"
+                and r["properties"]["principalId"] == group_id and r != group]
+
+
+def test_shared_agent_stores_use_exact_project_scopes() -> None:
+    rows = _predicted("cred-eus-dev")
+    workspace_id = "00000000-0000-0000-0000-000000000601"
+    (project,) = (r for r in rows if r["type"] == "Microsoft.CognitiveServices/accounts/projects")
+    stores = {r["properties"]["category"]: r["properties"]["metadata"]["ResourceId"] for r in rows
+              if r["type"] == "Microsoft.CognitiveServices/accounts/projects/connections"}
+    project_blob_roles = [r for r in _assignments(rows, "ba92f5b4-2d11-453d-a403-e96b0029c9fe")
+                          if project["id"] in r["properties"]["principalId"]]
+    container_root = stores["AzureStorageAccount"] + "/blobServices/default/containers/"
+    allowed_names = {f"{workspace_id}-{suffix}" for suffix in ("azureml-agent", "azureml-blobstore")}
+    assert {r["id"].split("/providers/Microsoft.Authorization/")[0] for r in project_blob_roles} == {
+        container_root + name for name in allowed_names
+    }
+    assert len(project_blob_roles) == len(allowed_names)
+    assert not _assignments(rows, "b7e6dc6d-f1e8-4753-8033-0f276bb0955b")
+    for row in project_blob_roles:
+        props = row["properties"]
+        assert props["conditionVersion"] == "2.0" and props["principalType"] == "ServicePrincipal"
+        container = row["id"].split("/providers/Microsoft.Authorization/")[0].rsplit("/", 1)[-1]
+        condition = props["condition"]
+        actions = " AND ".join(
+            f"!(ActionMatches{{'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/{action}'}})"
+            for action in ("read", "write", "delete", "add/action", "move/action")
+        )
+        assert condition == (
+            f"(({actions}) OR (@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name] "
+            f"StringEquals '{container}'))"
+        )
+
+    sql_roles = [r for r in rows if r["type"] == "Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments"]
+    cosmos = stores["CosmosDb"]
+    assert len({r["id"] for r in sql_roles}) == len(sql_roles) == 3
+    assert {r["properties"]["scope"] for r in sql_roles} == {
+        f"{cosmos}/dbs/enterprise_memory/colls/{workspace_id}-{suffix}"
+        for suffix in ("agent-definitions-v1", "run-state-v1", "state-storage-v1")
+    }
+    for row in sql_roles:
+        assert row["id"].startswith(cosmos + "/sqlRoleAssignments/")
+        assert project["id"] in row["properties"]["principalId"]
+        assert row["properties"]["roleDefinitionId"] == cosmos + "/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002"
+    _assert_developer_group(rows, "00000000-0000-0000-0000-000000000602")
+
+
+def test_shared_agent_store_isolation_is_opt_in() -> None:
+    rows = _predicted("cred-eus2-prd")
+    (project,) = (r for r in rows if r["type"] == "Microsoft.CognitiveServices/accounts/projects")
+    (blob,) = (r for r in _assignments(rows, "ba92f5b4-2d11-453d-a403-e96b0029c9fe")
+               if project["id"] in r["properties"]["principalId"])
+    assert "/containers/" not in blob["id"] and not blob["properties"].get("condition")
+    (sql,) = (r for r in rows if r["type"] == "Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments")
+    assert sql["properties"]["scope"] == sql["id"].split("/sqlRoleAssignments/")[0]
+    assert not [r for r in _assignments(rows, "53ca6127-db72-4b80-b1b0-d745d6d5456d")
+                if r["properties"]["principalType"] == "Group"]
+
+
+def test_shared_slice_database_scope_and_model_options() -> None:
+    def edit(text: str) -> str:
+        text, count = re.subn(r"(?ms)(^  cosmosIsolationScope: \{\n).*?(^  \})",
+                              r"\1    databaseName: 'project_db'\n\2", text)
+        assert count == 1
+        text = text.replace("  '00000000-0000-0000-0000-000000000602'",
+                            "  '00000000-0000-0000-0000-000000000602'\n  '00000000-0000-0000-0000-000000000602'")
+        return text + """
+param foundryModels = [
+  {
+    name: 'test-model'
+    modelName: 'gpt-4.1'
+    modelVersion: '2025-04-14'
+    skuName: 'DataZoneStandard'
+    capacity: 12
+    raiPolicyName: 'Microsoft.DefaultV2'
+    tags: {
+      costcenter: 'ignored'
+      workload: 'ignored'
+      Purpose: 'test'
+    }
+  }
+]
+"""
+
+    rows = _snapshot(STAMP_ROOT, "cred-eus-dev", "rg-coe-credentialing-dev-eus", edit=edit)
+    (sql,) = (r for r in rows if r["type"] == "Microsoft.DocumentDB/databaseAccounts/sqlRoleAssignments")
+    assert sql["properties"]["scope"] == sql["id"].split("/sqlRoleAssignments/")[0] + "/dbs/project_db"
+    _assert_developer_group(rows, "00000000-0000-0000-0000-000000000602")
+    (deployment,) = (r for r in rows if r["type"] == "Microsoft.CognitiveServices/accounts/deployments")
+    assert deployment["apiVersion"] == "2026-09-01"
+    assert deployment["properties"]["raiPolicyName"] == "Microsoft.DefaultV2"
+    assert "modelProviderData" not in deployment["properties"]
+    assert deployment["sku"] == {"name": "DataZoneStandard", "capacity": 12}
+    tags = deployment["tags"]
+    assert tags["CostCenter"] == "CC-1000-AI" and tags["Purpose"] == "test"
+    assert tags["Workload"] == "credentialing" and tags["DeploymentMode"] == "DataZoneStandard"
+    assert "costcenter" not in tags and "workload" not in tags
+
+
+def test_shared_slice_isolation_rejects_unsafe_names() -> None:
+    for old, new, message in (
+        ("-azureml-agent'", "-azureml-*'", "allowedBlobContainerNames must contain exact lowercase Blob container names"),
+        ("'enterprise_memory'", "'db/colls/other-project'", "cosmosIsolationScope must specify an exact database name"),
+    ):
+        _snapshot(STAMP_ROOT, "cred-eus-dev", "rg-coe-credentialing-dev-eus",
+                  edit=lambda text: text.replace(old, new), failure=message)
+
+
+def test_dedicated_project_group_access_through_subscription_entrypoint() -> None:
+    group_id = "00000000-0000-0000-0000-000000000602"
+    rows = _snapshot(STAMP_ROOT, "cred-eus2-dev.sub", None, edit=lambda text: text +
+                     f"\nparam developerGroupPrincipalIds = ['{group_id}']\n")
+    _assert_developer_group(rows, group_id)
+
+
 def _assert_postgres_private_endpoint(rows: list[dict], *, explicit_dns: bool) -> None:
     (postgres,) = (r for r in rows if r["type"] == "Microsoft.DBforPostgreSQL/flexibleServers")
     props = postgres["properties"]
@@ -769,6 +907,11 @@ def main() -> None:
     test_workload_horizondb_uses_carved_pe_subnet()
     test_workload_horizondb_guards_fail_closed()
     test_eastus_workload_spoke_consumption_hub_and_postgres()
+    test_shared_agent_stores_use_exact_project_scopes()
+    test_shared_agent_store_isolation_is_opt_in()
+    test_shared_slice_database_scope_and_model_options()
+    test_shared_slice_isolation_rejects_unsafe_names()
+    test_dedicated_project_group_access_through_subscription_entrypoint()
     test_postgres_private_endpoint_supports_policy_managed_dns()
     test_postgres_networking_guards_fail_closed()
     test_workload_aca_logs_route_to_the_shared_workspace_without_keys()

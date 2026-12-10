@@ -55,6 +55,7 @@ param hubModels = [
     modelFormat: 'OpenAI'
     skuName: 'DataZoneStandard'
     capacity: 60
+    raiPolicyName: 'Microsoft.DefaultV2'
   }
   {
     name: 'gpt-4.1-mini'

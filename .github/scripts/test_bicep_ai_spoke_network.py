@@ -230,22 +230,44 @@ class SupernetContainmentPolicyTests(unittest.TestCase):
         self.assertEqual(effect["allowedValues"], ["Audit", "Deny", "Disabled"])
         self.assertEqual(effect["defaultValue"], "Deny")
 
-    def test_rule_counts_every_prefix_and_only_matches_a_nonexempt_vnet_with_violations(self):
+    def test_rule_counts_every_prefix_with_a_family_guard_and_no_tag_bypass(self):
         alias = "Microsoft.Network/virtualNetworks/addressSpace.addressPrefixes[*]"
+        supernet = "parameters('approvedSupernet')"
+        prefix = f"current('{alias}')"
         rule = self.definition["policyRule"]
         self.assertEqual(rule, {
             "if": {"allOf": [
                 {"field": "type", "equals": "Microsoft.Network/virtualNetworks"},
-                {"field": "tags['ExcludeSupernetContainmentPolicy']", "notEquals": "true"},
                 {"count": {"field": alias, "where": {
-                    "value": f"[ipRangeContains(parameters('approvedSupernet'), current('{alias}'))]",
+                    "value": (
+                        f"[if(equals(contains({supernet}, ':'), contains({prefix}, ':')), "
+                        f"ipRangeContains({supernet}, {prefix}), false)]"
+                    ),
                     "equals": False,
                 }}, "greater": 0},
             ]},
             "then": {"effect": "[parameters('effect')]"},
         })
-        self.assertIs(rule["if"]["allOf"][2]["count"]["where"]["equals"], False)
-        self.assertIs(type(rule["if"]["allOf"][2]["greater"]), int)
+        count_condition = rule["if"]["allOf"][1]
+        self.assertIs(count_condition["count"]["where"]["equals"], False)
+        self.assertIs(type(count_condition["greater"]), int)
+
+    def test_family_guarded_containment(self):
+        cases = (
+            ("10.240.0.0/16", "10.240.1.0/24", True),
+            ("10.240.0.0/16", "10.241.1.0/24", False),
+            ("10.240.0.0/16", "fd00:1:2::/64", False),
+            ("fd00:1::/32", "fd00:1:2::/64", True),
+        )
+        for supernet, prefix, expected in cases:
+            with self.subTest(supernet=supernet, prefix=prefix):
+                # Like ipRangeContains, subnet_of raises for mixed IP families.
+                contained = (
+                    ipaddress.ip_network(prefix).subnet_of(ipaddress.ip_network(supernet))
+                    if (":" in supernet) == (":" in prefix)
+                    else False
+                )
+                self.assertIs(contained, expected)
 
 
 class SnapshotTests(unittest.TestCase):

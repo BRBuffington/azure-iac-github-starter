@@ -10,7 +10,7 @@
       "type": "String",
       "metadata": {
         "displayName": "Approved supernet CIDR",
-        "description": "Supply the canonical CIDR (matching IP family) that must contain every explicit VNet addressSpace.addressPrefixes entry, for example 10.240.0.0/16."
+        "description": "Supply a canonical CIDR, for example 10.240.0.0/16. Every explicit VNet addressSpace.addressPrefixes entry must use the same IP family and be contained within this CIDR; prefixes from the other IP family are noncompliant."
       }
     },
     "effect": {
@@ -31,14 +31,10 @@
           "equals": "Microsoft.Network/virtualNetworks"
         },
         {
-          "field": "tags['ExcludeSupernetContainmentPolicy']",
-          "notEquals": "true"
-        },
-        {
           "count": {
             "field": "Microsoft.Network/virtualNetworks/addressSpace.addressPrefixes[*]",
             "where": {
-              "value": "[ipRangeContains(parameters('approvedSupernet'), current('Microsoft.Network/virtualNetworks/addressSpace.addressPrefixes[*]'))]",
+              "value": "[if(equals(contains(parameters('approvedSupernet'), ':'), contains(current('Microsoft.Network/virtualNetworks/addressSpace.addressPrefixes[*]'), ':')), ipRangeContains(parameters('approvedSupernet'), current('Microsoft.Network/virtualNetworks/addressSpace.addressPrefixes[*]')), false)]",
               "equals": false
             }
           },

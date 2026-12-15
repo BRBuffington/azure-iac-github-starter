@@ -57,11 +57,13 @@ Central IT can publish and assign the optional
 [VNet containment policy](policies/vnet-supernet-containment-deny.json)
 separately from this stamp. Set `approvedSupernet` to a canonical CIDR such as
 `10.240.0.0/16`. The policy evaluates every `addressPrefixes[*]` entry on VNet
-create or update; one prefix outside the supernet triggers the configured
-effect. Pilot with `Audit` before using the default `Deny`. The
-`ExcludeSupernetContainmentPolicy=true` tag bypasses this check; restrict its
-use to approved exceptions. The rule does not require the array to be present
-or nonempty, and cannot validate an IPAM allocation before its prefix is known.
+create or update. Any prefix outside the supernet or from a different IP family
+triggers the configured effect, including on dual-stack VNets. Pilot with
+`Audit` before using the default `Deny`. Use centrally governed Azure Policy
+exemptions (`Microsoft.Authorization/policyExemptions`) or assignment
+`notScopes` for exceptions, never writer-controlled resource tags. The rule
+does not require the array to be present or nonempty, and cannot validate an
+IPAM allocation before its prefix is known.
 
 Azure RBAC governs who can deploy to the subscription or resource group.
 Containment does not prevent overlaps inside the supernet: use authoritative

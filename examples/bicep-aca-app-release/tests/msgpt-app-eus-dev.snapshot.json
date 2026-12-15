@@ -164,11 +164,11 @@
   ],
   "diagnostics": [],
   "outputs": {
-    "releaseLane": "release",
-    "containerAppName": "ca-msgpt-api-dev-eus",
     "otelAgentId": "msgpt-api",
     "containerAppFqdn": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-api-dev-eus', '2026-01-01').configuration.ingress.fqdn]",
-    "deployedImageDigest": "crcoeaiplatformdeveus.azurecr.io/msgpt/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "containerAppResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-api-dev-eus"
+    "containerAppName": "ca-msgpt-api-dev-eus",
+    "releaseLane": "release",
+    "containerAppResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-api-dev-eus",
+    "deployedImageDigest": "crcoeaiplatformdeveus.azurecr.io/msgpt/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   }
 }

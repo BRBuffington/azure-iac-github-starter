@@ -38,17 +38,6 @@ type GenAiTelemetrySpec = {
 
 @export()
 @sealed()
-type TrafficWeightSpec = {
-  @minValue(0)
-  @maxValue(100)
-  weight: int
-  latestRevision: bool?
-  revisionName: string?
-  label: string?
-}
-
-@export()
-@sealed()
 type PlainEnvVar = {
   name: string
   value: string
@@ -68,7 +57,6 @@ type ContainerAppReleaseSpec = {
   @minLength(1)
   @maxLength(16)
   roleSuffix: string
-  activeRevisionsMode: ('Single' | 'Multiple')?
   @description('CPU cores as a decimal string, for example 0.5.')
   cpu: string
   memory: string
@@ -77,7 +65,6 @@ type ContainerAppReleaseSpec = {
   targetPort: int?
   healthProbePath: string?
   workloadProfileName: string?
-  trafficWeights: TrafficWeightSpec[]?
   envVars: PlainEnvVar[]?
   secretBindings: KeyVaultSecretBinding[]?
 }

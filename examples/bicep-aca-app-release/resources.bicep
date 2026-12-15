@@ -20,7 +20,6 @@ param platformBinding Plane2PlatformBindingSpec
 param telemetry GenAiTelemetrySpec
 param app ContainerAppReleaseSpec
 
-var revisionsMode = app.?activeRevisionsMode ?? 'Single'
 var locationShort = resolveRegionShort(location, locationShortOverride)
 var uniqueSeed = '${resourceGroup().id}/${orgPrefix}/${workloadName}/${app.roleSuffix}/${environmentName}/${locationShort}'
 var secretBindings = app.?secretBindings ?? []
@@ -53,8 +52,8 @@ var validAiId = length(aiParts) == 9 && !contains([aiSubId, aiRgName, aiName], '
 // Evaluate policy guards independently of the live telemetry lookup.
 var appName = !isPinnedImage(imageDigest, platformBinding.containerRegistryLoginServer)
   ? fail('imageDigest must be <bound registry>/<repository>@sha256:<64 lowercase hex characters>.')
-  : releaseLane == 'pilot' && (environmentName != 'dev' || revisionsMode != 'Single')
-      ? fail('The pilot release lane requires dev and Single revision mode.')
+  : releaseLane == 'pilot' && environmentName != 'dev'
+      ? fail('The pilot release lane requires dev.')
       : !empty(filter(suppliedEnvNames, name => contains(reservedEnvNames, toUpper(name))))
           ? fail('App environment bindings cannot override reserved release or telemetry variables.')
           : !validAiId
@@ -84,12 +83,11 @@ module containerApp 'br/public:avm/res/app/container-app:0.23.1' = {
     enableTelemetry: false
     environmentResourceId: platformBinding.acaEnvironmentResourceId
     workloadProfileName: app.?workloadProfileName
-    activeRevisionsMode: revisionsMode
+    activeRevisionsMode: 'Single'
     disableIngress: app.?targetPort == null
     ingressExternal: false
     ingressAllowInsecure: false
     ingressTargetPort: app.?targetPort ?? 80
-    traffic: app.?trafficWeights
     registries: [
       {
         server: platformBinding.containerRegistryLoginServer

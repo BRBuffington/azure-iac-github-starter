@@ -33,6 +33,7 @@ if [[ -z "$subscription$rg$parameters" ]]; then
 fi
 
 [[ -z "$input" && -n "$subscription" && -n "$rg" && -f "$parameters" ]] || usage
+# Git Bash must pass the ARM ID to Python without converting it to a Windows path.
 az deployment group what-if --subscription "$subscription" --resource-group "$rg" \
   --parameters "$parameters" --result-format FullResourcePayloads --no-pretty-print --output json |
-  "${guard[@]}"
+  MSYS2_ARG_CONV_EXCL=/subscriptions/ "${guard[@]}" --owned-rg-id "/subscriptions/${subscription}/resourceGroups/${rg}"

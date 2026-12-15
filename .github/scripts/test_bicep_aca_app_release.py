@@ -141,7 +141,7 @@ class ReleaseTests(unittest.TestCase):
         release = (configs / f"{RELEASE}.bicepparam").read_text(encoding="utf-8")
         pilot = (configs / f"{PILOT}.bicepparam").read_text(encoding="utf-8")
         digest_error = "imageDigest must be"
-        lane_error = "pilot release lane requires dev and Single revision mode"
+        lane_error = "pilot release lane requires dev"
         env_error = "cannot override reserved release or telemetry variables"
         cases = {
             "mutable-tag": (release.replace(IMAGE, f"{REGISTRY}/msgpt/api:latest"), digest_error),
@@ -152,8 +152,8 @@ class ReleaseTests(unittest.TestCase):
             "short-hex": (release.replace("a" * 64, "a" * 63), digest_error),
             "long-hex": (release.replace("a" * 64, "a" * 65), digest_error),
             "empty-repo": (release.replace("/msgpt/api@", "/@"), digest_error),
+            "pilot-uat": (pilot + "\nparam environmentName = 'uat'\n", lane_error),
             "pilot-prd": (pilot + "\nparam environmentName = 'prd'\n", lane_error),
-            "pilot-multiple": (pilot.replace("'Single'", "'Multiple'"), lane_error),
         }
         for name in (CAPTURE, CONNECTION.lower()):
             injected = f"  envVars: [{{ name: '{name}', value: 'override' }}]"
@@ -168,6 +168,20 @@ class ReleaseTests(unittest.TestCase):
                 output = result.stdout + result.stderr
                 self.assertNotEqual(result.returncode, 0, output)
                 self.assertIn(message, output)
+
+    def test_revision_mode_and_traffic_weights_are_not_configurable(self):
+        self.copy_stamp()
+        configs = self.copy / "configs"
+        for lane in (RELEASE, PILOT):
+            config = (configs / f"{lane}.bicepparam").read_text(encoding="utf-8")
+            for prop, value in (("activeRevisionsMode", "'Multiple'"), ("trafficWeights", "[{ weight: 100 }]")):
+                with self.subTest(lane=lane, property=prop):
+                    path = configs / f"{lane}-{prop}.bicepparam"
+                    path.write_text(config.replace("param app = {", f"param app = {{\n  {prop}: {value}"), encoding="utf-8")
+                    result = snapshot(path, "Overwrite")
+                    output = result.stdout + result.stderr
+                    self.assertNotEqual(result.returncode, 0, output)
+                    self.assertIn(f'The property "{prop}" is not allowed', output)
 
     def test_subscription_wrapper_and_versionless_secret_binding_without_ingress(self):
         self.copy_stamp()
@@ -219,13 +233,35 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertEqual(json.loads(result.stdout)["violations"][0]["rule"], "invalid_whatif_input")
 
+    def test_guard_rejects_top_level_error_even_on_success(self):
+        for status in ({}, {"status": "Succeeded"}):
+            with self.subTest(status=status):
+                raw = json.dumps({**status, "changes": [], "error": {"code": "WhatIfFailed"}})
+                result = run(sys.executable, str(STAMP / "scripts/guard_whatif.py"), input=raw)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["violations"][0]["rule"], "invalid_whatif_input")
+
+    def test_guard_owned_rg_rejects_foreign_apps_and_non_app_resources(self):
+        for resource_id, rule in (
+            (APP_ID.replace(RG, f"{RG}-other"), "foreign_resource_group"),
+            (APP_ID.replace(SUB, "00000000-0000-0000-0000-000000000102"), "foreign_resource_group"),
+            (f"{APP_ID}/authConfigs/current", "unauthorized_plane2_resource_type"),
+        ):
+            with self.subTest(resource_id=resource_id):
+                result = guard([change("Modify", resource_id)], "--owned-rg-id", SCOPE)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["violations"][0]["rule"], rule)
+        result = guard([], "--owned-rg-id", RG)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["violations"][0]["rule"], "invalid_whatif_input")
+
     def test_guard_stdin_file_and_drift_mode(self):
         changes = [change("Create"), change("Modify", APP_ID.upper()), change("NoChange", SCOPE), change("Ignore", SCOPE)]
-        result = guard(changes, "--fail-on-delete")
+        result = guard(changes, "--fail-on-delete", "--owned-rg-id", SCOPE)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"ok": True, "material_changes": changes[:2]})
         path = self.copy / "whatif.json"
-        path.write_text(json.dumps({"changes": changes}), encoding="utf-8")
+        path.write_text(json.dumps({"changes": changes, "error": None}), encoding="utf-8")
         result = run(sys.executable, str(STAMP / "scripts/guard_whatif.py"), "--input", str(path), "--fail-on-drift")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(json.loads(result.stdout)["violations"], [{"rule": "material_drift_detected"}])

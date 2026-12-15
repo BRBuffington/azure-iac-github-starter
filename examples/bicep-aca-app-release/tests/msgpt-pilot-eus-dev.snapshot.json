@@ -168,11 +168,11 @@
   ],
   "diagnostics": [],
   "outputs": {
-    "containerAppName": "ca-msgpt-pilot-dev-eus",
-    "containerAppResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-pilot-dev-eus",
-    "containerAppFqdn": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-pilot-dev-eus', '2026-01-01').configuration.ingress.fqdn]",
-    "releaseLane": "pilot",
     "deployedImageDigest": "crcoeaiplatformdeveus.azurecr.io/msgpt/api@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-    "otelAgentId": "msgpt-pilot"
+    "otelAgentId": "msgpt-pilot",
+    "containerAppName": "ca-msgpt-pilot-dev-eus",
+    "releaseLane": "pilot",
+    "containerAppFqdn": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-pilot-dev-eus', '2026-01-01').configuration.ingress.fqdn]",
+    "containerAppResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-pilot-dev-eus"
   }
 }

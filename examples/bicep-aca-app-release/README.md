@@ -31,10 +31,14 @@ for release and pilot so the lanes never point at the same app.
 
 Use Bicep **v0.49.2**. The DEV parameter files contain offline placeholders;
 replace them with your platform bindings and a published image digest in the
-reviewed release job. The pilot is DEV-only, uses Single revision mode, and
-demonstrates the opt-in secondary exporter. Setting `targetPort` enables
-internal HTTP ingress and startup, readiness and liveness probes (default
-`/healthz`); omitting it disables ingress and omits the HTTP probes.
+reviewed release job. The pilot is DEV-only and demonstrates the opt-in
+secondary exporter. `bicep-aca-app-release` enforces `activeRevisionsMode: 'Single'`
+so Container Apps automatically deactivates superseded revisions after cutover.
+Any future `Multiple`-mode blue-green workflow must explicitly deactivate
+superseded 0%-weight revisions after promotion so they do not keep `minReplicas`
+running. Setting `targetPort` enables internal HTTP ingress and startup, readiness
+and liveness probes (default `/healthz`); omitting it disables ingress and omits
+the HTTP probes.
 
 From the repository root:
 
@@ -47,8 +51,11 @@ bash .github/scripts/snapshot.sh --check examples/bicep-aca-app-release
 existing what-if result. Pass `--subscription ID --resource-group RG
 --parameters FILE` instead to run a group what-if and check it in one step.
 The helper never applies changes. Use reviewed release CI/CD for apply and gate
-it on a fresh `FullResourcePayloads` what-if. The guard blocks deletes, `Deploy`,
-`Unsupported`, and changes to any other resource type. `--fail-on-drift`
+it on a fresh `FullResourcePayloads` what-if. The guard blocks failed what-if
+results, deletes, `Deploy`, `Unsupported`, and changes to any other resource type.
+The group what-if path also blocks changes to Container Apps outside the target
+resource group. When checking saved JSON directly with `guard_whatif.py`, use
+`--owned-rg-id` to enforce the same scope. `--fail-on-drift`
 additionally blocks all material app changes for drift-only checks.
 
 Snapshots validate the planned app offline. They cannot resolve the existing

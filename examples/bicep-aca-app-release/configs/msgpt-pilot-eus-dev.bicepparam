@@ -11,7 +11,6 @@ param telemetry = {
 }
 param app = {
   roleSuffix: 'pilot'
-  activeRevisionsMode: 'Single'
   cpu: '0.5'
   memory: '1Gi'
   minReplicas: 0

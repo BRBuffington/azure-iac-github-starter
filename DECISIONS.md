@@ -15,6 +15,18 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-14 — Promote Plane 2 Container App releases by verified digest
+
+`.github/workflows/aca-app-release.yml` separates synthetic `feat/* -> dev-pilot`
+validation from protected `RELEASE_BRANCH` (`main` default; align `<env>-apply`
+deployment-branch rules when overriding) digest promotion, requiring
+`promote-digest` in `uat` and `prd` rather than rebuilding source. Private builds
+use `runner-buildx` on VNet-injected runners or `acr-agent-pool` (`ACR_AGENT_POOL`
+required so Quick Tasks never run outside the VNet), protected applies recheck
+the reviewed SHA, target, digest, and `--owned-rg-id` what-if under a separate
+OIDC identity, and post-apply checks record revision health, rollback digest, and
+optional Foundry `ExternalAgentDefinition` registration.
+
 ### 2026-12-14 — Isolate mutable Container App releases in a dedicated Plane 2 Bicep stamp
 
 `examples/bicep-aca-app-release/` owns `Microsoft.App/containerApps` exclusively

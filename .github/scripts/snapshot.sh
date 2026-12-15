@@ -20,6 +20,7 @@ else
     "$repo_root"/examples/bicep-ai-shared-services
     "$repo_root"/examples/bicep-ai-foundry-hub
     "$repo_root"/examples/bicep-ai-workload-stamp
+    "$repo_root"/examples/bicep-aca-app-release
     "$repo_root"/examples/bicep-github-runners
   )
 fi
@@ -53,6 +54,8 @@ auto_metadata() {
     bicep-ai-workload-stamp:cred-eus-dev) echo 'eastus rg-coe-credentialing-dev-eus 101' ;;
     bicep-ai-workload-stamp:cred-eus2-dev) echo 'eastus2 rg-coe-credentialing-dev-eus2 101' ;;
     bicep-ai-workload-stamp:msgpt-horizondb-eus-dev) echo 'eastus rg-coe-msgpt-dev-eus 101' ;;
+    bicep-aca-app-release:msgpt-app-eus-dev) echo 'eastus rg-coe-msgpt-dev-eus 101' ;;
+    bicep-aca-app-release:msgpt-pilot-eus-dev) echo 'eastus rg-coe-msgpt-dev-eus 101' ;;
     bicep-github-runners:runners-apn-eus-prd) echo 'eastus rg-coe-runners-prd-eus 103' ;;
     bicep-github-runners:runners-aca-eus-dev) echo 'eastus rg-coe-runners-dev-eus 101' ;;
     *) return 1 ;;

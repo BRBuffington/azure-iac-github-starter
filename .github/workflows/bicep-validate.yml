@@ -8,6 +8,7 @@ on:
       - "examples/bicep-ai-shared-services/**"
       - "examples/bicep-ai-foundry-hub/**"
       - "examples/bicep-ai-workload-stamp/**"
+      - "examples/bicep-aca-app-release/**"
       - "examples/bicep-github-runners/**"
       - ".github/scripts/test_foundry_agent_teams_bicep.py"
       - ".github/scripts/test_foundry_agent_teams_bicep.ps1"
@@ -15,6 +16,7 @@ on:
       - ".github/scripts/test_bicep_ai_shared_services.py"
       - ".github/scripts/test_bicep_ai_foundry_hub.py"
       - ".github/scripts/test_bicep_ai_workload_stamp.py"
+      - ".github/scripts/test_bicep_aca_app_release.py"
       - ".github/scripts/test_bicep_github_runners.py"
       - ".github/scripts/_guard_branch.py"
       - ".github/scripts/snapshot.sh"
@@ -327,6 +329,39 @@ jobs:
 
       - name: Validate offline snapshots and test the CIDR guard
         run: python3 .github/scripts/test_bicep_ai_spoke_network.py
+
+  validate-bicep-aca-app-release:
+    name: validate-bicep-aca-app-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Bicep CLI
+        run: az bicep install --version v0.49.2
+
+      - name: Format, lint, and build release sources
+        working-directory: examples/bicep-aca-app-release
+        run: |
+          set -euo pipefail
+          bicep="$HOME/.azure/bin/bicep"
+          for f in ./*.bicep configs/*.bicepparam; do
+            "$bicep" format "$f" --newline-kind LF
+            "$bicep" lint "$f"
+            if [[ "$f" == *.bicepparam ]]; then
+              "$bicep" build-params "$f" --stdout >/dev/null
+            else
+              "$bicep" build "$f" --stdout >/dev/null
+            fi
+          done
+          git --no-pager diff --exit-code -- .
+          bash -n scripts/deploy-stack.sh
+
+      - name: Validate offline snapshots and test Plane 2 guardrails
+        run: python3 .github/scripts/test_bicep_aca_app_release.py
 
   validate-bicep-github-runners:
     name: validate-bicep-github-runners

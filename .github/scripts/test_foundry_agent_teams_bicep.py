@@ -1,5 +1,6 @@
 """Deterministic contracts for the private Foundry Bicep publication example."""
 
+import re
 from pathlib import Path
 
 
@@ -12,6 +13,18 @@ def _text(path: Path) -> str:
 
 
 def main() -> None:
+    trace_rbac = _text(
+        ROOT / "foundation" / "modules-network-secured" / "application-insights-role-assignment.bicep"
+    )
+    defaults = re.search(r"^param roleDefinitionGuids array = \[(.*?)^\]", trace_rbac, re.M | re.S)
+    assert defaults is not None, "Missing trace RBAC default role list"
+    assert defaults.group(1).split() == [
+        "'73c42c96-874c-492b-b04d-ab87d138a893'",  # Log Analytics Reader
+        "'dbc9c667-e97f-4491-aee6-90b9cf960190'",  # Privileged Monitoring Data Reader
+        "'acdd72a7-3385-48ef-bd42-f606fba81ae7'",  # Reader
+    ], "Expected Reader alongside the two existing trace RBAC defaults"
+    assert re.search(r"^[ \t]+scope: appInsights$", trace_rbac, re.M), "Trace RBAC must stay scoped to Application Insights"
+
     publisher = _text(ROOT / "scripts" / "oneThroughFour.ps1")
     collector = _text(ROOT / "scripts" / "collect-network-diagnostics.ps1")
     readme = _text(ROOT / "README.md")

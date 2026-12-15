@@ -1,0 +1,49 @@
+{
+  "displayName": "Require virtual network prefixes within an approved supernet",
+  "description": "Audit or deny virtual networks that declare any explicit addressSpace.addressPrefixes entry outside the approved supernet.",
+  "mode": "Indexed",
+  "metadata": {
+    "category": "Network"
+  },
+  "parameters": {
+    "approvedSupernet": {
+      "type": "String",
+      "metadata": {
+        "displayName": "Approved supernet CIDR",
+        "description": "Supply a canonical CIDR, for example 10.240.0.0/16. Every explicit VNet addressSpace.addressPrefixes entry must use the same IP family and be contained within this CIDR; prefixes from the other IP family are noncompliant."
+      }
+    },
+    "effect": {
+      "type": "String",
+      "allowedValues": ["Audit", "Deny", "Disabled"],
+      "defaultValue": "Deny",
+      "metadata": {
+        "displayName": "Effect",
+        "description": "Audit violations before enforcing containment with Deny."
+      }
+    }
+  },
+  "policyRule": {
+    "if": {
+      "allOf": [
+        {
+          "field": "type",
+          "equals": "Microsoft.Network/virtualNetworks"
+        },
+        {
+          "count": {
+            "field": "Microsoft.Network/virtualNetworks/addressSpace.addressPrefixes[*]",
+            "where": {
+              "value": "[if(equals(contains(parameters('approvedSupernet'), ':'), contains(current('Microsoft.Network/virtualNetworks/addressSpace.addressPrefixes[*]'), ':')), ipRangeContains(parameters('approvedSupernet'), current('Microsoft.Network/virtualNetworks/addressSpace.addressPrefixes[*]')), false)]",
+              "equals": false
+            }
+          },
+          "greater": 0
+        }
+      ]
+    },
+    "then": {
+      "effect": "[parameters('effect')]"
+    }
+  }
+}

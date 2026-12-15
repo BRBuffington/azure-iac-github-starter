@@ -39,6 +39,7 @@ auto_metadata() {
   local name=$1 stamp=$2
   case "$stamp:$name" in
     bicep-ai-spoke-network:portfolio-eus-dev) echo 'eastus rg-coe-network-dev-eus 101' ;;
+    bicep-ai-spoke-network:portfolio-eus-uat) echo 'eastus rg-coe-network-uat-eus 102' ;;
     bicep-ai-spoke-network:portfolio-eus-prd) echo 'eastus rg-coe-network-prd-eus 103' ;;
     bicep-ai-spoke-network:workload-ipam-eus-dev) echo 'eastus rg-coe-cred-net-dev-eus 101' ;;
     bicep-ai-shared-services:platform-eus2-prd) echo 'eastus2 rg-coe-ai-platform-prd-eus2 103' ;;

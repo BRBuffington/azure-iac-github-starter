@@ -134,7 +134,7 @@ def test_whatif_guard_cli_allow_rg_create_still_blocks_vnet_delete() -> None:
         assert rc == 1
 
 
-def _assert_foundry_telemetry_and_rbac(by_type: dict[str, list[dict]]) -> None:
+def _assert_foundry_telemetry(by_type: dict[str, list[dict]]) -> None:
     (app_insights,) = by_type["Microsoft.Insights/components"]
     (project,) = by_type["Microsoft.CognitiveServices/accounts/projects"]
     (uami,) = by_type["Microsoft.ManagedIdentity/userAssignedIdentities"]
@@ -169,6 +169,12 @@ def _assert_foundry_telemetry_and_rbac(by_type: dict[str, list[dict]]) -> None:
     for identity in (project, uami):
         assert sum(identity["id"] in r["properties"]["principalId"] for r in publishers) == 1
 
+
+def _assert_foundry_telemetry_and_rbac(by_type: dict[str, list[dict]]) -> None:
+    _assert_foundry_telemetry(by_type)
+    (project,) = by_type["Microsoft.CognitiveServices/accounts/projects"]
+    (uami,) = by_type["Microsoft.ManagedIdentity/userAssignedIdentities"]
+    roles = by_type["Microsoft.Authorization/roleAssignments"]
     ai_users = [r for r in roles if r["properties"]["roleDefinitionId"].endswith("/53ca6127-db72-4b80-b1b0-d745d6d5456d")]
     (ai_user,) = ai_users
     assert ai_user["id"].startswith(project["id"] + "/providers/Microsoft.Authorization/roleAssignments/")
@@ -473,10 +479,15 @@ def test_foundation_layout_and_sanitization() -> None:
         "467c" + "9a81-",
         "dc26" + "c12e-",
         "3f62" + "04d4-",
-        "10.116.",
+        "10." + "116.",
+        "10." + "118.",
+        "verity" + "stream",
+        "syn" + "optek",
+        "az-eastus2-" + "mgmt-hub1-vnet",
     )
     for bad in forbidden_markers:
         assert bad not in lowered, f"Forbidden customer identifier leaked: {bad}"
+    assert not re.search(r"\bmi" + r"2\b", lowered), "Forbidden customer identifier leaked"
 
     stamp_only = "\n".join(
         p.read_text(encoding="utf-8")
@@ -508,6 +519,7 @@ def test_workload_aca_logs_route_to_the_shared_workspace_without_keys() -> None:
         resources = json.loads(baseline.read_text(encoding="utf-8"))["predictedResources"]
         env, = (r for r in resources if r["type"] == "Microsoft.App/managedEnvironments")
         app_insights, = (r for r in resources if r["type"] == "Microsoft.Insights/components")
+        assert env["properties"]["infrastructureResourceGroup"] == f"ME_{env['name']}", name
         assert env["properties"]["appLogsConfiguration"] == {"destination": "azure-monitor"}, name
         assert "listkeys(" not in json.dumps(env).casefold(), name
         diagnostic, = (
@@ -521,6 +533,49 @@ def test_workload_aca_logs_route_to_the_shared_workspace_without_keys() -> None:
             "ContainerAppConsoleLogs", "ContainerAppSystemLogs",
         }, name
         assert {metric["category"] for metric in props["metrics"] if metric["enabled"]} == {"AllMetrics"}, name
+
+
+def test_app_insights_handoff_outputs_are_non_secret() -> None:
+    for name in ("cred-eus2-prd", "cred-eus2-dev", "cred-eus-dev", "msgpt-horizondb-eus-dev"):
+        snapshot = json.loads((STAMP_ROOT / "tests" / f"{name}.snapshot.json").read_text(encoding="utf-8"))
+        (app_insights,) = (r for r in snapshot["predictedResources"] if r["type"] == "Microsoft.Insights/components")
+        outputs = snapshot["outputs"]
+        assert outputs["appInsightsName"] == app_insights["name"], name
+        assert outputs["appInsightsResourceId"] == app_insights["id"], name
+        assert not re.search(
+            r"secret|connectionstring|instrumentationkey|password|listkeys\(",
+            json.dumps(outputs), re.IGNORECASE,
+        ), name
+
+
+def test_plane_one_handoff_with_no_container_apps() -> None:
+    def without_container_apps(text: str) -> str:
+        edited, count = re.subn(r"(?ms)^param containerApps = \{.*?^\}", "param containerApps = {}", text)
+        assert count == 1
+        return edited
+
+    for region in ("eus", "eus2"):
+        rows = _snapshot(
+            STAMP_ROOT, f"cred-{region}-dev", f"rg-coe-credentialing-dev-{region}", edit=without_container_apps,
+        )
+        by_type: dict[str, list[dict]] = {}
+        for row in rows:
+            by_type.setdefault(row["type"], []).append(row)
+        assert not by_type.get("Microsoft.App/containerApps")
+        (vault,) = by_type["Microsoft.KeyVault/vaults"]
+        assert vault["properties"]["enableRbacAuthorization"] is True
+        _assert_foundry_telemetry(by_type)
+
+
+def test_workload_aca_infrastructure_resource_group_override() -> None:
+    override = "rg-coe-credentialing-aca-infra-dev-eus2"
+    for name, rg in (("cred-eus2-dev", "rg-coe-credentialing-dev-eus2"), ("cred-eus2-dev.sub", None)):
+        rows = _snapshot(
+            STAMP_ROOT, name, rg,
+            edit=lambda text: f"{text}\nparam workloadAcaInfrastructureResourceGroupName = '{override}'\n",
+        )
+        (environment,) = (r for r in rows if r["type"] == "Microsoft.App/managedEnvironments")
+        assert environment["properties"]["infrastructureResourceGroup"] == override, name
 
 
 def test_eastus_workload_spoke_consumption_hub_and_postgres() -> None:
@@ -915,6 +970,9 @@ def main() -> None:
     test_postgres_private_endpoint_supports_policy_managed_dns()
     test_postgres_networking_guards_fail_closed()
     test_workload_aca_logs_route_to_the_shared_workspace_without_keys()
+    test_app_insights_handoff_outputs_are_non_secret()
+    test_plane_one_handoff_with_no_container_apps()
+    test_workload_aca_infrastructure_resource_group_override()
     test_workload_cidr_cli_reads_both_file_formats_and_fails_closed()
     test_whatif_guard_fails_closed_on_malformed_or_failed_envelopes()
     test_whatif_guard_blocks_rg_and_vnet_lifecycle_while_allowing_child_subnets()

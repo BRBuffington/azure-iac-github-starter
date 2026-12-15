@@ -142,6 +142,7 @@ jobs:
         env:
           APPROVED_SUPERNET: ${{ inputs.approved_supernet || vars.BICEP_APPROVED_SUPERNET }}
           RESERVED_CIDRS_FILE: ${{ inputs.reserved_cidrs_file || vars.BICEP_RESERVED_CIDRS_FILE }}
+          RELEASE_BRANCH: ${{ vars.RELEASE_BRANCH || 'main' }}
         run: |
           python3 - <<'PY'
           import ipaddress
@@ -177,8 +178,17 @@ jobs:
           require(env["REQUEST_APPLY"] in {"true", "false"}, "Apply must be an explicit boolean.")
           applying = env["VALIDATION_LEVEL"] == "Provider"
           require(not applying or env["REQUEST_APPLY"] == "true", "Apply was not requested.")
+          release_branch = env.get("RELEASE_BRANCH") or "main"
+          require(
+              re.fullmatch(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*", release_branch)
+              and ".." not in release_branch,
+              "Invalid release branch.",
+          )
           if env["REQUEST_APPLY"] == "true" and env["TARGET_ENV"] in {"uat", "prd"}:
-              require(env["GITHUB_REF"] == "refs/heads/main", "UAT and PRD apply require refs/heads/main.")
+              require(
+                  env["GITHUB_REF"] == f"refs/heads/{release_branch}",
+                  f"UAT and PRD apply require refs/heads/{release_branch}.",
+              )
           require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", env["STACK_NAME"]), "Invalid stack name.")
           require(re.fullmatch(r"[A-Za-z0-9_()][A-Za-z0-9_.()-]{0,89}", env["RESOURCE_GROUP"])
                   and not env["RESOURCE_GROUP"].endswith("."), "Invalid resource group name.")

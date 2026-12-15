@@ -15,6 +15,7 @@ Production-ready Azure Bicep reference for **Domain 1 (`RG #2`) — Shared AI Pl
 4. **Centralized Shared ACA Environment (Default) & Optional Shared APIM:**
    - Standardizes on one internal Workload-Profiles Container Apps Environment per tier (`sharedAcaEnvironment` enabled in `configs/platform-eus2-*.bicepparam`, `zoneRedundant: true` in `prd`, optional `dedicatedProfiles` for Envelope 4 Performance isolation) so thin use-case slices deploy apps without burning extra delegated subnets; dedicated-stamp callers can still set `sharedAcaEnvironment = null`.
    - Uses `azure-monitor` with Azure Monitor diagnostic settings to route `ContainerAppConsoleLogs`, `ContainerAppSystemLogs`, and supported platform metrics to the shared workspace without fetching its keys. For existing environments, follow the [Azure Monitor migration guidance](https://learn.microsoft.com/azure/container-apps/migrate-logs-azure-monitor) and update any queries or alerts that use the old `_CL` tables.
+   - To override the default `ME_<env-name>` infrastructure resource group, set `sharedAcaEnvironment.infrastructureResourceGroupName` when the environment is first created.
    - `nonAgentApim` (`null` by default) fronts model-only Gateway Hubs (`explicitSharedAiGatewayUrl`) or multi-consumer REST/regulated MCP APIs while Foundry Agent runtimes connect directly to regional Agent Hubs.
 
 ## Opt-in ACR repository permissions and publishers

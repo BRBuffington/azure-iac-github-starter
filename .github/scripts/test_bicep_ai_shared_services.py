@@ -251,8 +251,9 @@ def test_bicep_best_practices_and_client_sanitization() -> None:
     ]
     lowered = "\n".join(p.read_text(encoding="utf-8") for p in tracked_files).casefold()
     for bad in (
-        "med" + "star", "fu" + "ria", "over" + "lord", "10.116.", "health" + "stream",
+        "med" + "star", "fu" + "ria", "over" + "lord", "10." + "116.", "10." + "118.", "health" + "stream",
         "verity" + "stream", "credential" + "stream", "med" + "ici", "na" + "than", "mi" + "2",
+        "syn" + "optek", "az-eastus2-" + "mgmt-hub1-vnet",
     ):
         assert bad not in lowered, f"Forbidden customer identifier leaked: {bad}"
 
@@ -397,6 +398,21 @@ def test_shared_horizondb_is_off_in_existing_platform_snapshots() -> None:
     for location, env in (("eus", "dev"), ("eus2", "dev"), ("eus2", "prd")):
         resources = _snapshot(SHARED_ROOT, f"platform-{location}-{env}", f"rg-coe-ai-platform-{env}-{location}")
         assert not any(row["type"].startswith("Microsoft.HorizonDb/") for row in resources)
+
+
+def test_shared_aca_infrastructure_resource_group_override() -> None:
+    def with_infrastructure_rg(text: str, override: str) -> str:
+        marker = "param sharedAcaEnvironment = {\n"
+        assert text.count(marker) == 1
+        return text.replace(marker, f"{marker}  infrastructureResourceGroupName: '{override}'\n")
+
+    for override in ("rg-coe-aca-infra-dev-eus", ""):
+        rows = _snapshot(
+            SHARED_ROOT, "platform-eus-dev", "rg-coe-ai-platform-dev-eus",
+            edit=lambda text: with_infrastructure_rg(text, override),
+        )
+        (environment,) = (r for r in rows if r["type"] == "Microsoft.App/managedEnvironments")
+        assert environment["properties"]["infrastructureResourceGroup"] == (override or f"ME_{environment['name']}")
 
 
 def test_shared_horizondb_opt_in_and_network_guard() -> None:
@@ -715,6 +731,7 @@ def main() -> None:
     test_dev_snapshot_stages_telemetry_sink_without_export_rule_and_carves_pe_subnet()
     test_shared_aca_and_budget_defaults_are_contractual()
     test_shared_aca_logs_route_to_the_workspace_without_keys()
+    test_shared_aca_infrastructure_resource_group_override()
     test_deployment_stack_deny_flag_contract()
     test_bicep_best_practices_and_client_sanitization()
     print("Bicep AI shared services contracts passed")

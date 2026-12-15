@@ -245,6 +245,7 @@ class BicepCdContract(unittest.TestCase):
     def test_input_validation_rejects_unsafe_paths_scopes_and_protected_branch_applies(self):
         step = next(s for s in self.preview["steps"] if s.get("id") == "validate")
         self.assertIn(step, self.apply_job["steps"])
+        self.assertEqual(step["env"]["RELEASE_BRANCH"], "${{ vars.RELEASE_BRANCH || 'main' }}")
         code = python_body(step)
         with TemporaryDirectory() as directory:
             cwd = Path(directory).resolve()
@@ -267,19 +268,43 @@ class BicepCdContract(unittest.TestCase):
             with patch.object(Path, "cwd", return_value=cwd), patch.object(
                 subprocess, "check_output", return_value=SHA + "\n"
             ):
-                with patch.dict(os.environ, env):
+                with patch.dict(os.environ, env, clear=True):
                     exec(code, {})
                 self.assertIn(f"reviewed_sha={SHA}\n", (cwd / "output").read_text(encoding="utf-8"))
                 for overrides, message in (
-                    ({"REQUEST_APPLY": "true"}, "refs/heads/main"),
                     ({"VALIDATION_LEVEL": "Provider"}, "Apply was not requested"),
                     ({"PARAM_FILE": f"{stack_root}/../example.bicepparam"}, "Invalid parameters_file"),
                     ({"PARAM_FILE": f"{stack_root}/configs/absent.bicepparam"}, "must be a regular file"),
                     ({"SCOPE": "subscription"}, "must use the stack root's main.bicep"),
                 ):
-                    with self.subTest(overrides=overrides), patch.dict(os.environ, env | overrides):
+                    with self.subTest(overrides=overrides), patch.dict(os.environ, env | overrides, clear=True):
                         with self.assertRaisesRegex(SystemExit, message):
                             exec(code, {})
+
+                for target_env in ("uat", "prd"):
+                    apply_env = env | {"REQUEST_APPLY": "true", "TARGET_ENV": target_env}
+                    for branch_var, ref, error in (
+                        (None, "refs/heads/main", None),
+                        ("", "refs/heads/main", None),
+                        (None, "refs/heads/feature/test", "UAT and PRD apply require refs/heads/main."),
+                        ("master", "refs/heads/master", None),
+                        ("master", "refs/heads/main", "UAT and PRD apply require refs/heads/master."),
+                        ("master", "refs/heads/feature/test", "UAT and PRD apply require refs/heads/master."),
+                        ("release/stable", "refs/heads/release/stable", None),
+                        ("../bad", "refs/heads/../bad", "Invalid release branch."),
+                        ("/leading", "refs/heads//leading", "Invalid release branch."),
+                    ):
+                        branch_env = apply_env | {"GITHUB_REF": ref}
+                        if branch_var is not None:
+                            branch_env["RELEASE_BRANCH"] = branch_var
+                        with self.subTest(target_env=target_env, release_branch=branch_var, ref=ref), patch.dict(
+                            os.environ, branch_env, clear=True
+                        ):
+                            if error is None:
+                                exec(code, {})
+                            else:
+                                with self.assertRaisesRegex(SystemExit, f"^{re.escape(error)}$"):
+                                    exec(code, {})
 
     def test_apply_identity_and_target_must_match_the_preview_contract(self):
         step = next(s for s in self.preview["steps"] if s.get("id") == "check_identity")

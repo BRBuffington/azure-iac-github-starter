@@ -1057,16 +1057,18 @@
   ],
   "diagnostics": [],
   "outputs": {
-    "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').clientId]",
-    "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-dev-eus",
-    "keyVaultUri": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.KeyVault/vaults/kv-coemsgptdeveus5743d', '2026-02-01').vaultUri]",
-    "foundryProjectResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj",
-    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus",
-    "aiSearchServiceName": "srch-coe-ai-hub01-dev-eus-lmwrn",
-    "cosmosDbAccountName": "cosno-coe-ai-hub01-dev-eus-lmwrn",
-    "storageAccountName": "stcoemsgptdeveus5743d",
     "foundryAccountName": "aif-coe-ai-hub01-dev-eus-lmwrn",
     "workloadIdentityPrincipalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').principalId]",
-    "keyVaultName": "kv-coemsgptdeveus5743d"
+    "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-dev-eus",
+    "keyVaultUri": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.KeyVault/vaults/kv-coemsgptdeveus5743d', '2026-02-01').vaultUri]",
+    "appInsightsResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-dev-eus",
+    "foundryProjectResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-hub01-dev-eus/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-dev-eus-lmwrn/projects/msgpt-proj",
+    "cosmosDbAccountName": "cosno-coe-ai-hub01-dev-eus-lmwrn",
+    "appInsightsName": "appi-coe-msgpt-dev-eus",
+    "storageAccountName": "stcoemsgptdeveus5743d",
+    "aiSearchServiceName": "srch-coe-ai-hub01-dev-eus-lmwrn",
+    "keyVaultName": "kv-coemsgptdeveus5743d",
+    "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus', '2024-11-30').clientId]",
+    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus"
   }
 }

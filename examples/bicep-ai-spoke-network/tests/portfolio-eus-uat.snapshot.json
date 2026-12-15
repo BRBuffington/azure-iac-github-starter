@@ -1,0 +1,354 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-spoke-uat-eus",
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "name": "nsg-coe-spoke-uat-eus",
+      "apiVersion": "2025-09-01",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "Platform Engineering",
+        "CostCenter": "CC-1000",
+        "ApplicationName": "portfolio-network",
+        "Environment": "Uat",
+        "Owner": "platform-owner@example.org",
+        "Maintainer": "network-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-01-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/azure-iac-github-starter",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "securityRules": [
+          {
+            "name": "DenyAllInBound",
+            "properties": {
+              "access": "Deny",
+              "description": "",
+              "destinationAddressPrefix": "*",
+              "destinationAddressPrefixes": [],
+              "destinationApplicationSecurityGroups": [],
+              "destinationPortRange": "*",
+              "destinationPortRanges": [],
+              "direction": "Inbound",
+              "priority": 4096,
+              "protocol": "*",
+              "sourceAddressPrefix": "*",
+              "sourceAddressPrefixes": [],
+              "sourceApplicationSecurityGroups": [],
+              "sourcePortRange": "*",
+              "sourcePortRanges": []
+            }
+          }
+        ],
+        "flushConnection": false
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus",
+      "type": "Microsoft.Network/virtualNetworks",
+      "name": "vnet-coe-spoke-uat-eus",
+      "apiVersion": "2025-05-01",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "Platform Engineering",
+        "CostCenter": "CC-1000",
+        "ApplicationName": "portfolio-network",
+        "Environment": "Uat",
+        "Owner": "platform-owner@example.org",
+        "Maintainer": "network-ops@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-01-01",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/azure-iac-github-starter",
+        "DateModified": "[utcNow('yyyy-MM-ddTHH:mm:ssZ')]",
+        "ModifiedBy": "github-oidc@example.org"
+      },
+      "properties": {
+        "ipAllocations": null,
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.240.8.0/21"
+          ],
+          "ipamPoolPrefixAllocations": null
+        },
+        "bgpCommunities": null,
+        "ddosProtectionPlan": null,
+        "dhcpOptions": null,
+        "enableDdosProtection": false,
+        "encryption": null,
+        "flowTimeoutInMinutes": null,
+        "enableVmProtection": null,
+        "privateEndpointVNetPolicies": "Disabled"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/providers/Microsoft.Authorization/roleAssignments/7f3afa0b-12d3-561d-8635-489a27943105",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "name": "7f3afa0b-12d3-561d-8635-489a27943105",
+      "apiVersion": "2022-04-01",
+      "properties": {
+        "roleDefinitionId": "/subscriptions/00000000-0000-0000-0000-000000000102/providers/Microsoft.Authorization/roleDefinitions/4d97b98b-1d4f-4787-a291-c67834d212e7",
+        "principalId": "00000000-0000-0000-0000-000000000703",
+        "description": null,
+        "principalType": "ServicePrincipal",
+        "condition": null,
+        "conditionVersion": null,
+        "delegatedManagedIdentityResourceId": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-aca-uat",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "name": "vnet-coe-spoke-uat-eus/snet-aca-uat",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "serviceEndpoints": [],
+        "addressPrefix": "10.240.8.0/23",
+        "addressPrefixes": null,
+        "ipamPoolPrefixAllocations": null,
+        "ipAllocations": null,
+        "serviceGateway": null,
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-spoke-uat-eus"
+        },
+        "routeTable": null,
+        "natGateway": null,
+        "delegations": [
+          {
+            "name": "Microsoft.App/environments",
+            "properties": {
+              "serviceName": "Microsoft.App/environments"
+            }
+          }
+        ],
+        "privateEndpointNetworkPolicies": "Enabled",
+        "privateLinkServiceNetworkPolicies": null,
+        "applicationGatewayIPConfigurations": null,
+        "serviceEndpointPolicies": null,
+        "defaultOutboundAccess": false,
+        "sharingScope": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-pe-uat",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "name": "vnet-coe-spoke-uat-eus/snet-pe-uat",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "serviceEndpoints": [],
+        "addressPrefix": "10.240.10.0/23",
+        "addressPrefixes": null,
+        "ipamPoolPrefixAllocations": null,
+        "ipAllocations": null,
+        "serviceGateway": null,
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-spoke-uat-eus"
+        },
+        "routeTable": null,
+        "natGateway": null,
+        "delegations": [],
+        "privateEndpointNetworkPolicies": "Disabled",
+        "privateLinkServiceNetworkPolicies": null,
+        "applicationGatewayIPConfigurations": null,
+        "serviceEndpointPolicies": null,
+        "defaultOutboundAccess": false,
+        "sharingScope": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-agent-ai-hub01-uat",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "name": "vnet-coe-spoke-uat-eus/snet-agent-ai-hub01-uat",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "serviceEndpoints": [],
+        "addressPrefix": "10.240.12.0/24",
+        "addressPrefixes": null,
+        "ipamPoolPrefixAllocations": null,
+        "ipAllocations": null,
+        "serviceGateway": null,
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-spoke-uat-eus"
+        },
+        "routeTable": null,
+        "natGateway": null,
+        "delegations": [
+          {
+            "name": "Microsoft.App/environments",
+            "properties": {
+              "serviceName": "Microsoft.App/environments"
+            }
+          }
+        ],
+        "privateEndpointNetworkPolicies": "Enabled",
+        "privateLinkServiceNetworkPolicies": null,
+        "applicationGatewayIPConfigurations": null,
+        "serviceEndpointPolicies": null,
+        "defaultOutboundAccess": false,
+        "sharingScope": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-agent-ai-hub02-uat",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "name": "vnet-coe-spoke-uat-eus/snet-agent-ai-hub02-uat",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "serviceEndpoints": [],
+        "addressPrefix": "10.240.13.0/24",
+        "addressPrefixes": null,
+        "ipamPoolPrefixAllocations": null,
+        "ipAllocations": null,
+        "serviceGateway": null,
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-spoke-uat-eus"
+        },
+        "routeTable": null,
+        "natGateway": null,
+        "delegations": [
+          {
+            "name": "Microsoft.App/environments",
+            "properties": {
+              "serviceName": "Microsoft.App/environments"
+            }
+          }
+        ],
+        "privateEndpointNetworkPolicies": "Enabled",
+        "privateLinkServiceNetworkPolicies": null,
+        "applicationGatewayIPConfigurations": null,
+        "serviceEndpointPolicies": null,
+        "defaultOutboundAccess": false,
+        "sharingScope": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-runners-uat",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "name": "vnet-coe-spoke-uat-eus/snet-runners-uat",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "serviceEndpoints": [],
+        "addressPrefix": "10.240.14.0/24",
+        "addressPrefixes": null,
+        "ipamPoolPrefixAllocations": null,
+        "ipAllocations": null,
+        "serviceGateway": null,
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-spoke-uat-eus"
+        },
+        "routeTable": null,
+        "natGateway": null,
+        "delegations": [
+          {
+            "name": "GitHub.Network/networkSettings",
+            "properties": {
+              "serviceName": "GitHub.Network/networkSettings"
+            }
+          }
+        ],
+        "privateEndpointNetworkPolicies": "Enabled",
+        "privateLinkServiceNetworkPolicies": null,
+        "applicationGatewayIPConfigurations": null,
+        "serviceEndpointPolicies": null,
+        "defaultOutboundAccess": false,
+        "sharingScope": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-apim-uat",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "name": "vnet-coe-spoke-uat-eus/snet-apim-uat",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "serviceEndpoints": [],
+        "addressPrefix": "10.240.15.0/26",
+        "addressPrefixes": null,
+        "ipamPoolPrefixAllocations": null,
+        "ipAllocations": null,
+        "serviceGateway": null,
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-spoke-uat-eus"
+        },
+        "routeTable": null,
+        "natGateway": null,
+        "delegations": [],
+        "privateEndpointNetworkPolicies": "Enabled",
+        "privateLinkServiceNetworkPolicies": null,
+        "applicationGatewayIPConfigurations": null,
+        "serviceEndpointPolicies": null,
+        "defaultOutboundAccess": false,
+        "sharingScope": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-psql-uat",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "name": "vnet-coe-spoke-uat-eus/snet-psql-uat",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "serviceEndpoints": [],
+        "addressPrefix": "10.240.15.64/27",
+        "addressPrefixes": null,
+        "ipamPoolPrefixAllocations": null,
+        "ipAllocations": null,
+        "serviceGateway": null,
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-spoke-uat-eus"
+        },
+        "routeTable": null,
+        "natGateway": null,
+        "delegations": [
+          {
+            "name": "Microsoft.DBforPostgreSQL/flexibleServers",
+            "properties": {
+              "serviceName": "Microsoft.DBforPostgreSQL/flexibleServers"
+            }
+          }
+        ],
+        "privateEndpointNetworkPolicies": "Enabled",
+        "privateLinkServiceNetworkPolicies": null,
+        "applicationGatewayIPConfigurations": null,
+        "serviceEndpointPolicies": null,
+        "defaultOutboundAccess": false,
+        "sharingScope": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/virtualNetworkPeerings/to-hub",
+      "type": "Microsoft.Network/virtualNetworks/virtualNetworkPeerings",
+      "name": "vnet-coe-spoke-uat-eus/to-hub",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "allowForwardedTraffic": false,
+        "enableOnlyIPv6Peering": false,
+        "allowGatewayTransit": false,
+        "allowVirtualNetworkAccess": true,
+        "doNotVerifyRemoteGateways": true,
+        "useRemoteGateways": false,
+        "remoteVirtualNetwork": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000900/resourceGroups/rg-connectivity-hub-eus2/providers/Microsoft.Network/virtualNetworks/vnet-connectivity-hub-eus2"
+        }
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "spokeNetwork": {
+      "spokeVnetResourceId": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus",
+      "spokeVnetName": "vnet-coe-spoke-uat-eus",
+      "networkResourceGroupName": "rg-coe-network-uat-eus",
+      "subnetResourceIds": {
+        "snet-aca-uat": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-aca-uat",
+        "snet-pe-uat": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-pe-uat",
+        "snet-agent-ai-hub01-uat": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-agent-ai-hub01-uat",
+        "snet-agent-ai-hub02-uat": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-agent-ai-hub02-uat",
+        "snet-runners-uat": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-runners-uat",
+        "snet-apim-uat": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-apim-uat",
+        "snet-psql-uat": "/subscriptions/00000000-0000-0000-0000-000000000102/resourceGroups/rg-coe-network-uat-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-uat-eus/subnets/snet-psql-uat"
+      }
+    }
+  }
+}

@@ -56,7 +56,11 @@ Every Day-1 enterprise accommodation is explicitly documented in code alongside 
 
 ---
 
-### Container Apps logging
+### Container Apps release handoff and logging
+
+Set `containerApps = {}` for a Plane 1 stamp that leaves Container App ownership to a separate Plane 2 release stack. Plane 1 still provisions the workload identity, Key Vault, and Application Insights, plus Foundry telemetry wiring when a project is deployed. Both entrypoints expose `appInsightsName` and `appInsightsResourceId` without emitting a connection string or instrumentation key.
+
+When creating an isolated workload environment, set `workloadAcaInfrastructureResourceGroupName` at initial creation to override `ME_<env-name>`. It has no effect when reusing the shared environment.
 
 When this stamp creates a workload Container Apps environment, it uses `azure-monitor` with a diagnostic setting that sends `ContainerAppConsoleLogs`, `ContainerAppSystemLogs`, and supported platform metrics to `sharedPlatform.logAnalyticsWorkspaceResourceId` without workspace keys. When the stamp reuses the shared environment, its owner manages logging.
 

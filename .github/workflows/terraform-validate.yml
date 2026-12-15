@@ -12,6 +12,7 @@ on:
       - "examples/cross-tenant-private-link-dns/**"
       - "examples/foundry-agent-teams/public/**"
       - "examples/foundry-agent-teams/standard-private-byor/**"
+      - "examples/foundry-private-monitor-eval/**"
       - "examples/azure-ai-infrastructure/**"
       - ".github/scripts/test_foundry_agent_teams_options.py"
       - ".github/scripts/test_private_dns_option_separation.py"
@@ -244,6 +245,8 @@ jobs:
             directory: examples/foundry-agent-teams/public
           - option: standard-private-byor
             directory: examples/foundry-agent-teams/standard-private-byor
+          - option: foundry-private-monitor-eval
+            directory: examples/foundry-private-monitor-eval
           - option: infrastructure-ai
             directory: examples/azure-ai-infrastructure/tf/azure-ai
           - option: infrastructure-network

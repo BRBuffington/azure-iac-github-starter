@@ -230,6 +230,7 @@ class BicepCdContract(unittest.TestCase):
         expected = {
             ".github/workflows/**",
             ".github/scripts/test_bicep_cd_workflow.py",
+            ".github/scripts/test_aca_app_release_workflow.py",
             ".github/scripts/secret-posture.py",
             ".github/scripts/test_secret_posture.py",
             ".github/scripts/explain_whatif.py",

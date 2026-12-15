@@ -1,0 +1,286 @@
+name: aca-app-release
+on:
+  workflow_dispatch:
+    inputs:
+      parameters_file: {type: string, required: true, description: '.bicepparam path relative to the Plane 2 example'}
+      environment: {type: choice, default: dev-pilot, options: [dev-pilot, dev, uat, prd], description: Target environment}
+      stack_name: {type: string, required: true, description: Plane 2 Deployment Stack name}
+      resource_group_name: {type: string, required: true, description: Existing workload resource group}
+      build_mode: {type: choice, default: runner-buildx, options: [runner-buildx, acr-agent-pool, promote-digest], description: Image source}
+      image_repository: {type: string, required: true, description: 'ACR repository, e.g. msgpt/api'}
+      image_digest: {type: string, default: '', description: Full image reference by digest for promote-digest}
+      dockerfile_path: {type: string, default: Dockerfile, description: Dockerfile path relative to repository root}
+      apply: {type: boolean, default: false, description: Request a protected apply}
+      register_external_agent: {type: boolean, default: false, description: Register the external agent in Foundry after apply}
+  workflow_call:
+    inputs:
+      parameters_file: {type: string, required: true}
+      environment: {type: string, default: dev-pilot}
+      stack_name: {type: string, required: true}
+      resource_group_name: {type: string, required: true}
+      build_mode: {type: string, default: runner-buildx}
+      image_repository: {type: string, required: true}
+      image_digest: {type: string, default: ''}
+      dockerfile_path: {type: string, default: Dockerfile}
+      apply: {type: boolean, default: false}
+      register_external_agent: {type: boolean, default: false}
+permissions: {}
+concurrency:
+  group: aca-app-release-${{ inputs.environment }}-${{ inputs.stack_name }}
+  cancel-in-progress: false
+env: {TARGET_ENV: '${{ inputs.environment }}', REQUEST_APPLY: '${{ inputs.apply }}', BUILD_MODE: '${{ inputs.build_mode }}',
+  STACK_NAME: '${{ inputs.stack_name }}', RESOURCE_GROUP: '${{ inputs.resource_group_name }}', REGISTER_EXTERNAL_AGENT: '${{ inputs.register_external_agent }}',
+  PARAM_FILE: 'examples/bicep-aca-app-release/${{ inputs.parameters_file }}', TEMPLATE_FILE: examples/bicep-aca-app-release/resources.bicep,
+  DOCKERFILE_PATH: '${{ inputs.dockerfile_path }}', IMAGE_DIGEST: '${{ inputs.image_digest }}', IMAGE_REPOSITORY: '${{ inputs.image_repository }}',
+  RELEASE_BRANCH: "${{ vars.RELEASE_BRANCH || 'main' }}", CUSTOM_CA_BUNDLE_PATH: '${{ vars.CUSTOM_CA_BUNDLE_PATH }}',
+  ACR_LOGIN_SERVER: '${{ vars.ACR_LOGIN_SERVER }}', ACR_AGENT_POOL: '${{ vars.ACR_AGENT_POOL }}',
+  FOUNDRY_PROJECT_ENDPOINT: '${{ vars.FOUNDRY_PROJECT_ENDPOINT }}',
+  AZURE_SUBSCRIPTION: '${{ vars.AZURE_SUBSCRIPTION_ID }}', AZURE_TENANT: '${{ vars.AZURE_TENANT_ID }}',
+  AZURE_CORE_OUTPUT: none, AZURE_BICEP_CHECK_VERSION: 'false', AZURE_BICEP_USE_BINARY_FROM_PATH: 'false'}
+jobs:
+  preview:
+    if: ${{ contains(fromJSON('["dev-pilot", "dev", "uat", "prd"]'), inputs.environment) }}
+    environment: ${{ inputs.environment }}
+    runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
+    permissions: {contents: read, id-token: write}
+    env: {VALIDATION_LEVEL: ProviderNoRbac, AZURE_CLIENT_ID: '${{ vars.AZURE_CI_CLIENT_ID }}'}
+    outputs: {reviewed_sha: '${{ steps.validate.outputs.reviewed_sha }}', target_hash: '${{ steps.validate.outputs.target_hash }}',
+      identity_hash: '${{ steps.validate.outputs.identity_hash }}', resolved_image_digest: '${{ steps.resolve.outputs.resolved_image_digest }}'}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {ref: '${{ github.sha }}', persist-credentials: false}
+      - &validate
+        name: Validate lane, target and OIDC identity
+        id: validate
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, subprocess, tempfile, uuid
+          from pathlib import Path
+          e = os.environ
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          lane, mode = e["TARGET_ENV"], e["BUILD_MODE"]
+          applying = e["VALIDATION_LEVEL"] == "Provider"
+          branch = e["RELEASE_BRANCH"] or "main"
+          require(re.fullmatch(r"[A-Za-z0-9._/-]+", branch) and not branch.startswith("-") and
+                  subprocess.run(["git", "check-ref-format", f"refs/heads/{branch}"]).returncode == 0, "Invalid RELEASE_BRANCH.")
+          release_ref = e["GITHUB_REF"] == f"refs/heads/{branch}"
+          require(lane in {"dev-pilot", "dev", "uat", "prd"}, "Invalid environment.")
+          require(lane != "dev-pilot" or release_ref or e["GITHUB_REF"].startswith("refs/heads/feat/"), "Pilot requires a feat/* or release branch.")
+          require(lane not in {"uat", "prd"} or (release_ref and mode == "promote-digest"), "UAT/PRD require the release branch and promote-digest.")
+          require(lane != "dev" or e["REQUEST_APPLY"] != "true" or release_ref, "Dev apply requires the release branch.")
+          require(not applying or e["REQUEST_APPLY"] == "true", "Apply was not requested.")
+          require(mode in {"runner-buildx", "acr-agent-pool", "promote-digest"}, "Invalid build mode.")
+          require(applying or mode != "acr-agent-pool" or re.fullmatch(r"[A-Za-z0-9]+", e["ACR_AGENT_POOL"]),
+                  "Set ACR_AGENT_POOL: default ACR Quick Tasks run outside the VNet and fail with publicNetworkAccess: Disabled.")
+          reg, ep = e.get("REGISTER_EXTERNAL_AGENT", "false"), e.get("FOUNDRY_PROJECT_ENDPOINT", "")
+          require(reg in {"true", "false"} and (reg != "true" or re.fullmatch(r"https://[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)+", ep)),
+                  "Set FOUNDRY_PROJECT_ENDPOINT to an https:// project endpoint when register_external_agent is true.")
+          require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", e["STACK_NAME"]), "Invalid stack name.")
+          require(re.fullmatch(r"[A-Za-z0-9_()][A-Za-z0-9_.()-]{0,89}(?<!\.)", e["RESOURCE_GROUP"]), "Invalid resource group.")
+          require(re.fullmatch(r"[a-z0-9]{5,50}\.azurecr\.io", e["ACR_LOGIN_SERVER"]), "Invalid ACR login server.")
+          require(re.fullmatch(r"[a-z0-9]+(?:(?:[._-]+|/)[a-z0-9]+)*", e["IMAGE_REPOSITORY"]), "Invalid image repository.")
+          files = ["PARAM_FILE", "TEMPLATE_FILE"] + (["DOCKERFILE_PATH"] if not applying and mode != "promote-digest" else [])
+          for key in files:
+              path = Path.cwd().resolve() / e[key]
+              require(re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", e[key], re.ASCII) and ".." not in e[key]
+                      and path.resolve() == path and path.is_file(), f"Invalid {key} path.")
+          require(e["PARAM_FILE"].endswith(".bicepparam"), "Expected a .bicepparam file.")
+          sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+          require(re.fullmatch(r"[0-9a-f]{40}", sha) and sha == e["GITHUB_SHA"], "Unexpected checkout SHA.")
+          for key in ("AZURE_TENANT", "AZURE_SUBSCRIPTION", "AZURE_CLIENT_ID"):
+              require(str(uuid.UUID(e[key])) == e[key].lower(), f"Expected a UUID for {key}.")
+          keys = "AZURE_TENANT AZURE_SUBSCRIPTION TARGET_ENV STACK_NAME RESOURCE_GROUP PARAM_FILE ACR_LOGIN_SERVER IMAGE_REPOSITORY"
+          target_hash = hashlib.sha256(json.dumps([e[k] for k in keys.split()] + [sha]).encode()).hexdigest()
+          identity_hash = hashlib.sha256(e["AZURE_CLIENT_ID"].lower().encode()).hexdigest()
+          if applying:
+              require(sha == e["PREVIEW_SHA"] and target_hash == e["PREVIEW_TARGET_HASH"], "Target differs from preview.")
+              require(re.fullmatch(r"[0-9a-f]{64}", e["PREVIEW_IDENTITY_HASH"])
+                      and identity_hash != e["PREVIEW_IDENTITY_HASH"], "Apply requires a different CI/CD OIDC identity.")
+          ca = e["CUSTOM_CA_BUNDLE_PATH"]
+          require(not ca or (not any(c in ca for c in "\r\n") and ".." not in ca and Path(ca).is_file()),
+                  "Invalid CUSTOM_CA_BUNDLE_PATH: expected an existing file without '..'.")
+          with open(e["GITHUB_ENV"], "a", encoding="utf-8") as out:
+              config = tempfile.mkdtemp(dir=e["RUNNER_TEMP"], prefix="aca-release-azure-")
+              print(f"AZURE_CONFIG_DIR={config}\nDOCKER_CONFIG={config}/docker", file=out)
+              if ca:
+                  for key in "REQUESTS_CA_BUNDLE AZURE_CLI_CA_BUNDLE SSL_CERT_FILE NODE_EXTRA_CA_CERTS PIP_CERT".split():
+                      print(f"{key}={Path(ca).absolute()}", file=out)
+          with open(e["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              print(f"reviewed_sha={sha}\ntarget_hash={target_hash}\nidentity_hash={identity_hash}", file=out)
+          PY
+      - &login
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with: {client-id: '${{ env.AZURE_CLIENT_ID }}', tenant-id: '${{ env.AZURE_TENANT }}', subscription-id: '${{ env.AZURE_SUBSCRIPTION }}'}
+      - &resolve
+        name: Resolve and verify the image digest
+        id: resolve
+        shell: bash
+        run: |
+          ACR_NAME="${ACR_LOGIN_SERVER%.azurecr.io}" repo="$ACR_LOGIN_SERVER/$IMAGE_REPOSITORY"
+          tag="${IMAGE_REPOSITORY}:sha-${GITHUB_SHA}"
+          mode="$BUILD_MODE"
+          if [[ "$VALIDATION_LEVEL" == Provider ]]; then mode=promote-digest IMAGE_DIGEST="$PREVIEW_IMAGE_DIGEST"; fi
+          case "$mode" in
+            runner-buildx)
+              az acr login --name "$ACR_NAME" --expose-token --output tsv --query accessToken |
+                docker login "$ACR_LOGIN_SERVER" --username 00000000-0000-0000-0000-000000000000 --password-stdin
+              docker buildx build --file "$DOCKERFILE_PATH" --build-arg "CACHEBUST=$GITHUB_SHA" \
+                --tag "$ACR_LOGIN_SERVER/$tag" --push --metadata-file "$RUNNER_TEMP/buildx-meta.json" .
+              digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$RUNNER_TEMP/buildx-meta.json")
+              docker logout "$ACR_LOGIN_SERVER" ;;
+            acr-agent-pool)
+              az acr build --registry "$ACR_NAME" --agent-pool "$ACR_AGENT_POOL" --image "$tag" \
+                --file "$DOCKERFILE_PATH" --build-arg "CACHEBUST=$GITHUB_SHA" --no-logs .
+              digest=$(az acr repository show --name "$ACR_NAME" --image "$tag" --query digest -o tsv) ;;
+            promote-digest)
+              digest="${IMAGE_DIGEST#"$repo"@}"
+              [[ "$IMAGE_DIGEST" == "$repo@$digest" && "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+                { echo 'Expected the full ACR repository reference by sha256 digest.' >&2; exit 1; } ;;
+            *) exit 1 ;;
+          esac
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Invalid resolved digest.' >&2; exit 1; }
+          actual=$(az acr repository show --name "$ACR_NAME" --image "$IMAGE_REPOSITORY@$digest" --query digest -o tsv)
+          [[ "$actual" == "$digest" ]] || { echo 'ACR did not return the expected manifest digest.' >&2; exit 1; }
+          echo "resolved_image_digest=$repo@$digest" >> "$GITHUB_OUTPUT"
+          echo "RESOLVED_IMAGE_DIGEST=$repo@$digest" >> "$GITHUB_ENV"
+      - &guard
+        name: Compile parameters and run guarded ARM what-if
+        shell: bash
+        run: |
+          az bicep install --version v0.49.2
+          az bicep build-params --file "$PARAM_FILE" --stdout > "$RUNNER_TEMP/aca-release-params.raw.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          e = os.environ
+          temp = Path(e["RUNNER_TEMP"])
+          doc = json.loads((temp / "aca-release-params.raw.json").read_text())
+          doc = json.loads(doc["parametersJson"]) if "parametersJson" in doc else doc
+          p = doc["parameters"]
+          expected = ("pilot", "dev") if e["TARGET_ENV"] == "dev-pilot" else ("release", e["TARGET_ENV"])
+          if (p["releaseLane"]["value"], p["environmentName"]["value"]) != expected: raise SystemExit("Parameters do not match the release lane.")
+          if p["telemetry"]["value"]["captureMessageContent"] != "false": raise SystemExit("OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT must be false.")
+          if p["platformBinding"]["value"]["containerRegistryLoginServer"] != e["ACR_LOGIN_SERVER"]: raise SystemExit("Platform registry mismatch.")
+          p.update(imageDigest={"value": e["RESOLVED_IMAGE_DIGEST"]}, gitRevisionSha={"value": e["GITHUB_SHA"]})
+          (temp / "aca-release-params.json").write_text(json.dumps(doc))
+          PY
+          raw="$RUNNER_TEMP/aca-release-whatif.json"
+          az deployment group what-if --subscription "$AZURE_SUBSCRIPTION" --resource-group "$RESOURCE_GROUP" \
+            --template-file "$TEMPLATE_FILE" --parameters "@$RUNNER_TEMP/aca-release-params.json" \
+            --validation-level "$VALIDATION_LEVEL" --result-format FullResourcePayloads --no-pretty-print --output json 2>/dev/null |
+            tee "$raw" | python3 examples/bicep-aca-app-release/scripts/guard_whatif.py \
+            --owned-rg-id "/subscriptions/$AZURE_SUBSCRIPTION/resourceGroups/$RESOURCE_GROUP" --fail-on-delete > /dev/null
+          python3 .github/scripts/explain_whatif.py --input "$raw" --markdown-output "$GITHUB_STEP_SUMMARY" \
+            --json-output "$RUNNER_TEMP/aca-release-whatif-summary.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: {name: 'aca-app-release-preview-${{ github.run_id }}-${{ github.run_attempt }}', retention-days: 5,
+          path: '${{ runner.temp }}/aca-release-whatif-summary.json', if-no-files-found: error}
+  apply:
+    needs: preview
+    if: ${{ inputs.apply == true && needs.preview.result == 'success' }}
+    environment: ${{ inputs.environment }}-apply
+    runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
+    permissions: {contents: read, id-token: write}
+    env: {VALIDATION_LEVEL: Provider, AZURE_CLIENT_ID: '${{ vars.AZURE_CD_CLIENT_ID }}', ACA_RELEASE_APP: '',
+      PREVIEW_SHA: '${{ needs.preview.outputs.reviewed_sha }}', PREVIEW_TARGET_HASH: '${{ needs.preview.outputs.target_hash }}',
+      PREVIEW_IDENTITY_HASH: '${{ needs.preview.outputs.identity_hash }}', PREVIEW_IMAGE_DIGEST: '${{ needs.preview.outputs.resolved_image_digest }}'}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {ref: '${{ needs.preview.outputs.reviewed_sha }}', persist-credentials: false}
+      - *validate
+      - *login
+      - *resolve
+      - *guard
+      - &revision
+        name: Capture rollback before deployment or verify the deployed revision
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess, time
+          from pathlib import Path
+          e = os.environ
+          t = Path(e["RUNNER_TEMP"])
+          prefix = f"/subscriptions/{e['AZURE_SUBSCRIPTION']}/resourceGroups/{e['RESOURCE_GROUP']}/providers/Microsoft.App/containerApps/"
+          def az(app, *args):
+              return json.loads(subprocess.check_output(["az", "containerapp", *args, "--name", app,
+                                "--resource-group", e["RESOURCE_GROUP"], "--subscription", e["AZURE_SUBSCRIPTION"], "-o", "json"]))
+          def healthy(app):
+              return [dict(r["properties"], name=r["name"]) for r in az(app, "revision", "list")
+                      if r["properties"].get("active") and r["properties"].get("provisioningState") in {None, "Succeeded"}
+                      and r["properties"].get("healthState") in {"Healthy", "None"}]
+          if not (name := e.get("ACA_RELEASE_APP")):
+              changes = json.loads((t / "aca-release-whatif.json").read_text())["changes"]
+              app_re = re.compile(re.escape(prefix) + r"([a-z][a-z0-9-]{0,31})", re.IGNORECASE)
+              apps = [(m.group(1), c) for c in changes if c["changeType"] != "Ignore" and (m := app_re.fullmatch(c["resourceId"]))]
+              if len(apps) != 1: raise SystemExit("Expected exactly one guarded Container App in the target resource group.")
+              name, app_change = apps[0]
+              candidates = [] if app_change["changeType"] == "Create" else healthy(name)
+              candidates.sort(key=lambda r: (r.get("trafficWeight") or 0, r["createdTime"]), reverse=True)
+              repo = re.escape(f"{e['ACR_LOGIN_SERVER']}/{e['IMAGE_REPOSITORY']}")
+              digest = next((c["image"] for r in candidates for c in r["template"]["containers"]
+                             if re.fullmatch(repo + r"@sha256:[0-9a-f]{64}", c["image"])), "")
+              with open(e["GITHUB_ENV"], "a", encoding="utf-8") as out, open(e["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  print(f"ACA_RELEASE_APP={name}\nPREVIOUS_ROLLBACK_DIGEST={digest}", file=out)
+                  print(f"Previous healthy image: `{digest or 'unavailable'}`", file=summary)
+              raise SystemExit(0)
+          p = json.loads((t / "aca-release-params.json").read_text())["parameters"]
+          record = dict(git_sha=e["GITHUB_SHA"], image_digest=e["RESOLVED_IMAGE_DIGEST"], release_lane=p["releaseLane"]["value"],
+                        previous_rollback_digest=e["PREVIOUS_ROLLBACK_DIGEST"] or None,
+                        otel_agent_id=p["telemetry"]["value"]["otelAgentId"], capture_message_content=False)
+          expected_env = {"OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "false", "APP_GIT_SHA": record["git_sha"]}
+          for _ in range(30):
+              latest = az(name, "show", "--query", "properties.latestRevisionName")
+              containers = [c for r in healthy(name) if r["name"] == latest for c in r["template"]["containers"]]
+              if any(c["image"] == record["image_digest"] and all([v.get("value") for v in c.get("env", []) if v["name"] == k] == [value]
+                     for k, value in expected_env.items()) for c in containers):
+                  record["aca_revision"] = latest
+                  (t / "aca-release-record.json").write_text(json.dumps(record, indent=2))
+                  if e.get("REGISTER_EXTERNAL_AGENT") != "true":
+                      with open(e["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+                          print("### Healthy Plane 2 release\n```json\n" + json.dumps(record, indent=2) + "\n```", file=out)
+                  raise SystemExit(0)
+              time.sleep(10)
+          raise SystemExit("The latest active revision did not become healthy with the reviewed digest and telemetry settings.")
+          PY
+      - uses: azure/bicep-deploy@c66bb161da87636b24a64aa8e0a427645d846c57 # v2
+        with: {type: deploymentStack, operation: whatIf, bicep-version: '0.49.2', scope: resourceGroup,
+          name: '${{ inputs.stack_name }}', subscription-id: '${{ vars.AZURE_SUBSCRIPTION_ID }}', resource-group-name: '${{ inputs.resource_group_name }}',
+          template-file: examples/bicep-aca-app-release/resources.bicep, parameters-file: '${{ runner.temp }}/aca-release-params.json',
+          action-on-unmanage-resources: detach, action-on-unmanage-resourcegroups: detach, deny-settings-apply-to-child-scopes: true,
+          deny-settings-mode: "${{ contains(fromJSON('[\"uat\", \"prd\"]'), inputs.environment) && 'denyWriteAndDelete' || 'denyDelete' }}"}
+      - uses: azure/bicep-deploy@c66bb161da87636b24a64aa8e0a427645d846c57 # v2
+        with: {type: deploymentStack, operation: create, bicep-version: '0.49.2', scope: resourceGroup,
+          name: '${{ inputs.stack_name }}', subscription-id: '${{ vars.AZURE_SUBSCRIPTION_ID }}', resource-group-name: '${{ inputs.resource_group_name }}',
+          template-file: examples/bicep-aca-app-release/resources.bicep, parameters-file: '${{ runner.temp }}/aca-release-params.json',
+          action-on-unmanage-resources: detach, action-on-unmanage-resourcegroups: detach, deny-settings-apply-to-child-scopes: true,
+          deny-settings-mode: "${{ contains(fromJSON('[\"uat\", \"prd\"]'), inputs.environment) && 'denyWriteAndDelete' || 'denyDelete' }}"}
+      - *revision
+      - name: Register the external agent in Foundry
+        if: ${{ inputs.register_external_agent == true }}
+        shell: bash
+        run: |
+          { printf '\n### Healthy Plane 2 release\n```json\n'; cat "$RUNNER_TEMP/aca-release-record.json"; printf '\n```\n'; } >> "$GITHUB_STEP_SUMMARY"
+          python3 -m venv "$RUNNER_TEMP/aca-release-foundry"
+          "$RUNNER_TEMP/aca-release-foundry/bin/python" -m pip install 'azure-ai-projects>=2.11.0' azure-identity
+          "$RUNNER_TEMP/aca-release-foundry/bin/python" - <<'PY'
+          import json, os
+          from pathlib import Path
+          from azure.ai.projects import AIProjectClient
+          from azure.ai.projects.models import ExternalAgentDefinition
+          from azure.core.exceptions import ResourceNotFoundError
+          from azure.identity import AzureCliCredential
+          e = os.environ
+          record = json.loads((Path(e["RUNNER_TEMP"]) / "aca-release-record.json").read_text())
+          otel_agent_id = record["otel_agent_id"]
+          with AIProjectClient(endpoint=e["FOUNDRY_PROJECT_ENDPOINT"], credential=AzureCliCredential()) as project:
+              try:
+                  definition = project.agents.get(agent_name=e["ACA_RELEASE_APP"]).versions.latest.definition
+              except ResourceNotFoundError:
+                  project.agents.create_version(agent_name=e["ACA_RELEASE_APP"], definition=ExternalAgentDefinition(otel_agent_id=otel_agent_id))
+              else:
+                  if not isinstance(definition, ExternalAgentDefinition) or definition.otel_agent_id != otel_agent_id:
+                      raise SystemExit("Existing Foundry agent does not match this external registration.")
+          PY

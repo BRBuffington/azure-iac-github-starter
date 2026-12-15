@@ -556,6 +556,9 @@ module sharedAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (cre
     location: location
     internal: true
     infrastructureSubnetResourceId: effectiveAcaSubnetId
+    infrastructureResourceGroupName: !empty(sharedAcaEnvironment.?infrastructureResourceGroupName)
+      ? sharedAcaEnvironment.?infrastructureResourceGroupName
+      : null
     publicNetworkAccess: 'Disabled'
     zoneRedundant: sharedAcaEnvironment.?zoneRedundant ?? (environmentName == 'prd')
     appLogsConfiguration: acaAppLogsConfiguration

@@ -169,6 +169,9 @@ type SharedAcaEnvironmentSpec = {
   @description('Deploy the shared internal Container Apps Environment (defaults to true; set false only when product stamps isolate their own environments).')
   enabled: bool?
 
+  @description('Optional explicit infrastructure resource group name for the internal ACA Environment (defaults to deterministic ME_<env-name> when omitted; must be set at initial environment creation).')
+  infrastructureResourceGroupName: string?
+
   @description('Enable availability-zone redundancy (defaults to true in prd).')
   zoneRedundant: bool?
 

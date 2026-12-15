@@ -11,6 +11,8 @@ two stacks.
 | Example | Scope | Allocation |
 | --- | --- | --- |
 | `configs/portfolio-eus-dev.bicepparam` | Existing network RG | Static IPv4 `10.240.16.0/21`; seven derived subnets |
+| `configs/portfolio-eus-uat.bicepparam` | Existing network RG | Static IPv4 `10.240.8.0/21`; seven derived subnets |
+| `configs/portfolio-eus-uat.sub.bicepparam` | Subscription | Same UAT spoke plus the network RG; optional budget |
 | `configs/portfolio-eus-prd.bicepparam` | Existing network RG | One approved IPv4 `/21`; seven derived subnets |
 | `configs/portfolio-eus-prd.sub.bicepparam` | Subscription | Same spoke plus the network RG; optional budget |
 | `configs/workload-ipam-eus-dev.bicepparam` | Existing workload network RG | 256 addresses requested from an existing AVNM IPAM pool; three child requests |
@@ -48,6 +50,23 @@ VNet; the stock DEV portfolio config declares only the `/21`.
 - Use explicit OIDC principal object IDs only when VNet-scoped **Network
   Contributor** is approved; this is not a subnet-only join grant. Verify any
   required delegated services and role-assignment permissions before rollout.
+
+## VNet supernet containment policy
+
+Central IT can publish and assign the optional
+[VNet containment policy](policies/vnet-supernet-containment-deny.json)
+separately from this stamp. Set `approvedSupernet` to a canonical CIDR such as
+`10.240.0.0/16`. The policy evaluates every `addressPrefixes[*]` entry on VNet
+create or update; one prefix outside the supernet triggers the configured
+effect. Pilot with `Audit` before using the default `Deny`. The
+`ExcludeSupernetContainmentPolicy=true` tag bypasses this check; restrict its
+use to approved exceptions. The rule does not require the array to be present
+or nonempty, and cannot validate an IPAM allocation before its prefix is known.
+
+Azure RBAC governs who can deploy to the subscription or resource group.
+Containment does not prevent overlaps inside the supernet: use authoritative
+IPAM reservations or the CI guard's `--reserved-cidrs-file` with a current
+inventory to prevent overlap.
 
 ## Central hub Private DNS policy
 

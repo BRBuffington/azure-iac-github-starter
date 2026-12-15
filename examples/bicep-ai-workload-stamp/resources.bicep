@@ -107,6 +107,9 @@ param grantSpeechUser bool = hostedAgents.?grantSpeechUser ?? false
 @description('Map-keyed Container Apps specification (keyed by logical service name so services can be added or removed without array-index shifts).')
 param containerApps { *: ContainerWorkloadSpec }
 
+@description('Optional explicit infrastructure resource group name when stamping a workload-isolated ACA Environment (set at initial creation; leave empty for deterministic ME_<env-name>).')
+param workloadAcaInfrastructureResourceGroupName string = ''
+
 // Dynamic naming & tag composition
 var locationShort = resolveRegionShort(location, locationShortOverride)
 var nameStem = toLower('${orgPrefix}-${workloadName}-${environmentName}-${locationShort}')
@@ -342,7 +345,7 @@ module workloadIdentity 'br/public:avm/res/managed-identity/user-assigned-identi
 // 2. Workspace-Based Application Insights -> Shared Log Analytics Workspace (RG #2)
 //    Local auth disabled; grants Monitoring Metrics Publisher to workloadIdentity
 //    and wires APPLICATIONINSIGHTS_AUTHENTICATION_STRING for Entra telemetry ingestion.
-var appInsightsResourceId = resourceId('Microsoft.Insights/components', names.appInsights)
+var appInsightsId = resourceId('Microsoft.Insights/components', names.appInsights)
 
 module appInsights 'br/public:avm/res/insights/component:0.8.0' = {
   params: {
@@ -620,11 +623,11 @@ resource projectAppInsightsConnection 'Microsoft.CognitiveServices/accounts/proj
     // Foundry requires this documented value; the 2026-09-01 Bicep enum has not caught up.
     #disable-next-line BCP036
     authType: 'ProjectManagedIdentity'
-    target: appInsightsResourceId
+    target: appInsightsId
     isSharedToAll: shareProjectConnectionsToAll
     metadata: {
       ApiType: 'Azure'
-      ResourceId: appInsightsResourceId
+      ResourceId: appInsightsId
       ApplicationInsightsConnectionString: appInsights.outputs.connectionString
     }
   }
@@ -653,7 +656,7 @@ module hubProjectSlice './modules/hub-project-slice.bicep' = if (deployHubProjec
     agentStorageBlobEndpoint: foundryHub.?agentStorageBlobEndpoint ?? ''
     allowedBlobContainerNames: foundryHub.?allowedBlobContainerNames
     cosmosIsolationScope: foundryHub.?cosmosIsolationScope
-    appInsightsResourceId: appInsightsResourceId
+    appInsightsResourceId: appInsightsId
     appInsightsConnectionString: appInsights.outputs.connectionString
     shareProjectConnectionsToAll: foundryHub.?shareConnectionsToAll ?? false
     grantAccountOpenAiUser: foundryHub.?grantAccountOpenAiUser ?? false
@@ -766,7 +769,7 @@ var monitoringMetricsPublisherRoleId = subscriptionResourceId(
 module projectAppInsightsPublisher 'br/public:avm/ptn/authorization/resource-role-assignment:0.1.2' = if (createDedicatedFoundry || deployHubProjectSlice) {
   params: {
     resourceId: appInsights.outputs.resourceId
-    name: guid(appInsightsResourceId, effectiveProjectResourceId, monitoringMetricsPublisherRoleId)
+    name: guid(appInsightsId, effectiveProjectResourceId, monitoringMetricsPublisherRoleId)
     roleDefinitionId: monitoringMetricsPublisherRoleId
     roleName: 'Monitoring Metrics Publisher'
     principalId: createDedicatedFoundry
@@ -1048,6 +1051,9 @@ module workloadAcaEnv 'br/public:avm/res/app/managed-environment:0.17.1' = if (c
     location: location
     internal: true
     infrastructureSubnetResourceId: effectiveAcaSubnetId
+    infrastructureResourceGroupName: !empty(workloadAcaInfrastructureResourceGroupName)
+      ? workloadAcaInfrastructureResourceGroupName
+      : null
     publicNetworkAccess: 'Disabled'
     appLogsConfiguration: {
       destination: 'azure-monitor'
@@ -1266,6 +1272,8 @@ output workloadIdentityPrincipalId string = workloadIdentity.outputs.principalId
 output workloadIdentityClientId string = workloadIdentity.outputs.clientId
 output keyVaultName string = keyVault.outputs.name
 output keyVaultUri string = keyVault.outputs.uri
+output appInsightsName string = appInsights.outputs.name
+output appInsightsResourceId string = appInsights.outputs.resourceId
 output storageAccountName string = storage.outputs.name
 output foundryAccountName string = effectiveFoundryAccountName
 output foundryProjectResourceId string = effectiveProjectResourceId

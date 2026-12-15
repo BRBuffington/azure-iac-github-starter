@@ -1111,16 +1111,18 @@
   ],
   "diagnostics": [],
   "outputs": {
-    "keyVaultUri": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.KeyVault/vaults/kv-coecredentialing7asfb', '2026-02-01').vaultUri]",
-    "cosmosDbAccountName": "cosno-coe-ai-hub01-prd-eus2-uj23h",
     "aiSearchServiceName": "srch-coe-ai-hub01-prd-eus2-uj23h",
-    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2",
-    "storageAccountName": "stcoecredentialingp7asfb",
+    "keyVaultUri": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.KeyVault/vaults/kv-coecredentialing7asfb', '2026-02-01').vaultUri]",
+    "appInsightsResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.Insights/components/appi-coe-credentialing-prd-eus2",
     "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-platform-prd-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-prd-eus2",
     "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2', '2024-11-30').clientId]",
-    "foundryAccountName": "aif-coe-ai-hub01-prd-eus2-uj23h",
     "workloadIdentityPrincipalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2', '2024-11-30').principalId]",
+    "foundryAccountName": "aif-coe-ai-hub01-prd-eus2-uj23h",
+    "cosmosDbAccountName": "cosno-coe-ai-hub01-prd-eus2-uj23h",
+    "appInsightsName": "appi-coe-credentialing-prd-eus2",
     "keyVaultName": "kv-coecredentialing7asfb",
+    "storageAccountName": "stcoecredentialingp7asfb",
+    "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-credentialing-prd-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-prd-eus2",
     "foundryProjectResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-ai-hub01-prd-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-ai-hub01-prd-eus2-uj23h/projects/credentialing-psv"
   }
 }

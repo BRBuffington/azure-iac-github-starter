@@ -102,6 +102,9 @@ param hostedAgents HostedAgentWorkloadSpec?
 @description('Map-keyed Container Apps.')
 param containerApps { *: ContainerWorkloadSpec }
 
+@description('Optional explicit infrastructure resource group name when stamping a workload-isolated ACA Environment (set at initial creation; leave empty for deterministic ME_<env-name>).')
+param workloadAcaInfrastructureResourceGroupName string = ''
+
 @description('Monthly workload Resource Group budget in USD (80% and 100% actual-spend alerts).')
 @minValue(50)
 param monthlyBudgetAmountUsd int = 1500
@@ -173,10 +176,13 @@ module workload './resources.bicep' = {
     horizonDb: horizonDb
     hostedAgents: hostedAgents
     containerApps: containerApps
+    workloadAcaInfrastructureResourceGroupName: workloadAcaInfrastructureResourceGroupName
   }
 }
 
 output resourceGroupName string = workloadRg.name
 output workloadIdentityResourceId string = workload.outputs.workloadIdentityResourceId
 output keyVaultUri string = workload.outputs.keyVaultUri
+output appInsightsName string = workload.outputs.appInsightsName
+output appInsightsResourceId string = workload.outputs.appInsightsResourceId
 output foundryProjectResourceId string = workload.outputs.foundryProjectResourceId

@@ -15,6 +15,17 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-14 — Separate VNet containment, release-branch guard, and Plane 2 telemetry handoff
+
+The East US UAT portfolio uses `10.240.8.0/21`; Azure Policy checks explicit VNet
+prefix containment across `addressPrefixes[*]`, Azure RBAC controls deployment
+access, and IPAM or CI reservation checks prevent overlap. UAT/PRD applies
+require the validated `RELEASE_BRANCH` GitHub variable (default `main`), ACA
+Managed Environments expose an optional `infrastructureResourceGroupName`
+creation-time override while preserving `ME_<env-name>` defaults, and
+`bicep-ai-workload-stamp` exports non-secret `appInsightsName` and
+`appInsightsResourceId` outputs for separate Plane 2 Container App stacks.
+
 ### 2026-12-09 — Separate read-only Bicep preview from approved stack changes
 
 Use `bicep-cd.yml` for manual and reusable promotion, not push or PR applies.

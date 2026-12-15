@@ -1480,16 +1480,18 @@
   ],
   "diagnostics": [],
   "outputs": {
-    "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-dev-eus2', '2024-11-30').clientId]",
-    "aiSearchServiceName": "srch-coe-credentialing-dev-eus2-57u3t",
-    "keyVaultName": "kv-coecredentialing57u3t",
-    "cosmosDbAccountName": "cosno-coe-credentialing-dev-eus2-57u3t",
     "workloadIdentityPrincipalId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-dev-eus2', '2024-11-30').principalId]",
     "foundryProjectResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus2/providers/Microsoft.CognitiveServices/accounts/aif-coe-credentialing-dev-eus2-57u3t/projects/credentialing-psv",
+    "appInsightsName": "appi-coe-credentialing-dev-eus2",
     "foundryAccountName": "aif-coe-credentialing-dev-eus2-57u3t",
+    "workloadIdentityClientId": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-dev-eus2', '2024-11-30').clientId]",
+    "aiSearchServiceName": "srch-coe-credentialing-dev-eus2-57u3t",
     "keyVaultUri": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus2/providers/Microsoft.KeyVault/vaults/kv-coecredentialing57u3t', '2026-02-01').vaultUri]",
+    "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-credentialing-dev-eus2",
     "storageAccountName": "stcoecredentialingd57u3t",
     "workloadIdentityResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus2/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-credentialing-dev-eus2",
-    "acaEnvironmentResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus2/providers/Microsoft.App/managedEnvironments/cae-coe-credentialing-dev-eus2"
+    "cosmosDbAccountName": "cosno-coe-credentialing-dev-eus2-57u3t",
+    "keyVaultName": "kv-coecredentialing57u3t",
+    "appInsightsResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-credentialing-dev-eus2/providers/Microsoft.Insights/components/appi-coe-credentialing-dev-eus2"
   }
 }

@@ -25,7 +25,9 @@ SPEC.loader.exec_module(guard)
 
 PORTFOLIO = "portfolio-eus-prd"
 PORTFOLIO_DEV = "portfolio-eus-dev"
+PORTFOLIO_UAT = "portfolio-eus-uat"
 POLICY_PATH = ROOT / "policies/private-endpoint-dns-dine.json"
+SUPERNET_POLICY_PATH = ROOT / "policies/vnet-supernet-containment-deny.json"
 ZONE_GROUP = "Microsoft.Network/privateEndpoints/privateDnsZoneGroups"
 IPAM = "workload-ipam-eus-dev"
 RG_ID = "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus"
@@ -118,7 +120,8 @@ def snapshot_args(name, mode):
     rg, suffix = {
         IPAM: ("rg-coe-cred-net-dev-eus", "101"),
         PORTFOLIO_DEV: ("rg-coe-network-dev-eus", "101"),
-    }.get(name, ("rg-coe-network-prd-eus", "103"))
+        PORTFOLIO_UAT: ("rg-coe-network-uat-eus", "102"),
+    }.get(name.removesuffix(".sub"), ("rg-coe-network-prd-eus", "103"))
     group_args = () if name.endswith(".sub") else ("--resource-group", rg)
     return ("snapshot", f"configs/{name}.bicepparam", "--mode", mode, "--location", "eastus", *group_args,
             "--subscription-id", f"00000000-0000-0000-0000-000000000{suffix}", "--tenant-id",
@@ -203,6 +206,48 @@ class PrivateDnsPolicyTests(unittest.TestCase):
         self.assertEqual(copy["count"], "[length(parameters('privateDnsZoneIds'))]")
 
 
+class SupernetContainmentPolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.definition = snapshot_file(SUPERNET_POLICY_PATH)
+
+    def test_definition_parameters_and_metadata(self):
+        self.assertEqual(set(self.definition), {"displayName", "description", "mode", "metadata", "parameters", "policyRule"})
+        self.assertEqual(self.definition["mode"], "Indexed")
+        self.assertEqual(self.definition["metadata"], {"category": "Network"})
+        parameters = self.definition["parameters"]
+        self.assertEqual(set(parameters), {"approvedSupernet", "effect"})
+        approved = parameters["approvedSupernet"]
+        self.assertEqual(set(approved), {"type", "metadata"})
+        self.assertEqual(approved["type"], "String")
+        self.assertEqual(set(approved["metadata"]), {"displayName", "description"})
+        self.assertIn("CIDR", approved["metadata"]["displayName"])
+        self.assertIn("canonical CIDR", approved["metadata"]["description"])
+        self.assertIn("10.240.0.0/16", approved["metadata"]["description"])
+        effect = parameters["effect"]
+        self.assertEqual(set(effect), {"type", "allowedValues", "defaultValue", "metadata"})
+        self.assertEqual(effect["type"], "String")
+        self.assertEqual(effect["allowedValues"], ["Audit", "Deny", "Disabled"])
+        self.assertEqual(effect["defaultValue"], "Deny")
+
+    def test_rule_counts_every_prefix_and_only_matches_a_nonexempt_vnet_with_violations(self):
+        alias = "Microsoft.Network/virtualNetworks/addressSpace.addressPrefixes[*]"
+        rule = self.definition["policyRule"]
+        self.assertEqual(rule, {
+            "if": {"allOf": [
+                {"field": "type", "equals": "Microsoft.Network/virtualNetworks"},
+                {"field": "tags['ExcludeSupernetContainmentPolicy']", "notEquals": "true"},
+                {"count": {"field": alias, "where": {
+                    "value": f"[ipRangeContains(parameters('approvedSupernet'), current('{alias}'))]",
+                    "equals": False,
+                }}, "greater": 0},
+            ]},
+            "then": {"effect": "[parameters('effect')]"},
+        })
+        self.assertIs(rule["if"]["allOf"][2]["count"]["where"]["equals"], False)
+        self.assertIs(type(rule["if"]["allOf"][2]["greater"]), int)
+
+
 class SnapshotTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -221,7 +266,7 @@ class SnapshotTests(unittest.TestCase):
                               timeout=90, check=False)
 
     def test_validate_checked_in_snapshots(self):
-        for name in (PORTFOLIO, PORTFOLIO_DEV, IPAM):
+        for name in (PORTFOLIO, PORTFOLIO_DEV, PORTFOLIO_UAT, IPAM):
             with self.subTest(name=name):
                 snapshot = f"{name}.snapshot.json"
                 shutil.copyfile(ROOT / "tests" / snapshot, self.stamp / "configs" / snapshot)
@@ -229,7 +274,12 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_subscription_wrapper_owns_resource_group_and_same_spoke(self):
-        name = f"{PORTFOLIO}.sub"
+        for config, env in ((PORTFOLIO, "prd"), (PORTFOLIO_UAT, "uat")):
+            with self.subTest(config=config):
+                self.assert_subscription_wrapper(config, f"rg-coe-network-{env}-eus")
+
+    def assert_subscription_wrapper(self, config, resource_group):
+        name = f"{config}.sub"
         parameters = self.stamp / "configs" / f"{name}.bicepparam"
         date_modified, modified_by = "2026-01-01T00:00:00Z", "platform@example.org"
         with parameters.open("a", encoding="utf-8") as fixture:
@@ -239,8 +289,8 @@ class SnapshotTests(unittest.TestCase):
         snapshot = snapshot_file(self.stamp / "configs" / f"{name}.snapshot.json")
         self.assertEqual(snapshot["diagnostics"], [])
         rg, = resources(snapshot, guard.RG)
-        self.assertEqual(rg["name"], "rg-coe-network-prd-eus")
-        expected = snapshot_file(ROOT / "tests" / f"{PORTFOLIO}.snapshot.json")
+        self.assertEqual(rg["name"], resource_group)
+        expected = snapshot_file(ROOT / "tests" / f"{config}.snapshot.json")
         self.assertEqual(snapshot["outputs"]["spokeNetwork"], expected["outputs"]["spokeNetwork"])
         vnet, = resources(expected, guard.VNET)
         expected_tags = vnet["tags"] | {"DateModified": date_modified, "ModifiedBy": modified_by}
@@ -285,7 +335,7 @@ class SnapshotTests(unittest.TestCase):
     def test_spoke_resources_merge_default_provenance_tags(self):
         expected = {"Department Name", "CostCenter", "ApplicationName", "Environment", "Owner", "Maintainer",
                     "CreatedBy", "DateCreated", "DataClassification", "DeployedByRepo", "DateModified", "ModifiedBy"}
-        for name in (PORTFOLIO, PORTFOLIO_DEV, IPAM):
+        for name in (PORTFOLIO, PORTFOLIO_DEV, PORTFOLIO_UAT, IPAM):
             with self.subTest(name=name):
                 snap = snapshot_file(ROOT / "tests" / f"{name}.snapshot.json")
                 vnet, = resources(snap, guard.VNET)
@@ -296,17 +346,26 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(vnet["tags"]["ModifiedBy"], "github-oidc@example.org")
 
     def test_portfolio_subnet_layout_and_safety_controls(self):
-        for name, env, third_octet in ((PORTFOLIO, "prd", 0), (PORTFOLIO_DEV, "dev", 16)):
+        for name, env, third_octet in ((PORTFOLIO, "prd", 0), (PORTFOLIO_DEV, "dev", 16), (PORTFOLIO_UAT, "uat", 8)):
             with self.subTest(name=name):
                 self.assert_portfolio_layout(name, env, third_octet)
+
+    def test_uat_snapshot_uses_expected_tags_and_workload_network_contributor(self):
+        snapshot = snapshot_file(ROOT / "tests" / f"{PORTFOLIO_UAT}.snapshot.json")
+        vnet, = resources(snapshot, guard.VNET)
+        role, = resources(snapshot, "microsoft.authorization/roleassignments")
+        self.assertEqual(vnet["tags"]["Environment"], "Uat")
+        self.assertEqual(vnet["tags"]["Department Name"], "Platform Engineering")
+        self.assertEqual(role["properties"]["principalId"], "00000000-0000-0000-0000-000000000703")
 
     def assert_portfolio_layout(self, name, env, third_octet):
         snapshot = snapshot_file(ROOT / "tests" / f"{name}.snapshot.json")
         self.assertEqual(snapshot["diagnostics"], [])
         vnet, = resources(snapshot, guard.VNET)
         space = vnet["properties"]["addressSpace"]
-        supernet = ipaddress.ip_network(space["addressPrefixes"][0])
-        self.assertEqual(str(supernet), f"10.240.{third_octet}.0/21")
+        expected_prefix = f"10.240.{third_octet}.0/21"
+        self.assertEqual(space["addressPrefixes"], [expected_prefix])
+        supernet = ipaddress.ip_network(expected_prefix)
         self.assertIsNone(space["ipamPoolPrefixAllocations"])
         subnets = {s["name"].split("/")[-1]: s for s in resources(snapshot, guard.SUBNET)}
         expected = {"aca": ("0.0/23", "Microsoft.App/environments"), "pe": ("2.0/23", None),

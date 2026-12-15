@@ -15,16 +15,30 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-14 — Isolate mutable Container App releases in a dedicated Plane 2 Bicep stamp
+
+`examples/bicep-aca-app-release/` owns `Microsoft.App/containerApps` exclusively
+so Plane 1 infrastructure stacks can omit `containerApps` (`{}`) and retain full
+`denyWriteAndDelete` protection without `Microsoft.App/containerApps/write`
+exclusions. The stamp requires `<bound-registry>/<repo>@sha256:<64-hex>` digests,
+restricts `pilot` releases to `dev` in `Single` revision mode, resolves the
+dedicated server-side `Microsoft.Insights/components` connection string
+symbolically while keeping `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`
+hard-set to `'false'`, and fails closed in `guard_whatif.py` on deletes or
+non-Container-App changes.
+
 ### 2026-12-14 — Separate VNet containment, release-branch guard, and Plane 2 telemetry handoff
 
 The East US UAT portfolio uses `10.240.8.0/21`; Azure Policy checks explicit VNet
 prefix containment across `addressPrefixes[*]`, Azure RBAC controls deployment
 access, and IPAM or CI reservation checks prevent overlap. UAT/PRD applies
-require the validated `RELEASE_BRANCH` GitHub variable (default `main`), ACA
-Managed Environments expose an optional `infrastructureResourceGroupName`
-creation-time override while preserving `ME_<env-name>` defaults, and
-`bicep-ai-workload-stamp` exports non-secret `appInsightsName` and
-`appInsightsResourceId` outputs for separate Plane 2 Container App stacks.
+require the validated repository-scoped `RELEASE_BRANCH` GitHub variable
+(`main` default; align `uat-apply` and `prd-apply` environment deployment-branch
+rules whenever overriding `main`), ACA Managed Environments expose an optional
+`infrastructureResourceGroupName` creation-time override while preserving
+`ME_<env-name>` defaults, and `bicep-ai-workload-stamp` exports non-secret
+`appInsightsName` and `appInsightsResourceId` outputs for separate Plane 2
+Container App stacks.
 
 ### 2026-12-09 — Separate read-only Bicep preview from approved stack changes
 

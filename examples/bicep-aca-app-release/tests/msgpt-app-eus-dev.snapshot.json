@@ -1,0 +1,174 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-api-dev-eus",
+      "type": "Microsoft.App/containerApps",
+      "name": "ca-msgpt-api-dev-eus",
+      "apiVersion": "2026-01-01",
+      "location": "eastus",
+      "kind": "containerapps",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus": {}
+        }
+      },
+      "tags": {
+        "Department Name": "AI-CoE",
+        "CostCenter": "CC-1000",
+        "ApplicationName": "msgpt",
+        "Environment": "Dev",
+        "Owner": "owner@example.org",
+        "Maintainer": "maintainer@example.org",
+        "CreatedBy": "github-oidc@example.org",
+        "DateCreated": "2026-01-01",
+        "DataClassification": "Internal",
+        "DeployedByRepo": "example-org/azure-iac-starter",
+        "DateModified": "2026-01-01T00:00:00Z",
+        "ModifiedBy": "github-oidc@example.org",
+        "ReleaseLane": "release"
+      },
+      "properties": {
+        "environmentId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-ai-platform-dev-eus/providers/Microsoft.App/managedEnvironments/cae-coe-ai-platform-dev-eus",
+        "workloadProfileName": null,
+        "template": {
+          "containers": [
+            {
+              "name": "app",
+              "image": "crcoeaiplatformdeveus.azurecr.io/msgpt/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "resources": {
+                "cpu": 0.5,
+                "memory": "1Gi"
+              },
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/healthz",
+                    "port": 8080,
+                    "scheme": "HTTP"
+                  }
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/healthz",
+                    "port": 8080,
+                    "scheme": "HTTP"
+                  }
+                },
+                {
+                  "type": "Liveness",
+                  "httpGet": {
+                    "path": "/healthz",
+                    "port": 8080,
+                    "scheme": "HTTP"
+                  }
+                }
+              ],
+              "env": [
+                {
+                  "name": "APPLICATIONINSIGHTS_CONNECTION_STRING",
+                  "value": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-monitor-dev-eus/providers/Microsoft.Insights/components/appi-coe-msgpt-server-dev-eus', '2020-02-02').ConnectionString]"
+                },
+                {
+                  "name": "AI_GATEWAY_BASE_URL",
+                  "value": "https://gateway.example.org"
+                },
+                {
+                  "name": "APPLICATIONINSIGHTS_AUTHENTICATION_STRING",
+                  "value": "Authorization=AAD;ClientId=00000000-0000-0000-0000-000000000201"
+                },
+                {
+                  "name": "APP_GIT_SHA",
+                  "value": "0000000000000000000000000000000000000000"
+                },
+                {
+                  "name": "APP_IMAGE_DIGEST",
+                  "value": "crcoeaiplatformdeveus.azurecr.io/msgpt/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                {
+                  "name": "AZURE_CLIENT_ID",
+                  "value": "00000000-0000-0000-0000-000000000201"
+                },
+                {
+                  "name": "AZURE_FOUNDRY_ENDPOINT",
+                  "value": "https://foundry.example.org/api/projects/msgpt"
+                },
+                {
+                  "name": "AZURE_FOUNDRY_PROJECT_NAME",
+                  "value": "msgpt"
+                },
+                {
+                  "name": "OTEL_AGENT_ID",
+                  "value": "msgpt-api"
+                },
+                {
+                  "name": "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+                  "value": "false"
+                },
+                {
+                  "name": "OTEL_RESOURCE_ATTRIBUTES",
+                  "value": "gen_ai.agent.id=msgpt-api,deployment.environment=dev"
+                },
+                {
+                  "name": "OTEL_SERVICE_NAME",
+                  "value": "msgpt-api"
+                }
+              ]
+            }
+          ],
+          "terminationGracePeriodSeconds": null,
+          "initContainers": null,
+          "revisionSuffix": null,
+          "scale": {
+            "minReplicas": 1,
+            "maxReplicas": 3
+          },
+          "serviceBinds": null,
+          "volumes": null
+        },
+        "configuration": {
+          "activeRevisionsMode": "Single",
+          "dapr": null,
+          "identitySettings": null,
+          "ingress": {
+            "additionalPortMappings": null,
+            "allowInsecure": false,
+            "customDomains": null,
+            "corsPolicy": null,
+            "clientCertificateMode": "ignore",
+            "exposedPort": 0,
+            "external": false,
+            "ipSecurityRestrictions": null,
+            "targetPort": 8080,
+            "stickySessions": {
+              "affinity": "none"
+            },
+            "traffic": null,
+            "transport": "auto"
+          },
+          "service": null,
+          "maxInactiveRevisions": 0,
+          "registries": [
+            {
+              "server": "crcoeaiplatformdeveus.azurecr.io",
+              "identity": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-coe-msgpt-dev-eus"
+            }
+          ],
+          "secrets": [],
+          "runtime": null
+        }
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "otelAgentId": "msgpt-api",
+    "containerAppFqdn": "[reference('/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-api-dev-eus', '2026-01-01').configuration.ingress.fqdn]",
+    "containerAppName": "ca-msgpt-api-dev-eus",
+    "releaseLane": "release",
+    "containerAppResourceId": "/subscriptions/00000000-0000-0000-0000-000000000101/resourceGroups/rg-coe-msgpt-dev-eus/providers/Microsoft.App/containerApps/ca-msgpt-api-dev-eus",
+    "deployedImageDigest": "crcoeaiplatformdeveus.azurecr.io/msgpt/api@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

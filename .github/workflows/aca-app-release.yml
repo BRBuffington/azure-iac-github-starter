@@ -209,8 +209,9 @@ jobs:
                                 "--resource-group", e["RESOURCE_GROUP"], "--subscription", e["AZURE_SUBSCRIPTION"], "-o", "json"]))
           def healthy(app):
               return [dict(r["properties"], name=r["name"]) for r in az(app, "revision", "list")
-                      if r["properties"].get("active") and r["properties"].get("provisioningState") in {None, "Succeeded"}
-                      and r["properties"].get("healthState") in {"Healthy", "None"}]
+                      if r["properties"].get("active") and r["properties"].get("provisioningState") == "Provisioned"
+                      and r["properties"].get("healthState") in {"Healthy", "None"}
+                      and r["properties"].get("runningState") not in {"Degraded", "Failed"}]
           if not (name := e.get("ACA_RELEASE_APP")):
               changes = json.loads((t / "aca-release-whatif.json").read_text())["changes"]
               app_re = re.compile(re.escape(prefix) + r"([a-z][a-z0-9-]{0,31})", re.IGNORECASE)

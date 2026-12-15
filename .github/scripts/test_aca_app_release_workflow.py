@@ -286,7 +286,8 @@ class AcaAppReleaseContract(unittest.TestCase):
         revision = "example-app--release"
         flags = {"OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "false", "APP_GIT_SHA": SHA}
         container = {"image": DIGEST, "env": [{"name": k, "value": v} for k, v in flags.items()]}
-        props = {"active": True, "healthState": "Healthy", "template": {"containers": [container]}}
+        props = {"active": True, "provisioningState": "Provisioned", "healthState": "Healthy",
+                 "runningState": "Running", "template": {"containers": [container]}}
         program = python_body(self.step("Capture rollback before deployment or verify the deployed revision", self.apply_job))
 
         def fake_az(argv):
@@ -296,9 +297,17 @@ class AcaAppReleaseContract(unittest.TestCase):
 
         with patch.dict(os.environ, env, clear=True), patch.object(subprocess, "check_output", side_effect=fake_az), \
                 patch.object(time, "sleep"):
-            with self.assertRaises(SystemExit) as result:
-                exec(program, {})
-            self.assertEqual(result.exception.code, 0)
+            for health in ("Healthy", "None"):
+                with self.subTest(healthState=health), patch.dict(props, healthState=health):
+                    with self.assertRaises(SystemExit) as result:
+                        exec(program, {})
+                    self.assertEqual(result.exception.code, 0)
+            for field, value in (("provisioningState", "Provisioning"), ("provisioningState", "Failed"),
+                                 ("provisioningState", "Succeeded"), ("healthState", "Unhealthy"),
+                                 ("runningState", "Degraded"), ("runningState", "Failed")):
+                with self.subTest(field=field, value=value), patch.dict(props, {field: value}), \
+                        self.assertRaisesRegex(SystemExit, "reviewed digest"):
+                    exec(program, {})
             for index, value in ((0, "true"), (1, "b" * 40)):
                 with patch.dict(container["env"][index], {"value": value}), self.assertRaisesRegex(SystemExit, "reviewed digest"):
                     exec(program, {})
@@ -324,8 +333,10 @@ class AcaAppReleaseContract(unittest.TestCase):
             12: {"de0332946105b6f955f9057c1808ab26df0336eb019ff98ca31d7d89fce31dfe"},
             25: {"dfbf7c6d296335a0bb650a25e0c927bd10a237fe1eb1599bb5775bc76faba32b"},
         }
-        decisions = (ROOT / "DECISIONS.md").read_text(encoding="utf-8").split("\n### ", 2)[1]
-        self.assertTrue(decisions.startswith("2026-12-14 — Promote Plane 2"))
+        title = "Promote Plane 2 Container App releases by verified digest"
+        entries = (ROOT / "DECISIONS.md").read_text(encoding="utf-8").split("\n### ")[1:]
+        decisions = next((entry for entry in entries if entry.partition("\n")[0].partition(" — ")[2] == title), None)
+        self.assertIsNotNone(decisions, f"Missing decision heading: {title}")
         paths = {WORKFLOW.name: self.text, LINT.name: LINT.read_text(encoding="utf-8"),
                  "DECISIONS.md (new entry)": decisions, Path(__file__).name: Path(__file__).read_text(encoding="utf-8")}
         for path, text in paths.items():

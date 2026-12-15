@@ -15,6 +15,14 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-15 — Separate Foundry evaluation query connectivity from dataset access
+
+`examples/foundry-private-monitor-eval/` defaults to an Azure Monitor private endpoint
+with `Open` scope policies to avoid blocking out-of-scope Monitor traffic on shared
+DNS; an explicit mode instead allows two public HTTPS query hosts from the Foundry
+subnet. Neither mode changes public access flags on monitoring resources, so the
+managed **Create dataset > From traces** workflow has separate network prerequisites.
+
 ### 2026-12-14 — Promote Plane 2 Container App releases by verified digest
 
 `.github/workflows/aca-app-release.yml` separates synthetic `feat/* -> dev-pilot`

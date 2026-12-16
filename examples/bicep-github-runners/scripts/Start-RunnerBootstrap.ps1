@@ -96,9 +96,11 @@ function Assert-Inputs {
     foreach ($repo in @($cfg.selectedRepositories) + @($cfg.smokeRepository | Where-Object { $_ })) {
         if ($repo -notmatch '^(?!\.{1,2}$)[a-z0-9_.-]{1,100}$') { throw 'Expected a GitHub repository basename.' }
     }
-    foreach ($workflow in $cfg.selectedWorkflows) {
-        if ($workflow -notmatch "^$([regex]::Escape($cfg.organization))/[a-z0-9_.-]+/\.github/workflows/[a-z0-9_.-]+\.ya?ml@(?:refs/(?:heads|tags)/[^\s]+|[0-9a-f]{40})$") {
-            throw 'selectedWorkflows must belong to organization and pin a Git ref or commit.'
+    if ($sync) {
+        foreach ($workflow in $cfg.selectedWorkflows) {
+            if ($workflow -notmatch "^$([regex]::Escape($cfg.organization))/[a-z0-9_.-]+/\.github/workflows/[a-z0-9_.-]+\.ya?ml@(?:refs/(?:heads|tags)/[^\s]+|[0-9a-f]{40})$") {
+                throw 'selectedWorkflows must belong to organization and pin a Git ref or commit.'
+            }
         }
     }
     [int] $maximum = 0
@@ -157,12 +159,15 @@ function Invoke-RepositoryBootstrap {
         $rulesets = if ($null -ne $current) {
             foreach ($page in (Get-RepoObject "$path/rulesets?includes_parents=false&per_page=100" -Paginate)) { $page }
         }
-        if (@($rulesets | Where-Object { $_.name -eq 'protect-default-branch' }).Count -eq 0) {
+        $existingRuleset = @($rulesets | Where-Object { $_.name -eq 'protect-default-branch' })
+        if ($existingRuleset.Count -eq 0) {
             @{ Method = 'POST'; Path = "$path/rulesets"; Body = @{
                 name = 'protect-default-branch'; target = 'branch'; enforcement = 'active'
                 conditions = @{ ref_name = @{ include = @('~DEFAULT_BRANCH'); exclude = @() } }
                 rules = @(@{ type = 'deletion' }, @{ type = 'non_fast_forward' })
             } }
+        } elseif (@($existingRuleset | Where-Object { $_.enforcement -ne 'active' }).Count) {
+            throw "Existing ruleset 'protect-default-branch' on '$repo' is not active."
         }
     }
     foreach ($op in $operations) { Write-Host "  $($op.Method) $($op.Path) $($op.Body | ConvertTo-Json -Depth 8 -Compress)" }
@@ -210,7 +215,7 @@ if (Test-Path -LiteralPath $ConfigPath) {
     }
 }
 $savedOrg = $cfg.organization
-$savedTarget = "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)"
+$savedTarget = "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)|$($cfg.githubBusinessId)"
 $azure = $Phase -in 'All', 'AzureStack'
 $orgPhase = $Phase -in 'All', 'ResolveOrg', 'GitHubSync'
 $sync = $Phase -in 'All', 'GitHubSync'
@@ -228,7 +233,11 @@ if ($orgPhase) {
 }
 if ($azure) {
     Read-Fields subscriptionId, resourceGroupName, stackName, location, scope, approvedSupernet, hubFirewallResourceGroup, hubFirewallPolicyName, privateDnsResourceGroup
-    if ($savedTarget -ne '||||' -and $savedTarget -ne "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)") {
+    if ($Phase -eq 'AzureStack') {
+        Read-Fields githubBusinessId
+        if (-not $cfg.githubBusinessId) { throw 'githubBusinessId is required. Run -Phase ResolveOrg first.' }
+    }
+    if ($savedTarget -ne '|||||' -and $savedTarget -ne "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)|$($cfg.githubBusinessId)") {
         $cfg.effectiveParametersFile = ''; $cfg.gitHubId = ''
     }
     $pinned = $azure -and $cfg.effectiveParametersFile -and (Test-Path -LiteralPath $cfg.effectiveParametersFile -PathType Leaf)
@@ -239,10 +248,6 @@ if ($azure) {
         if ($cfg.createVNetAddressPrefix) { Read-Fields createRunnerSubnetPrefix, dnsServers, firewallNextHopIpAddress }
     }
     Assert-Required subscriptionId, resourceGroupName, stackName, location, scope
-    if ($Phase -eq 'AzureStack') {
-        Read-Fields githubBusinessId
-        if (-not $cfg.githubBusinessId) { throw 'githubBusinessId is required. Run -Phase ResolveOrg first.' }
-    }
 }
 if ($sync) {
     Read-Fields runnerGroupName, networkConfigurationName, runnerName, runnerSize, maximumRunners, selectedWorkflows

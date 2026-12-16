@@ -69,7 +69,7 @@ $cli = {
         'gh auth refresh *' { }
         'gh auth token *' { 'offline-fixture-credential' }
         'gh api * -X *' { break }
-        'gh api */rulesets?*' { '[[{"name":"protect-default-branch"}]]'; break }
+        'gh api */rulesets?*' { "[[{`"name`":`"protect-default-branch`",`"enforcement`":`"$($behavior.RulesetEnforcement)`"}]]"; break }
         'gh api */environments/*' { '{}'; break }
         'gh api * repos/*' {
             if ($behavior.Repo -eq 'missing') { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
@@ -105,15 +105,18 @@ $sync = {
     $result | ConvertTo-Json -Depth 10
 }
 $behavior = @{ Version = '2.100.0'; AcrAccess = 'Disabled'; Repo = 'missing'; Guarded = $true; NeedsLogin = $false; NeedsRefresh = $false }
+$behavior.RulesetEnforcement = 'active'
 $behavior.ExpectedToken = 'offline-fixture-credential'
 $behavior.PreviewParametersFile = $null
 $common = @{ ConfigPath = $inputs; CliInvoker = $cli; DeployStackInvoker = $deploy; SyncRunnerInvoker = $sync }
 $oldToken = $env:GH_TOKEN
 $oldFallbackToken = $env:GITHUB_TOKEN
 $oldImport = $env:RUNNER_BOOTSTRAP_IMPORT_ONLY
+$oldSyncImport = $env:SYNC_GH_RUNNER_IMPORT_ONLY
 $oldBicepPath = $env:AZURE_BICEP_USE_BINARY_FROM_PATH
 $env:GH_TOKEN = $null
 $env:GITHUB_TOKEN = $null
+$env:SYNC_GH_RUNNER_IMPORT_ONLY = $null
 $tests = 0
 try {
     # 1. Import without side effects; exercise parsers.
@@ -267,11 +270,14 @@ try {
     $null = & $wizard @common -Phase ResolveOrg -NonInteractive -AutoApprove
     Assert-Equal (Read-Fixture).githubBusinessId '1003' 'ResolveOrg refreshes the ID for an unchanged organization'
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like '* -X *').Count 0 'Do not write existing guardrails'
+    $behavior.RulesetEnforcement = 'disabled'
+    Assert-Throws '*not active*' { & $wizard @common -Phase ResolveOrg -NonInteractive -AutoApprove }
+    $behavior.RulesetEnforcement = 'active'
     $behavior.Repo = 'public'
     Assert-Throws '*non-private repository*' { & $wizard @common -Phase ResolveOrg -NonInteractive -AutoApprove }
     $behavior.Repo = 'forbidden'
     Assert-Throws '*could not read*' { & $wizard @common -Phase ResolveOrg -NonInteractive -AutoApprove }
-    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like '* -X *').Count 0 'Public/forbidden lookup causes no writes'
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like '* -X *').Count 0 'Guardrail failures cause no writes'
     $tests++
 
     # 10. A public ACR cannot trigger a smoke run; confirm controls dispatch.
@@ -357,8 +363,38 @@ try {
     }
     Assert-True ($firstFile -ne $secondFile) 'Different input file paths produce different parameter filenames'
     $tests++
+
+    # 15. Standalone ResolveOrg leaves old workflow selections for GitHubSync to update.
+    $saved | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $inputs
+    $resolved = & $wizard @common -Phase ResolveOrg -PreviewOnly -PromptReader {
+        param($Label)
+        if ($Label -like 'organization *') { 'example-replay-org' } else { '' }
+    }
+    $updated = Read-Fixture
+    Assert-Equal $resolved.Phase 'ResolveOrg' 'Standalone resolution succeeds with old workflows'
+    Assert-Equal $updated.githubBusinessId '1004' 'New organization ID saved'
+    Assert-Equal ($updated.selectedWorkflows -join ',') ($saved.selectedWorkflows -join ',') 'Old workflow selections remain'
+    $tests++
+
+    # 16. Changing only the business ID on a pinned AzureStack replay clears the handoff.
+    $saved | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $inputs
+    Assert-True (Test-Path -LiteralPath $saved.effectiveParametersFile -PathType Leaf) 'Replay starts with an existing pin'
+    $calls.Clear()
+    $choices.Clear()
+    $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+        param($Label)
+        $choices.Add($Label)
+        if ($Label -like 'githubBusinessId *') { '1005' } else { '' }
+    }
+    $updated = Read-Fixture
+    Assert-Equal "$($updated.effectiveParametersFile)|$($updated.gitHubId)" '|' 'Business ID change clears pin and Azure ID'
+    Assert-True ($choices -match '^existingSubnetResourceId ') 'Business ID change re-prompts for networking'
+    $base = (Get-Calls deploy).Options.ParametersFile -replace '\.sub\.bicepparam$', '.bicepparam'
+    Assert-True ((Get-Content -LiteralPath $base -Raw) -match "githubBusinessId: '1005'") 'Regenerated parameters use the new business ID'
+    $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport
+    $env:SYNC_GH_RUNNER_IMPORT_ONLY = $oldSyncImport
     $env:GH_TOKEN = $oldToken
     $env:GITHUB_TOKEN = $oldFallbackToken
     $env:AZURE_BICEP_USE_BINARY_FROM_PATH = $oldBicepPath

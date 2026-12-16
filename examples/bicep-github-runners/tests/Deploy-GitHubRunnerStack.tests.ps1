@@ -43,6 +43,7 @@ function Reset-Mocks {
     $global:stackJson='{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123","githubNetworkSettingsResourceId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-runners-eus/providers/GitHub.Network/networkSettings/network-settings"}}}}'
     $global:resourceGitHubId='github-id-from-resource'; $global:providerRegistrationState='Registered'; $global:blankNetworkCommand=''; $env:BICEP_BIN='bicep'
     $global:networkProbeError=''; $global:resourceGroupExists='true'
+    $global:compiledParams='{"parameters":{}}'
 }
 function az {
     $arguments = [string[]]$args
@@ -51,7 +52,8 @@ function az {
     $command = $arguments -join ' '
     switch -Regex ($command) {
         '^account set ' { return }
-        '^bicep (lint|build-params) ' { return }
+        '^bicep lint ' { return }
+        '^bicep build-params ' { return $global:compiledParams }
         '^provider show ' { return $global:providerRegistrationState }
         '^provider register ' { return }
         '^group exists ' { return $global:resourceGroupExists }
@@ -69,11 +71,13 @@ function az {
         }
         '^deployment (group|sub) what-if ' { return '{"changes":[]}' }
         '^stack (group|sub) create ' { return $stackJson }
+        '^identity federated-credential list ' { return $global:credentials }
+        '^identity federated-credential delete ' { return }
         '^resource show ' { return $resourceGitHubId }
         default { throw "Unexpected Azure CLI command: $command" }
     }
 }
-function bicep { $global:bicepCalls.Add([string[]]$args); $global:LASTEXITCODE=0 }
+function bicep { $global:bicepCalls.Add([string[]]$args); $global:LASTEXITCODE=0; if ($args[0] -eq 'build-params') { return $global:compiledParams } }
 function python {
     $invocation = [string[]]$args
     if ($invocation[0] -like '*_guard_branch.py') {
@@ -155,6 +159,28 @@ try {
     foreach ($expected in @('--action-on-unmanage','detachAll','--deny-settings-mode','denyDelete','--deny-settings-apply-to-child-scopes','--yes')) {
         Assert-True ($create -contains $expected) "Stack create must include $expected"
     }
+    Assert-True (-not (Get-Call '^identity ')) 'No credential reconciliation without workflowOidc'
+    $oidc = @{ githubOrganization = 'example-org'; repositories = @('current'); createApplyManagedIdentity = $false }
+    $global:compiledParams = @{ parameters = @{ environmentName = @{ value = 'dev' }; workflowOidc = @{ value = $oidc } } } | ConvertTo-Json -Depth 6
+    $stack = $global:stackJson | ConvertFrom-Json -AsHashtable
+    $stack.outputs.runnerStamp.value.planManagedIdentityResourceId = "/subscriptions/$subscriptionId/resourceGroups/rg-runners-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-plan"
+    $global:stackJson = $stack | ConvertTo-Json -Depth 6
+    $global:credentials = '[{"name":"gh-123456789abcd","subject":"repo:example-org/current:environment:dev"},{"name":"gh-0123456789abc","subject":"repo:example-org/current:environment:uat"},{"name":"gh-custom-manual","subject":"unrelated"}]'
+    $azCalls.Clear()
+    $result = & $scriptPath @base -Apply -DenySettingsMode denyDelete
+    Assert-Equal $result.planManagedIdentityResourceId $stack.outputs.runnerStamp.value.planManagedIdentityResourceId 'Handoff retains Plan resource ID'
+    Assert-ContainsPair (Get-Call '^stack group create ') '--deny-settings-excluded-actions' `
+        'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete' 'Permit only FIC delete through the inherited stack deny'
+    Assert-True ((Get-CallIndex '^identity federated-credential list ') -gt (Get-CallIndex '^stack group create ')) 'Reconcile only after stack create'
+    $deletes = @($azCalls | Where-Object { $_[0] -eq 'identity' -and $_[2] -eq 'delete' })
+    Assert-True ($deletes.Count -eq 1 -and $deletes[0] -contains 'gh-0123456789abc') 'Prune only stale generated names; preserve gh-custom-manual'
+    $global:providerRegistrationState = 'NotRegistered'
+    $global:compiledParams = $global:compiledParams -replace '("createApplyManagedIdentity":\s*)false', '${1}true'
+    $azCalls.Clear()
+    Assert-Throws -Pattern '*requires -ConfirmApplyEnvironmentProtected*' -Action { & $scriptPath @base -Apply -DenySettingsMode denyDelete }
+    Assert-True (-not (Get-Call '^stack |^provider register ')) 'No Azure mutation without reviewer confirmation'
+    $result = & $scriptPath @base -Apply -DenySettingsMode denyDelete -ConfirmApplyEnvironmentProtected
+    Assert-True $result.applied 'Confirmed Apply UAMI deployment succeeds'
     Reset-Mocks
     $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
     $resourceApplied = & $scriptPath @base -Apply -DenySettingsMode denyDelete -NetworkSettingsName 'network-settings'

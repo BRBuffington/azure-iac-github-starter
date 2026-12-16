@@ -85,6 +85,23 @@ type AcaJobRunnerSpec = {
 }
 @export()
 @sealed()
+type WorkflowOidcSpec = {
+  @description('GitHub organization login owning the federated repositories.')
+  @minLength(1)
+  githubOrganization: string
+  @description('Private repository basenames (1–4).')
+  @minLength(1)
+  @maxLength(4)
+  repositories: string[]
+  @description('Single target GitHub environment tier to federate (<tier> for Plan and <tier>-apply for Apply; defaults to environmentName).')
+  targetEnvironment: ('dev' | 'uat' | 'prd')?
+  @description('Provision the Apply UAMI in Bicep (true by default; set false when reusing an existing Entra App Registration for Apply).')
+  createApplyManagedIdentity: bool?
+  planManagedIdentityName: string?
+  applyManagedIdentityName: string?
+}
+@export()
+@sealed()
 type RunnerStampOutputs = {
   runnerMode: 'apnHosted' | 'acaJob'
   runnerVnetResourceId: string
@@ -93,6 +110,12 @@ type RunnerStampOutputs = {
   githubNetworkSettingsId: string
   runnerManagedIdentityResourceId: string
   runnerManagedIdentityPrincipalId: string
+  planManagedIdentityResourceId: string
+  planManagedIdentityClientId: string
+  planManagedIdentityPrincipalId: string
+  applyManagedIdentityResourceId: string
+  applyManagedIdentityClientId: string
+  applyManagedIdentityPrincipalId: string
   containerAppsEnvironmentResourceId: string
   containerAppsJobResourceId: string
 }

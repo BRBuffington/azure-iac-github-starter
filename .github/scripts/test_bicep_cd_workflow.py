@@ -203,6 +203,18 @@ class BicepCdContract(unittest.TestCase):
         audit_if = "${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' }}"
         login_if = "${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' && vars.AZURE_POSTURE_CLIENT_ID != '' }}"
         self.assertLess(steps.index(create), steps.index(login))
+        self.assertEqual(create["with"]["deny-settings-excluded-actions"], "${{ env.DENY_EXCLUSIONS }}")
+        prune = steps[steps.index(create) + 1]
+        self.assertEqual(steps.index(prune) + 1, steps.index(login))
+        self.assertIn("env.RUNNER_PLAN_SUBJECTS != ''", prune["if"])
+        self.assertIn('re.fullmatch(r"gh-[a-z0-9]{13}", name)', prune["run"])
+        lint = next(s for s in steps if s.get("name") == "Lint template and compile parameters")
+        env = dict(self.preview["env"], STACK_ROOT="examples/bicep-github-runners", TEMPLATE_FILE="", PARAM_FILE="")
+        with patch.dict(os.environ, env), patch("subprocess.run"), patch("subprocess.check_output") as az:
+            for flag in (True, False):
+                az.return_value = json.dumps({"parameters": {"workflowOidc": {"value": {"createApplyManagedIdentity": flag}}}})
+                with self.assertRaisesRegex(SystemExit, "required reviewers" if flag else "^0$"):
+                    exec(python_body(lint), {})
         self.assertLess(steps.index(login), steps.index(audit))
         self.assertEqual(login["if"], login_if)
         self.assertEqual(audit["if"], audit_if)

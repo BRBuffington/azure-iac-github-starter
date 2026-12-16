@@ -249,6 +249,33 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(resources['microsoft.resources/resourcegroups']['id'], RUNNER_RG)
                 self.assertEqual(snapshot['outputs'], baseline['outputs'])
 
+    def test_workflow_oidc_creates_distinct_plan_and_apply_uamis(self):
+        def verify(name, repos, plan_only=False):
+            extra = ", targetEnvironment: 'dev', createApplyManagedIdentity: false" if plan_only else ''
+            oidc = f"\nparam workflowOidc = {{ githubOrganization: 'example-org', repositories: [{repos}]{extra} }}\n"
+            self.variant(APN, name, lambda s: s + oidc)
+            self.assert_snapshot_ok(self.snapshot(name, 'Overwrite'))
+            stamp, _ = self.load(name)
+            resources = stamp['predictedResources']
+            names = {'id-coe-runners-plan-prd-eus': 'dev' if plan_only else 'prd'}
+            if not plan_only:
+                names['id-coe-runners-apply-prd-eus'] = 'prd-apply'
+            self.assertEqual({r['name'] for r in resources if r['type'].endswith('/userAssignedIdentities')}, names.keys())
+            credentials = {r['id']: r['properties']['subject'] for r in resources
+                           if r['type'].endswith('/federatedIdentityCredentials')}
+            self.assertEqual(len(credentials), 2 * len(names))
+            for cred_id, subject in credentials.items():
+                parent, _, name = cred_id.rsplit('/', 3)[1:]
+                self.assertTrue(name.startswith('gh-'))
+                self.assertIn(subject, {f'repo:example-org/example-{repo}:environment:{names[parent]}' for repo in ('a', 'b')})
+            if plan_only:
+                for key in ('applyManagedIdentityResourceId', 'applyManagedIdentityClientId'):
+                    self.assertIn(f"'{key}', ''", stamp['outputs']['runnerStamp'])
+            return credentials
+
+        self.assertEqual(verify('oidc-ab', "'example-a', 'example-b'"), verify('oidc-ba', "'example-b', 'example-a'"))
+        verify('oidc-plan', "'example-a', 'example-b'", plan_only=True)
+
     def test_apn_uses_existing_subnet_and_retains_provider_tag(self):
         snapshot, resources = self.load(APN, baseline=True)
         self.assertEqual(set(resources), {'github.network/networksettings', 'microsoft.authorization/locks'})

@@ -7,6 +7,7 @@ import {
   CreatedRunnerVnetSpec
   GovernanceTags
   RunnerStampOutputs
+  WorkflowOidcSpec
 } from './types.bicep'
 import { cafResourceName, resolveRegionShort } from './functions.bicep'
 
@@ -24,6 +25,7 @@ param carveRunnerSubnet CarvedRunnerSubnetSpec?
 param createRunnerVnet CreatedRunnerVnetSpec?
 param apnHosted ApnHostedRunnerSpec?
 param acaJob AcaJobRunnerSpec?
+param workflowOidc WorkflowOidcSpec?
 param enableStatefulDeleteLocks bool = environmentName == 'prd'
 var businessId = apnHosted.?githubBusinessId ?? ''
 var existingEnvironmentId = acaJob.?existingManagedEnvironmentResourceId ?? ''
@@ -230,6 +232,81 @@ module runnerUami 'br/public:avm/res/managed-identity/user-assigned-identity:0.6
     enableTelemetry: false
   }
 }
+func invalidGithubSegment(value string) bool =>
+  empty(value) || contains(value, '/') || contains(value, ',') || !empty(filter(
+    range(0, length(value)),
+    i => empty(trim(substring(value, i, 1)))
+  ))
+
+@sealed()
+type WorkflowCredential = {
+  issuer: string
+  audiences: string[]
+  name: string
+  subject: string
+}
+
+func workflowCredentials(org string, repositories string[], envName string) WorkflowCredential[] =>
+  map(repositories, repo => {
+    issuer: 'https://token.actions.githubusercontent.com'
+    audiences: ['api://AzureADTokenExchange']
+    name: 'gh-${uniqueString(toLower(org), toLower(repo), envName)}'
+    subject: 'repo:${org}/${repo}:environment:${envName}'
+  })
+
+var oidcOrg = workflowOidc.?githubOrganization ?? ''
+var oidcRepos = workflowOidc.?repositories ?? []
+var oidcTier = workflowOidc.?targetEnvironment ?? environmentName
+var createApplyOidc = (workflowOidc != null) && (workflowOidc.?createApplyManagedIdentity ?? true)
+var repoKeys = map(oidcRepos, repo => toLower(repo))
+var planUamiName = workflowOidc.?planManagedIdentityName ?? cafResourceName(
+  'id',
+  orgPrefix,
+  '${workloadName}-plan',
+  environmentName,
+  regionShort
+)
+var applyUamiName = workflowOidc.?applyManagedIdentityName ?? cafResourceName(
+  'id',
+  orgPrefix,
+  '${workloadName}-apply',
+  environmentName,
+  regionShort
+)
+var identityNames = map(
+  concat([planUamiName], createApplyOidc ? [applyUamiName] : [], isApnMode ? [] : [uamiName]),
+  name => toLower(name)
+)
+var validRepositories = length(union(repoKeys, [])) == length(repoKeys) && empty(filter(
+  oidcRepos,
+  repo => invalidGithubSegment(repo) || contains(['.', '..'], repo)
+))
+var deployWorkflowOidc = workflowOidc != null && (!invalidGithubSegment(oidcOrg) && validRepositories && length(union(
+    identityNames,
+    []
+  )) == length(identityNames)
+  ? true
+  : fail('workflowOidc requires a GitHub organization, unique repository basenames, and distinct identity names.'))
+
+module planOidcUami 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = if (deployWorkflowOidc) {
+  params: {
+    name: planUamiName
+    location: location
+    tags: tags
+    enableTelemetry: false
+    federatedIdentityCredentials: workflowCredentials(oidcOrg, oidcRepos, oidcTier)
+  }
+}
+module applyOidcUami 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = if (deployWorkflowOidc && createApplyOidc) {
+  params: {
+    name: applyUamiName
+    location: location
+    tags: tags
+    enableTelemetry: false
+    federatedIdentityCredentials: workflowCredentials(oidcOrg, oidcRepos, '${oidcTier}-apply')
+  }
+}
+
 var rawAcrId = acaJob.?containerRegistryResourceId ?? ''
 var acr = split(rawAcrId, '/')
 var hasAcr = !isApnMode && !empty(rawAcrId)
@@ -362,6 +439,12 @@ output runnerStamp RunnerStampOutputs = {
   githubNetworkSettingsId: isApnMode ? (networkSettings.?outputs.githubId ?? '') : ''
   runnerManagedIdentityResourceId: isApnMode ? '' : uamiId
   runnerManagedIdentityPrincipalId: isApnMode ? '' : (runnerUami.?outputs.principalId ?? '')
+  planManagedIdentityResourceId: planOidcUami.?outputs.resourceId ?? ''
+  planManagedIdentityClientId: planOidcUami.?outputs.clientId ?? ''
+  planManagedIdentityPrincipalId: planOidcUami.?outputs.principalId ?? ''
+  applyManagedIdentityResourceId: applyOidcUami.?outputs.resourceId ?? ''
+  applyManagedIdentityClientId: applyOidcUami.?outputs.clientId ?? ''
+  applyManagedIdentityPrincipalId: applyOidcUami.?outputs.principalId ?? ''
   containerAppsEnvironmentResourceId: environmentId
   containerAppsJobResourceId: deployJob ? (runnerJob.?outputs.resourceId ?? '') : ''
 }

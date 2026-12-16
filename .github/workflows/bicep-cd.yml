@@ -281,12 +281,34 @@ jobs:
         shell: bash
         run: az bicep install --version v0.49.2
 
-      - name: Lint template and compile parameters
+      - &compile
+        name: Lint template and compile parameters
         shell: bash
         run: |
-          az bicep lint --file "$TEMPLATE_FILE"
-          az bicep lint --file "$PARAM_FILE"
-          az bicep build-params --file "$PARAM_FILE" --stdout >/dev/null
+          python3 - <<'PY'
+          import json, os, subprocess
+
+          env = os.environ
+          for key in ("TEMPLATE_FILE", "PARAM_FILE"):
+              subprocess.run(["az", "bicep", "lint", "--file", env[key]], check=True)
+          raw = subprocess.check_output(["az", "bicep", "build-params", "--file", env["PARAM_FILE"], "--stdout", "-o", "json"])
+          params = json.loads(json.loads(raw).get("parametersJson", raw))["parameters"]
+          oidc = params.get("workflowOidc", {}).get("value") if env["STACK_ROOT"] == "examples/bicep-github-runners" else None
+          if oidc is None:
+              raise SystemExit(0)
+          if oidc.get("createApplyManagedIdentity") is not False:
+              raise SystemExit("Apply OIDC UAMI federation requires Start-RunnerBootstrap.ps1 to verify <tier>-apply required reviewers; omit workflowOidc or set createApplyManagedIdentity: false in bicep-cd.yml.")
+          if env["VALIDATION_LEVEL"] != "Provider":
+              raise SystemExit(0)
+          tier = oidc.get("targetEnvironment") or params["environmentName"]["value"]
+          subjects = [f'repo:{oidc["githubOrganization"]}/{repo}:environment:{tier}' for repo in oidc["repositories"]]
+          with open(env["GITHUB_ENV"], "a", encoding="utf-8") as out:
+              print("RUNNER_PLAN_SUBJECTS=" + json.dumps(subjects), file=out)
+              action = "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete"
+              actions = [s.strip() for s in env["DENY_EXCLUSIONS"].split(",") if s.strip()]
+              if env["DENY_MODE"] != "none" and action.lower() not in {s.lower() for s in actions}:
+                  print("DENY_EXCLUSIONS=" + ",".join([*actions, action]), file=out)
+          PY
 
       - name: Azure login (read-only OIDC)
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -450,6 +472,7 @@ jobs:
       - *validate_inputs
       - *check_identity
       - *install_bicep
+      - *compile
 
       - name: Azure login (deployment OIDC)
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -478,7 +501,7 @@ jobs:
           action-on-unmanage-resourcegroups: detach
           deny-settings-mode: ${{ inputs.deny_settings_mode }}
           deny-settings-apply-to-child-scopes: ${{ inputs.deny_settings_mode != 'none' }}
-          deny-settings-excluded-actions: ${{ inputs.deny_settings_excluded_actions }}
+          deny-settings-excluded-actions: ${{ env.DENY_EXCLUSIONS }}
 
       - name: Create or update deployment stack
         uses: azure/bicep-deploy@c66bb161da87636b24a64aa8e0a427645d846c57 # v2
@@ -496,7 +519,36 @@ jobs:
           action-on-unmanage-resourcegroups: detach
           deny-settings-mode: ${{ inputs.deny_settings_mode }}
           deny-settings-apply-to-child-scopes: ${{ inputs.deny_settings_mode != 'none' }}
-          deny-settings-excluded-actions: ${{ inputs.deny_settings_excluded_actions }}
+          deny-settings-excluded-actions: ${{ env.DENY_EXCLUSIONS }}
+
+      - name: Reconcile stale runner workflow OIDC credentials
+        if: ${{ inputs.stack_root == 'examples/bicep-github-runners' && env.RUNNER_PLAN_SUBJECTS != '' }}
+        shell: bash
+        env:
+          AZURE_SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, subprocess
+
+          def az_json(*args):
+              return json.loads(subprocess.check_output(["az", *args, "-o", "json"]))
+
+          env = os.environ
+          sub, rg = env["AZURE_SUBSCRIPTION"], env["RESOURCE_GROUP"]
+          scope = ["sub", "show"] if env["SCOPE"] == "subscription" else ["group", "show", "-g", rg]
+          stack = az_json("stack", *scope, "--name", env["STACK_NAME"], "--subscription", sub)
+          rid = stack["outputs"]["runnerStamp"]["value"]["planManagedIdentityResourceId"]
+          prefix = f"/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.ManagedIdentity/userAssignedIdentities/"
+          identity = re.fullmatch(re.escape(prefix) + r"([a-z0-9_-]+)", rid, re.I)
+          if not identity:
+              raise SystemExit("Invalid Plan identity ID.")
+          expected = set(json.loads(env["RUNNER_PLAN_SUBJECTS"]))
+          owner = ["--subscription", sub, "-g", rg, "--identity-name", identity[1]]
+          for credential in az_json("identity", "federated-credential", "list", *owner):
+              name = credential["name"]
+              if re.fullmatch(r"gh-[a-z0-9]{13}", name) and credential["subject"] not in expected:
+                  subprocess.run(["az", "identity", "federated-credential", "delete", *owner, "--name", name, "--yes"], check=True)
+          PY
 
       - name: Azure login (read-only post-apply posture OIDC)
         if: ${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' && vars.AZURE_POSTURE_CLIENT_ID != '' }}

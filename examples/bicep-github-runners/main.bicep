@@ -7,6 +7,7 @@ import {
   CreatedRunnerVnetSpec
   GovernanceTags
   RunnerStampOutputs
+  WorkflowOidcSpec
 } from './types.bicep'
 import { cafResourceName, resolveRegionShort } from './functions.bicep'
 param location string = deployment().location
@@ -23,6 +24,7 @@ param carveRunnerSubnet CarvedRunnerSubnetSpec?
 param createRunnerVnet CreatedRunnerVnetSpec?
 param apnHosted ApnHostedRunnerSpec?
 param acaJob AcaJobRunnerSpec?
+param workflowOidc WorkflowOidcSpec?
 param enableStatefulDeleteLocks bool = environmentName == 'prd'
 param budgetContactEmails string[] = []
 @minValue(1)
@@ -71,6 +73,7 @@ module runners './resources.bicep' = {
     createRunnerVnet: createRunnerVnet
     apnHosted: apnHosted
     acaJob: acaJob
+    workflowOidc: workflowOidc
     enableStatefulDeleteLocks: enableStatefulDeleteLocks
   }
 }

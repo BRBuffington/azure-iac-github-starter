@@ -32,6 +32,12 @@
       "githubNetworkSettingsId": "",
       "runnerManagedIdentityResourceId": "",
       "runnerManagedIdentityPrincipalId": "",
+      "planManagedIdentityResourceId": "",
+      "planManagedIdentityClientId": "",
+      "planManagedIdentityPrincipalId": "",
+      "applyManagedIdentityResourceId": "",
+      "applyManagedIdentityClientId": "",
+      "applyManagedIdentityPrincipalId": "",
       "containerAppsEnvironmentResourceId": "",
       "containerAppsJobResourceId": ""
     }

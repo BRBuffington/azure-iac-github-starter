@@ -1,0 +1,414 @@
+#Requires -Version 7.0
+[CmdletBinding()]
+param(
+    [ValidateSet('Interactive', 'All', 'ResolveOrg', 'AzureStack', 'GitHubSync', 'SmokeVerify')]
+    [string] $Phase = 'Interactive',
+    [string] $ConfigPath = '',
+    [switch] $NonInteractive, [switch] $AutoApprove, [switch] $PreviewOnly, [switch] $BootstrapRepositories,
+    [scriptblock] $DeployStackInvoker,
+    [scriptblock] $SyncRunnerInvoker = { param($Options) (& (Join-Path $PSScriptRoot 'Sync-GitHubPrivateRunner.ps1') @Options | Out-String) | ConvertFrom-Json },
+    [scriptblock] $CliInvoker, [scriptblock] $PromptReader, [scriptblock] $ConfirmInvoker
+)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Write-StageBanner($Number, $Title) { Write-Host "`nSTAGE $Number/5 — $Title" }
+function Read-DefaultPrompt($Name, $Default) {
+    $hint = "$Name [$($Default -join ', ')]"
+    $reply = if ($PromptReader) { & $PromptReader $hint } else { Read-Host $hint }
+    if ([string]::IsNullOrWhiteSpace($reply)) { return ,$Default }
+    if ($Default -is [array]) { return ,@(($reply -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+    if ($Default -is [bool]) {
+        switch ($reply.Trim()) {
+            { $_ -in 'true', 'yes', 'y', '1' } { return $true }
+            { $_ -in 'false', 'no', 'n', '0' } { return $false }
+            default { throw 'Expected y/n or true/false.' }
+        }
+    }
+    return $reply.Trim()
+}
+function Read-Fields([string[]] $Names) {
+    if (-not $NonInteractive) { foreach ($name in $Names) { $cfg[$name] = Read-DefaultPrompt $name $cfg[$name] } }
+}
+function Confirm-Action($Title, $Message) {
+    if ($PreviewOnly) { return $false }
+    if ($AutoApprove) { return $true }
+    if ($ConfirmInvoker) { return [bool](& $ConfirmInvoker $Title $Message) }
+    if ($NonInteractive) { return $false }
+    return $Host.UI.PromptForChoice($Title, $Message, @('&Yes', '&No'), 1) -eq 0
+}
+function Invoke-BootstrapCli {
+    param([string] $Tool, [string[]] $Arguments, [string] $Body, [switch] $AllowFailure)
+    if ($CliInvoker) { $result = & $CliInvoker $Tool $Arguments $Body }
+    else {
+        if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) { throw "$Tool is required for this phase." }
+        $PSNativeCommandUseErrorActionPreference = $false
+        $ErrorActionPreference = 'Continue'
+        $output = if ($Arguments[0] -eq 'login' -or ($Arguments[0] -eq 'auth' -and $Arguments[1] -eq 'refresh')) { & $Tool @Arguments | Out-Host }
+        elseif ($Body) { $Body | & $Tool @Arguments 2>&1 }
+        else { & $Tool @Arguments 2>&1 }
+        $result = @{ ExitCode = $LASTEXITCODE; Output = ($output -join "`n").Trim() }
+    }
+    if ($result.ExitCode -ne 0 -and -not $AllowFailure) {
+        throw "$Tool $($Arguments[0]) failed (exit $($result.ExitCode)). Check CLI access and permissions."
+    }
+    return $result
+}
+function Invoke-SyncRunner($Options) {
+    $raw = & $SyncRunnerInvoker $Options; if ($raw -is [string] -or $raw -is [object[]]) { return ($raw -join "`n") | ConvertFrom-Json }; return $raw
+}
+function Save-Inputs {
+    $cfg | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ConfigPath -Encoding utf8
+}
+function Assert-Required([string[]] $Names) {
+    foreach ($name in $Names) {
+        if ($null -eq $cfg[$name] -or ($cfg[$name] -is [array] -and -not $cfg[$name].Length) -or
+            ($cfg[$name] -is [string] -and -not $cfg[$name].Trim())) {
+            throw "$name is required for $Phase."
+        }
+    }
+}
+function Assert-Inputs {
+    $patterns = @{
+        organization = '^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$'
+        subscriptionId = "^$guidPattern$"; githubBusinessId = '^[0-9]+$'; scope = '^(sub|rg)$'; runnerMode = '^apnHosted$'
+        stackName = '^[a-z0-9][a-z0-9_.-]{0,63}$'; location = '^[a-z][a-z0-9]{0,63}$'
+        resourceGroupName = '^[a-z0-9_][a-z0-9_.()-]{0,89}(?<!\.)$'; existingSubnetResourceId = $subnetPattern
+        smokeAcrName = '^[a-z0-9]{5,50}$'; smokeWorkflowFile = '^[a-z0-9_.-]+\.ya?ml$'
+        gitHubId = '^[a-z0-9_-]+$'; runnerSize = '^[a-z0-9][a-z0-9_-]*$'
+        runnerGroupName = '^(?!Default$)[a-z0-9_.-]{1,64}$'; runnerName = '^[a-z0-9_.-]{1,64}$'
+        networkConfigurationName = '^[a-z0-9_.-]{1,100}$'
+    }
+    foreach ($name in 'existingVNetResourceGroupName', 'hubFirewallResourceGroup', 'privateDnsResourceGroup') { $patterns[$name] = $patterns.resourceGroupName }
+    foreach ($name in 'existingVNetName', 'existingSubnetName', 'hubFirewallPolicyName', 'privateDnsZoneName') { $patterns[$name] = '^[a-z0-9_][a-z0-9_.-]*$' }
+    foreach ($name in $patterns.Keys) {
+        if ($cfg[$name] -and $cfg[$name] -notmatch $patterns[$name]) { throw "Invalid $name." }
+    }
+    foreach ($name in 'approvedSupernet', 'createVNetAddressPrefix', 'createRunnerSubnetPrefix', 'firewallNextHopIpAddress', 'dnsServers') {
+        foreach ($value in @($cfg[$name])) {
+            if (-not $value -and $name -ne 'dnsServers') { continue }
+            $suffix = if ($name -in 'firewallNextHopIpAddress', 'dnsServers') { '' } else { '/(?:[0-9]|[12][0-9]|3[0-2])' }
+            if ($value -notmatch "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$suffix$") {
+                throw "Invalid IPv4 address or prefix in $name."
+            }
+        }
+    }
+    foreach ($repo in @($cfg.selectedRepositories) + @($cfg.smokeRepository | Where-Object { $_ })) {
+        if ($repo -notmatch '^(?!\.{1,2}$)[a-z0-9_.-]{1,100}$') { throw 'Expected a GitHub repository basename.' }
+    }
+    if ($sync) {
+        foreach ($workflow in $cfg.selectedWorkflows) {
+            if ($workflow -notmatch "^$([regex]::Escape($cfg.organization))/[a-z0-9_.-]+/\.github/workflows/[a-z0-9_.-]+\.ya?ml@(?:refs/(?:heads|tags)/[^\s]+|[0-9a-f]{40})$") {
+                throw 'selectedWorkflows must belong to organization and pin a Git ref or commit.'
+            }
+        }
+    }
+    [int] $maximum = 0
+    if (-not [int]::TryParse([string]$cfg.maximumRunners, [ref]$maximum) -or $maximum -notin (1..500)) { throw 'maximumRunners must be 1–500.' }
+    $cfg.maximumRunners = $maximum
+}
+
+function New-BootstrapParameters($Variant, [string[]] $NetworkParameters) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $targetHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($cfg.subscriptionId.ToLowerInvariant())|$($cfg.resourceGroupName.ToLowerInvariant())|$ConfigPath"))).Replace('-', '').Substring(0, 8).ToLowerInvariant() } finally { $sha.Dispose() }
+    $stem = "bootstrap-$($cfg.stackName)-$targetHash-$Variant"
+    $envName = if ($rgParts) { $rgParts.env } else { 'prd' }
+    $envTag = @{ dev = 'Dev'; uat = 'Uat'; prd = 'Prod' }[$envName]
+    $common = @(
+        "using '../resources.bicep'", "extends './common.bicepparam'", '',
+        "import { exampleGovernanceTags } from '../functions.bicep'",
+        "param location = '$($cfg.location)'", "param environmentName = '$envName'",
+        "param governanceTags = union(exampleGovernanceTags, { Environment: '$envTag' })",
+        "param runnerMode = 'apnHosted'", "param apnHosted = { githubBusinessId: '$($cfg.githubBusinessId)' }"
+    )
+    if ($rgParts) {
+        $common += "param orgPrefix = '$($rgParts.org)'", "param workloadName = '$($rgParts.workload)'",
+            "param locationShortOverride = '$($rgParts.region)'"
+    }
+    [IO.File]::WriteAllText((Join-Path $configDirectory "$stem.bicepparam"), (($common + $NetworkParameters) -join "`n") + "`n")
+    $sub = "using '../main.bicep'", "extends './$stem.bicepparam'", '',
+        '#disable-next-line no-unused-imports', "import { exampleGovernanceTags } from '../functions.bicep'"
+    [IO.File]::WriteAllText((Join-Path $configDirectory "$stem.sub.bicepparam"), ($sub -join "`n") + "`n")
+    $suffix = if ($cfg.scope -eq 'sub') { '.sub' } else { '' }
+    return Join-Path $configDirectory "$stem$suffix.bicepparam"
+}
+function Get-RepoObject($Path, [switch] $Paginate) {
+    $argsList = @('api', '--hostname', 'github.com', $Path)
+    if ($Paginate) { $argsList += '--paginate', '--slurp' }
+    $response = Invoke-BootstrapCli gh $argsList -AllowFailure
+    if ($response.ExitCode -eq 0) { return ConvertFrom-Json -InputObject $response.Output -AsHashtable -NoEnumerate }
+    if ($response.Output -match '\(HTTP 404\)') { return $null }
+    throw "GitHub could not read '$Path'. Check repository permissions."
+}
+function Invoke-RepositoryBootstrap {
+    $operations = foreach ($repo in ($cfg.selectedRepositories | Sort-Object -Unique)) {
+        $path = "repos/$($cfg.organization)/$repo"
+        $current = Get-RepoObject $path
+        if ($null -eq $current) {
+            @{ Method = 'POST'; Path = "orgs/$($cfg.organization)/repos"; Body = @{ name = $repo; private = $true; auto_init = $true } }
+        } elseif ($current['visibility'] -ne 'private') { throw "Refusing to bootstrap non-private repository '$repo'." }
+        if ($null -eq $current -or $current['delete_branch_on_merge'] -ne $true) {
+            @{ Method = 'PATCH'; Path = $path; Body = @{ delete_branch_on_merge = $true } }
+        }
+        foreach ($environment in 'dev', 'uat', 'prd') {
+            $endpoint = "$path/environments/$environment"
+            if ($null -eq $current -or $null -eq (Get-RepoObject $endpoint)) {
+                @{ Method = 'PUT'; Path = $endpoint; Body = @{} }
+            }
+        }
+        $rulesets = if ($null -ne $current) {
+            foreach ($page in (Get-RepoObject "$path/rulesets?includes_parents=false&per_page=100" -Paginate)) { $page }
+        }
+        $existingRuleset = @($rulesets | Where-Object { $_.name -eq 'protect-default-branch' })
+        if ($existingRuleset.Count -eq 0) {
+            @{ Method = 'POST'; Path = "$path/rulesets"; Body = @{
+                name = 'protect-default-branch'; target = 'branch'; enforcement = 'active'
+                conditions = @{ ref_name = @{ include = @('~DEFAULT_BRANCH'); exclude = @() } }
+                rules = @(@{ type = 'deletion' }, @{ type = 'non_fast_forward' })
+            } }
+        } elseif (@($existingRuleset | Where-Object { $_.enforcement -ne 'active' }).Count) {
+            throw "Existing ruleset 'protect-default-branch' on '$repo' is not active."
+        }
+    }
+    foreach ($op in $operations) { Write-Host "  $($op.Method) $($op.Path) $($op.Body | ConvertTo-Json -Depth 8 -Compress)" }
+    if (-not $operations -or -not (Confirm-Action 'Confirm repository guardrails' 'Apply the repository changes listed above?')) {
+        $script:pendingRepositories = $operations -and @($operations | Where-Object { $_.Method -eq 'POST' -and $_.Path -like 'orgs/*/repos' }).Count -gt 0
+        return $false
+    }
+    foreach ($op in $operations) {
+        $null = Invoke-BootstrapCli gh @('api', '--hostname', 'github.com', '-X', $op.Method, $op.Path, '--input', '-') ($op.Body | ConvertTo-Json -Depth 8 -Compress)
+    }
+    return $true
+}
+
+if ($env:RUNNER_BOOTSTRAP_IMPORT_ONLY -eq 'true') { return }
+$configDirectory = (Resolve-Path (Join-Path $PSScriptRoot '../configs')).Path
+$ConfigPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+    $(if ($ConfigPath) { $ConfigPath } else { Join-Path $configDirectory 'runner-bootstrap.inputs.json' }))
+$guidPattern = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+$subnetPattern = "^/subscriptions/($guidPattern)/resourceGroups/([a-z0-9_.()-]+)/providers/Microsoft\.Network/virtualNetworks/([a-z0-9_.-]+)/subnets/([a-z0-9_.-]+)$"
+$cfg = @{
+    stackName = 'runners-apn-eus-prd'; location = 'eastus'; scope = 'sub'; runnerMode = 'apnHosted'
+    privateDnsZoneName = 'privatelink.azurecr.io'; runnerSize = '2-core'; maximumRunners = 10
+    bootstrapRepositories = $false; selectedRepositories = @(); selectedWorkflows = @(); dnsServers = @()
+}
+foreach ($key in ('organization githubBusinessId subscriptionId resourceGroupName approvedSupernet existingVNetResourceGroupName existingVNetName existingSubnetName existingSubnetResourceId createVNetAddressPrefix createRunnerSubnetPrefix firewallNextHopIpAddress hubFirewallResourceGroup hubFirewallPolicyName privateDnsResourceGroup runnerGroupName networkConfigurationName runnerName smokeRepository smokeWorkflowFile smokeAcrName gitHubId effectiveParametersFile runnerVnetResourceId runnerSubnetResourceId runnerGroupId networkConfigurationId hostedRunnerId' -split ' ')) { $cfg[$key] = '' }
+
+Write-StageBanner 1 'Check Tooling, Sign-In & Bootstrap Configuration'
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git is required.' }
+if ($Phase -eq 'Interactive') {
+    if ($NonInteractive) { throw 'Select an explicit -Phase with -NonInteractive.' }
+    $phases = @{ '1' = 'All'; '2' = 'ResolveOrg'; '3' = 'AzureStack'; '4' = 'GitHubSync'; '5' = 'SmokeVerify' }
+    $choice = Read-DefaultPrompt '1 All | 2 ResolveOrg | 3 AzureStack | 4 GitHubSync | 5 SmokeVerify' '1'
+    $Phase = $phases[$choice] ?? $(throw 'Choose a phase from 1 to 5.')
+}
+if (Test-Path -LiteralPath $ConfigPath) {
+    $saved = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
+    if ($saved -isnot [System.Collections.IDictionary]) { throw 'Inputs must be a non-secret JSON object.' }
+    foreach ($key in $saved.Keys) {
+        $value = $saved[$key]
+        if (-not $cfg.ContainsKey($key) -or ($cfg[$key] -is [array] -and ($value -isnot [array] -or @($value | Where-Object { $_ -isnot [string] }).Count)) -or
+            ($cfg[$key] -is [bool] -and $value -isnot [bool]) -or ($cfg[$key] -isnot [array] -and $cfg[$key] -isnot [bool] -and $null -ne $value -and $value -isnot [string] -and $value -isnot [ValueType])) {
+            throw 'Inputs contain an unknown field or an unsupported value type. Use only documented non-secret values.'
+        }
+        if ($null -ne $value) { $cfg[$key] = if ($cfg[$key] -is [string]) { ([string]$value).Trim() } elseif ($cfg[$key] -is [array]) { ,$value } else { $value } }
+    }
+}
+$savedOrg = $cfg.organization
+$savedTarget = "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)|$($cfg.githubBusinessId)"
+$azure = $Phase -in 'All', 'AzureStack'
+$orgPhase = $Phase -in 'All', 'ResolveOrg', 'GitHubSync'
+$sync = $Phase -in 'All', 'GitHubSync'
+$smoke = $Phase -in 'All', 'SmokeVerify'
+if ($orgPhase -or $Phase -eq 'SmokeVerify') { Read-Fields organization }
+if ($savedOrg -and $cfg.organization -ne $savedOrg) {
+    $cfg.githubBusinessId = ''
+    $cfg.gitHubId = ''
+    $cfg.effectiveParametersFile = ''
+}
+if ($orgPhase) {
+    if ($BootstrapRepositories) { $cfg.bootstrapRepositories = $true } else { Read-Fields bootstrapRepositories }
+    if ($sync -or $cfg.bootstrapRepositories) { Read-Fields selectedRepositories }
+    Assert-Required organization
+}
+if ($azure) {
+    Read-Fields subscriptionId, resourceGroupName, stackName, location, scope, approvedSupernet, hubFirewallResourceGroup, hubFirewallPolicyName, privateDnsResourceGroup
+    if ($Phase -eq 'AzureStack') {
+        Read-Fields githubBusinessId
+        if (-not $cfg.githubBusinessId) { throw 'githubBusinessId is required. Run -Phase ResolveOrg first.' }
+    }
+    if ($savedTarget -ne '|||||' -and $savedTarget -ne "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)|$($cfg.githubBusinessId)") {
+        $cfg.effectiveParametersFile = ''; $cfg.gitHubId = ''
+    }
+    $pinned = $azure -and $cfg.effectiveParametersFile -and (Test-Path -LiteralPath $cfg.effectiveParametersFile -PathType Leaf)
+    if ($cfg.privateDnsResourceGroup) { Read-Fields privateDnsZoneName }
+    if (-not $pinned) {
+        Read-Fields existingSubnetResourceId, createVNetAddressPrefix
+        if (-not $cfg.existingSubnetResourceId) { Read-Fields existingVNetName, existingVNetResourceGroupName, existingSubnetName }
+        if ($cfg.createVNetAddressPrefix) { Read-Fields createRunnerSubnetPrefix, dnsServers, firewallNextHopIpAddress }
+    }
+    Assert-Required subscriptionId, resourceGroupName, stackName, location, scope
+}
+if ($sync) {
+    Read-Fields runnerGroupName, networkConfigurationName, runnerName, runnerSize, maximumRunners, selectedWorkflows
+    if ($Phase -eq 'GitHubSync') { Read-Fields gitHubId; Assert-Required gitHubId }
+    Assert-Required runnerGroupName, networkConfigurationName, runnerName, runnerSize, selectedWorkflows
+}
+if ($smoke) {
+    Read-Fields smokeAcrName
+    if ($cfg.smokeAcrName) { Read-Fields smokeRepository, smokeWorkflowFile }
+    if ($cfg.smokeAcrName -and ($cfg.smokeRepository -or $cfg.smokeWorkflowFile)) { Assert-Required organization, smokeRepository, smokeWorkflowFile }
+}
+if ($sync -or ($orgPhase -and $cfg.bootstrapRepositories)) { Assert-Required selectedRepositories }
+Assert-Inputs
+if (-not $NonInteractive) {
+    Save-Inputs
+    Write-Host ".\scripts\Start-RunnerBootstrap.ps1 -Phase $Phase -ConfigPath '$($ConfigPath.Replace("'", "''"))'"
+}
+if ($azure -or $Phase -eq 'SmokeVerify' -or ($smoke -and $cfg.smokeAcrName)) {
+    $version = (Invoke-BootstrapCli az @('version', '-o', 'json')).Output | ConvertFrom-Json -AsHashtable
+    if ($version['azure-cli'] -notmatch '^(\d+\.\d+\.\d+)$' -or [version]$Matches[1] -lt [version]'2.76.0') { throw 'Azure CLI 2.76.0 or newer is required.' }
+    if ((Invoke-BootstrapCli az @('account', 'show', '-o', 'none') -AllowFailure).ExitCode -ne 0) {
+        if ($NonInteractive) { throw 'Azure CLI sign-in is required.' }
+        $tenantId = Read-DefaultPrompt 'Tenant ID' ''
+        if ($tenantId -notmatch "^$guidPattern$") { throw 'Invalid Tenant ID GUID.' }
+        $null = Invoke-BootstrapCli az @('login', '--use-device-code', '--tenant', $tenantId, '-o', 'none')
+    }
+}
+$oldGhToken = $env:GH_TOKEN
+$applied = $false
+$script:pendingRepositories = $false
+$effective = $cfg.effectiveParametersFile
+try {
+    if ($orgPhase -or $smoke) {
+        if ($orgPhase -and $cfg.bootstrapRepositories) {
+            $status = Invoke-BootstrapCli gh @('auth', 'status', '--hostname', 'github.com') -AllowFailure
+            if ($status.ExitCode -ne 0) {
+                Write-Warning 'Repository bootstrap needs GitHub CLI access with admin:org, repo and workflow permissions.'
+                if (-not $NonInteractive -and (Confirm-Action 'Refresh GitHub access' 'Request GitHub CLI repository bootstrap scopes?')) {
+                    $null = Invoke-BootstrapCli gh @('auth', 'refresh', '-h', 'github.com', '-s', 'admin:org,repo,workflow')
+                }
+            }
+        }
+        if (-not $env:GH_TOKEN) {
+            $env:GH_TOKEN = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { (Invoke-BootstrapCli gh @('auth', 'token', '--hostname', 'github.com')).Output }
+            if (-not $env:GH_TOKEN) { throw 'GitHub CLI did not return credentials. Sign in or set GH_TOKEN.' }
+        }
+    }
+    Write-StageBanner 2 'Resolve GitHub Organization ID & Optional Hub Firewall Pre-Check'
+    if ($orgPhase -and ($Phase -eq 'ResolveOrg' -or -not $cfg.githubBusinessId)) {
+        $oldBusinessId = $cfg.githubBusinessId
+        $cfg.githubBusinessId = [string](Invoke-SyncRunner @{ Mode = 'ResolveOrg'; Organization = $cfg.organization }).githubBusinessId
+        if ($cfg.githubBusinessId -notmatch '^[0-9]+$') { throw 'GitHub organization ID did not resolve to a numeric value.' }
+        if ($oldBusinessId -and $cfg.githubBusinessId -ne $oldBusinessId) {
+            $cfg.effectiveParametersFile = ''; $cfg.gitHubId = ''
+            $effective = ''; $pinned = $false
+        }
+        Save-Inputs
+    }
+    $subscription = @(if ($cfg.subscriptionId) { '--subscription', $cfg.subscriptionId })
+    if ($azure -and $cfg.hubFirewallResourceGroup -and $cfg.hubFirewallPolicyName) {
+        $rules = Invoke-BootstrapCli az (@('network', 'firewall', 'policy', 'rule-collection-group', 'list', '-g', $cfg.hubFirewallResourceGroup, '--policy-name', $cfg.hubFirewallPolicyName, '--query', "[].ruleCollections[?action.type=='Allow'].rules[]", '-o', 'json') + $subscription) -AllowFailure
+        if ($rules.ExitCode -eq 0 -and @($rules.Output | ConvertFrom-Json | Where-Object terminateTls -EQ $false).Count) { Write-Host '[OK] An allow rule has TLS termination disabled; verify its destinations.' }
+        else { Write-Host '[WARN] No allow rule with TLS termination disabled was verified.' }
+    }
+    Write-StageBanner 3 'Guarded Azure Runner Stack Preview & Confirmed Apply'
+    if ($azure) {
+        $deploy = @{ SubscriptionId = $cfg.subscriptionId; ResourceGroupName = $cfg.resourceGroupName; StackName = $cfg.stackName
+            Location = $cfg.location; Scope = $cfg.scope; RunnerMode = $cfg.runnerMode; ApprovedSupernet = $cfg.approvedSupernet }
+        $fallback = ''
+        if ($pinned) {
+            if ($cfg.effectiveParametersFile.EndsWith('.sub.bicepparam', [StringComparison]::OrdinalIgnoreCase) -ne ($cfg.scope -eq 'sub')) { throw 'Pinned parameter file does not match scope.' }
+            $deploy.ParametersFile = $cfg.effectiveParametersFile
+            $deploy.AllowOwnedVNet = [bool]$cfg.runnerVnetResourceId
+        } else {
+            $rgParts = if ($cfg.resourceGroupName.ToLowerInvariant() -match '^rg-(?<org>[a-z0-9-]+)-(?<workload>[a-z0-9-]+)-(?<env>dev|uat|prd)-(?<region>[a-z0-9]+)$') { $Matches }
+            if ($cfg.scope -eq 'sub' -and -not $rgParts) { throw 'Subscription scope requires rg-<prefix>-<workload>-<dev|uat|prd>-<region>.' }
+            if ($cfg.createVNetAddressPrefix) { Assert-Required createRunnerSubnetPrefix, approvedSupernet }
+            $id = $cfg.existingSubnetResourceId
+            if ($id -or $cfg.existingVNetName) {
+                $networkRg = $cfg.existingVNetResourceGroupName; $vnet = $cfg.existingVNetName; $subnet = $cfg.existingSubnetName
+                if ($id -match $subnetPattern) {
+                    if ($Matches[1] -ne $cfg.subscriptionId) { throw 'Existing subnet must be in subscriptionId.' }
+                    $networkRg = $Matches[2]; $vnet = $Matches[3]; $subnet = $Matches[4]
+                }
+                if (-not $networkRg) { $networkRg = $cfg.resourceGroupName }
+                if (-not $subnet) { $subnet = 'snet-runners-prd' }
+                if (-not $id) { $id = "/subscriptions/$($cfg.subscriptionId)/resourceGroups/$networkRg/providers/Microsoft.Network/virtualNetworks/$vnet/subnets/$subnet" }
+                $deploy.ExistingVNetResourceGroupName = $networkRg; $deploy.ExistingVNetName = $vnet; $deploy.ExistingSubnetName = $subnet
+                $deploy.ParametersFile = New-BootstrapParameters existing "param runnerSubnetResourceId = '$id'"
+            }
+            if ($cfg.createVNetAddressPrefix) {
+                $network = @('param createRunnerVnet = {', "  vnetAddressPrefix: '$($cfg.createVNetAddressPrefix)'", "  runnerSubnetPrefix: '$($cfg.createRunnerSubnetPrefix)'")
+                if ($cfg.dnsServers.Count) { $network += @('  dnsServers: [') + @($cfg.dnsServers | ForEach-Object { "    '$_'" }) + '  ]' }
+                if ($cfg.firewallNextHopIpAddress) { $network += "  firewallNextHopIpAddress: '$($cfg.firewallNextHopIpAddress)'" }
+                $fallback = New-BootstrapParameters vnet ($network + '}')
+                if ($deploy.ContainsKey('ParametersFile')) { $deploy.FallbackCreateVNetParametersFile = $fallback }
+                else { $deploy.ParametersFile = $fallback; $deploy.AllowOwnedVNet = $true }
+            }
+            if (-not $deploy.ContainsKey('ParametersFile')) { throw 'Provide an existing subnet or createVNetAddressPrefix.' }
+        }
+        $invokeStack = $DeployStackInvoker ?? { param($Options) & (Join-Path $PSScriptRoot 'Deploy-GitHubRunnerStack.ps1') @Options }
+        $preview = & $invokeStack $deploy
+        $effective = $preview.effectiveParametersFile
+        Write-Host "effectiveParametersFile=$effective; whatIfGuarded=$($preview.whatIfGuarded)"
+        if (-not $preview.whatIfGuarded -or -not $effective) { throw 'Azure what-if did not return a guarded parameter selection.' }
+        if (Confirm-Action 'Confirm Azure Deployment Stack' "Apply Deployment Stack '$($cfg.stackName)' with denyDelete protection?") {
+            if ($fallback -and $deploy.ContainsKey('FallbackCreateVNetParametersFile') -and $effective -eq $fallback) {
+                $deploy.AllowOwnedVNet = $true
+                foreach ($name in 'ExistingVNetResourceGroupName', 'ExistingVNetName', 'ExistingSubnetName') { $deploy.Remove($name) }
+            }
+            $deploy.Remove('FallbackCreateVNetParametersFile')
+            $deploy.ParametersFile = $effective; $deploy.Apply = $true; $deploy.DenySettingsMode = 'denyDelete'
+            $apply = & $invokeStack $deploy
+            foreach ($name in 'gitHubId', 'effectiveParametersFile', 'runnerVnetResourceId', 'runnerSubnetResourceId') { $cfg[$name] = $apply.$name }
+            Save-Inputs
+            $applied = $true
+            if ($cfg.runnerVnetResourceId) { Write-Host "VNet peerings (provisioning states): $((Invoke-BootstrapCli az @('network', 'vnet', 'show', '--ids', $cfg.runnerVnetResourceId, '--query', 'virtualNetworkPeerings[].provisioningState', '-o', 'tsv') -AllowFailure).Output)" }
+            if ($cfg.privateDnsResourceGroup -and $cfg.privateDnsZoneName) { Write-Host "Private DNS VNet links: $((Invoke-BootstrapCli az (@('network', 'private-dns', 'link', 'vnet', 'list', '-g', $cfg.privateDnsResourceGroup, '-z', $cfg.privateDnsZoneName, '--query', '[].virtualNetwork.id', '-o', 'tsv') + $subscription) -AllowFailure).Output)" }
+        } elseif ($Phase -eq 'All' -and (-not $pinned -or $effective -ne $cfg.effectiveParametersFile)) {
+            $cfg.gitHubId = ''
+        }
+    }
+    Write-StageBanner 4 'Optional Repository Guardrails & GitHub Runner Group Sync'
+    if ($orgPhase -and $cfg.bootstrapRepositories -and (Invoke-RepositoryBootstrap)) { $applied = $true }
+    if ($sync -and $script:pendingRepositories) { Write-Warning 'Runner sync deferred until pending private repositories are created.' }
+    elseif ($sync -and -not $cfg.gitHubId) { Write-Warning 'Runner sync requires gitHubId from an approved Azure deployment; run GitHubSync once available.' }
+    elseif ($sync) {
+        $options = @{ Mode = 'Ensure'; NetworkSettingsId = $cfg.gitHubId }
+        foreach ($name in 'runnerMode', 'organization', 'runnerGroupName', 'selectedRepositories', 'selectedWorkflows', 'networkConfigurationName', 'runnerName', 'runnerSize', 'maximumRunners') { $options[$name] = $cfg[$name] }
+        $preview = Invoke-SyncRunner $options
+        foreach ($action in $preview.plannedActions) { Write-Host "  $action" }
+        if (Confirm-Action 'Confirm runner group sync' 'Apply the GitHub runner changes listed above?') {
+            $options.Apply = $true
+            $result = Invoke-SyncRunner $options
+            foreach ($name in 'runnerGroupId', 'networkConfigurationId', 'hostedRunnerId') { $cfg[$name] = $result.$name }
+            Save-Inputs
+            $applied = $true
+        }
+    }
+    Write-StageBanner 5 'Optional Private ACR Smoke Check & Closing Summary'
+    if ($smoke -and $cfg.smokeAcrName) {
+        $access = (Invoke-BootstrapCli az (@('acr', 'show', '--name', $cfg.smokeAcrName, '--query', 'publicNetworkAccess', '-o', 'tsv') + $subscription)).Output
+        if ($access -ne 'Disabled') { throw 'Smoke dispatch requires ACR publicNetworkAccess to be Disabled.' }
+        if ($cfg.smokeRepository -and (Confirm-Action 'Confirm smoke workflow' 'Dispatch the private ACR smoke workflow on main?')) {
+            $repo = "github.com/$($cfg.organization)/$($cfg.smokeRepository)"
+            $null = Invoke-BootstrapCli gh @('workflow', 'run', $cfg.smokeWorkflowFile, '--repo', $repo, '--ref', 'main')
+            Write-Host "Dispatched. Find the run with: gh run list --repo $repo --workflow $($cfg.smokeWorkflowFile) --branch main; then gh run watch <run-id> --repo $repo"
+            $applied = $true
+        }
+    }
+    $summary = [pscustomobject][ordered]@{
+        Phase = $Phase; Mode = $(if ($applied) { 'Applied' } else { 'PreviewOnly' })
+        Organization = "$($cfg.organization) (githubBusinessId=$($cfg.githubBusinessId))"
+        'Azure Stack' = "$($cfg.stackName) ($($cfg.scope), effectiveParametersFile=$effective)"
+        'Azure GitHubId Tag' = $(if ($cfg.gitHubId) { $cfg.gitHubId } else { '(pending Azure apply)' })
+        'Runner VNet / Subnet' = $(if ($cfg.runnerSubnetResourceId) { $cfg.runnerSubnetResourceId } else { '(pending Azure apply)' })
+        'GitHub Runner Group' = "$($cfg.runnerGroupName) (groupId=$($cfg.runnerGroupId), networkConfigId=$($cfg.networkConfigurationId), runnerId=$($cfg.hostedRunnerId))"
+        'Saved Inputs File' = $ConfigPath
+    }
+    Write-Host '--- BEGIN PRIVATE RUNNER BOOTSTRAP SUMMARY ---'
+    foreach ($field in $summary.PSObject.Properties) { Write-Host ('{0,-21} : {1}' -f $field.Name, $field.Value) }
+    Write-Host '--- END PRIVATE RUNNER BOOTSTRAP SUMMARY ---'
+    $summary
+} finally { $env:GH_TOKEN = $oldGhToken }

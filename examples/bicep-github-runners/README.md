@@ -39,6 +39,24 @@ The runner identity and private network are privileged surfaces. Never run untru
 
 ## Guarded Azure deployment toolchain
 
+For GitHub-hosted Azure Private Networking (`apnHosted`), start the interactive wizard from this example directory:
+
+```powershell
+.\scripts\Start-RunnerBootstrap.ps1
+```
+
+Choose `All` or run the `ResolveOrg`, `AzureStack`, `GitHubSync`, and `SmokeVerify` phases separately when different admins own them. The wizard saves non-secret inputs and verified IDs in ignored `configs/runner-bootstrap.inputs.json` and prints a replay command; add `-PreviewOnly` (and `-NonInteractive` in automation) for dry-run validation. It uses `GH_TOKEN`, `GITHUB_TOKEN`, or the GitHub CLI credential in memory. Do not put credentials in the JSON file.
+
+The wizard renders ignored `configs/bootstrap-*.bicepparam` files for both scopes and runs a guarded Azure `what-if` before prompting for confirmation. For subscription scope, use `rg-<prefix>-<workload>-<dev|uat|prd>-<region>`; use `rg` for a pre-created resource group. Supply an existing subnet ID (or VNet and subnet names) and/or approved CIDRs for a dedicated VNet fallback.
+
+Confirming the Day-0 prompt (or passing `-AutoApprove` without `-PreviewOnly`) invokes [`scripts/Deploy-GitHubRunnerStack.ps1`](scripts/Deploy-GitHubRunnerStack.ps1) with `-Apply -DenySettingsMode denyDelete`, records `tags.GitHubId`, `effectiveParametersFile`, and network outputs in `configs/runner-bootstrap.inputs.json` to pin later replays, and hands `gitHubId` directly to Stage 4 (`Sync-GitHubPrivateRunner.ps1`).
+
+Teams that skip local Day-0 apply can pass `-PreviewOnly` and promote the generated **existing-subnet** parameters through [Bicep CD](../../.github/workflows/bicep-cd.yml), then supply the verified `gitHubId` to `-Phase GitHubSync`. Because `configs/bootstrap-*.bicepparam` is gitignored locally, copy the selected file into your private deployment repository under a tracked name that does not start with `bootstrap-`. For `-Scope sub`, copy and track both the `.sub.bicepparam` wrapper and the base `.bicepparam` it extends, and update the wrapper's `extends` path to match the renamed base file.
+
+The default workflow also supports Day-2 updates on an existing subnet, but its runner guard rejects dedicated VNet (`createRunnerVnet`) changes. For dedicated VNets on both Day 0 and Day 2, use `Start-RunnerBootstrap.ps1` (which opts in for the dedicated VNet) or `Deploy-GitHubRunnerStack.ps1 -AllowOwnedVNet`; to deploy through Bicep CD instead, add `--allow-owned-vnet` (plus `--owned-rg-id "/subscriptions/<subId>/resourceGroups/<rgName>"` at resource-group scope) to the runner guard step in your private copy of `bicep-cd.yml`.
+
+Repository guardrails are opt-in (`-BootstrapRepositories`) and only target selected private repositories. When the wizard saves its inputs, it records the `bootstrapRepositories` setting in `configs/runner-bootstrap.inputs.json` for replay. GitHub changes and smoke dispatch require confirmation or `-AutoApprove`; `-PreviewOnly` suppresses them regardless. Smoke dispatch requires an existing workflow on `main` and an ACR with public network access disabled.
+
 This toolchain requires Azure CLI 2.76.0 or newer. Carving or resizing a subnet prefix and creating or modifying a dedicated VNet require an explicit `--approved-supernet` / `-ApprovedSupernet` CIDR boundary; existing-subnet deployments without prefix changes do not require it. To allow changes to a dedicated VNet in the named runner RG, pass `--allow-owned-vnet` or `-AllowOwnedVNet`.
 
 [`scripts/deploy-stack.sh`](scripts/deploy-stack.sh) is the Bash entrypoint. It is dry-run by default, lints the selected Bicep root, compiles the parameter file, runs a full-payload `what-if`, and pipes the preview to `guard_whatif.py`. Apply mode requires an explicit deny mode and creates a Deployment Stack with `detachAll` unmanage behavior.
@@ -75,7 +93,7 @@ For APN, pass the verified post-deploy `GitHubId` as `NetworkSettingsId`. For AC
 
 ## Validate and deploy
 
-CI installs Bicep CLI 0.49.2, formats and compiles all runner templates and parameter files, checks `bash -n scripts/deploy-stack.sh`, runs both PowerShell 7 contract suites, and validates the checked-in offline snapshots. It does not authenticate or deploy.
+CI installs Bicep CLI 0.49.2, formats and compiles the runner stamp, checks `bash -n scripts/deploy-stack.sh`, runs three PowerShell 7 contract suites (including four generated parameter compiles), and validates the checked-in offline snapshots. It does not authenticate or deploy.
 
 Before go-live, separately verify positive and negative scheduling, image pull by digest, App and Vault access, private DNS and egress, job cleanup and scale-to-zero, APN tag retention after redeploy, and least-privilege Plan/Apply authorization. Offline validation cannot exercise those service interactions.
 

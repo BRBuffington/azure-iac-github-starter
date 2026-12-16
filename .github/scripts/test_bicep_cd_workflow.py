@@ -203,6 +203,12 @@ class BicepCdContract(unittest.TestCase):
         audit_if = "${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' }}"
         login_if = "${{ vars.BICEP_POST_DEPLOY_POSTURE_AUDIT == 'true' && vars.AZURE_POSTURE_CLIENT_ID != '' }}"
         self.assertLess(steps.index(create), steps.index(login))
+        self.assertEqual(create["with"]["deny-settings-excluded-actions"], "${{ env.DENY_EXCLUSIONS }}")
+        prune = steps[steps.index(create) + 1]
+        self.assertEqual(steps.index(prune) + 1, steps.index(login))
+        self.assertEqual(prune["if"], "${{ inputs.stack_root == 'examples/bicep-github-runners' }}")
+        self.assertIn('re.fullmatch(r"gh-[a-z0-9]{13}", name) and credential["subject"] not in expected', prune["run"])
+        python_body(prune)
         self.assertLess(steps.index(login), steps.index(audit))
         self.assertEqual(login["if"], login_if)
         self.assertEqual(audit["if"], audit_if)

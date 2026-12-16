@@ -70,7 +70,7 @@ function Remove-StaleWorkflowCredentials($Outputs, $Oidc, [string] $TargetEnv) {
         $expectedSubjects = $Oidc['repositories'] | ForEach-Object { "repo:$($Oidc['githubOrganization'])/${_}:environment:$envName" }
         $credentials = ConvertFrom-Json -InputObject ((Invoke-AzureCli identity federated-credential list @identityArgs --output json) -join "`n") -AsHashtable -NoEnumerate
         if ($credentials -isnot [array]) { throw "Expected a federated credential list for the $tier managed identity." }
-        foreach ($cred in $credentials | Where-Object { $_['name'] -like 'gh-*' -and $_['subject'] -cnotin $expectedSubjects }) {
+        foreach ($cred in $credentials | Where-Object { $_['name'] -cmatch '^gh-[a-z0-9]{13}$' -and $_['subject'] -cnotin $expectedSubjects }) {
             $null = Invoke-AzureCli identity federated-credential delete @identityArgs --name $cred['name'] --yes
         }
     }

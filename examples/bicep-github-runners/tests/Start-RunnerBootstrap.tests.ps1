@@ -62,6 +62,7 @@ $cli = {
         'az version *' { "{`"azure-cli`":`"$($behavior.Version)`"}" }
         'az account show --query tenantId *' { $tenant; break }
         'az account show *' { if ($behavior.NeedsLogin) { $exitCode = 1 } }
+        'az account set *' { }
         'az login *' { }
         'az ad app federated-credential list *' { $behavior['AppCredentials'] ?? '[]' }
         'az ad app federated-credential *' { }
@@ -77,13 +78,13 @@ $cli = {
         'gh api * users/release-reviewer' { '{"id":42,"type":"User"}'; break }
         'gh api */rulesets?*' { "[[{`"name`":`"protect-default-branch`",`"enforcement`":`"$($behavior.RulesetEnforcement)`"}]]"; break }
         'gh api */deployment-branch-policies*' { if ($text -like '*--slurp') { '[{"branch_policies":[]}]' } else { '{"branch_policies":[]}' }; break }
-        'gh api */branches/main' { '{}'; break }
+        'gh api */branches/*/protection' { $exitCode = 1; 'gh: Not Found (HTTP 404)'; break }
         'gh api */rules/branches/*' { '[]'; break }
         'gh api */environments/*' { $behavior['Environment'] ?? '{}'; break }
         'gh api * repos/*' {
             if ($behavior.Repo -eq 'missing') { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
             elseif ($behavior.Repo -eq 'forbidden') { $exitCode = 1; 'gh: Forbidden (HTTP 403)' }
-            else { "{`"visibility`":`"$($behavior.Repo)`",`"delete_branch_on_merge`":true}" }
+            else { @{ visibility = $behavior.Repo; delete_branch_on_merge = $true; default_branch = 'trunk' } | ConvertTo-Json }
         }
         'gh workflow run *' { }
         'gh variable set *' { }
@@ -207,7 +208,7 @@ try {
     Assert-Equal $syncs[0].Options.NetworkSettingsId 'example-ghid' 'Sync receives Azure ID'
     Assert-True $syncs[1].Options.Apply 'Sync applies after preview'
     Assert-Equal $saved.hostedRunnerId 73 'Sync IDs persisted'
-    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *--ref main').Count 1 'Dispatch requests main'
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Match '^gh workflow run (?!.*--ref)').Count 1 'Dispatch uses the default branch'
     $calls.Clear()
     $null = & $wizard @common -Phase AzureStack -NonInteractive
     Assert-Equal (Get-Calls deploy).Options.ParametersFile $saved.effectiveParametersFile 'Replay uses pin'
@@ -457,14 +458,18 @@ try {
     Assert-Throws "*requires 'uat-apply' environment protection*" { & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove }
     $behavior.Environment = $behavior.Environment.Replace('"custom_branch_policies":true', '"protected_branches":true')
     Assert-Throws "*requires 'uat-apply' environment protection*" { & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove }
+    Assert-True ((Get-Calls cli).Text -like 'gh api */branches/trunk/protection') 'Probe classic protection on the default branch'
     $appFixture.applyApprovers = @('release-reviewer')
     Write-Fixture $appFixture
     $calls.Clear()
     $null = & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove
+    $selectSub = Get-Calls cli | Where-Object Text -EQ "az account set --subscription $sub"
+    $firstAppCall = Get-Calls cli | Where-Object Text -Like 'az ad app federated-credential *' | Select-Object -First 1
+    Assert-True ($selectSub -and $firstAppCall -and $calls.IndexOf($selectSub) -lt $calls.IndexOf($firstAppCall)) 'Select the target tenant before App credential calls'
     $put = Get-Calls cli | Where-Object Text -Like '* -X PUT */environments/uat-apply *'
     $policy = ($put.Body | ConvertFrom-Json).deployment_branch_policy
     $branch = Get-Calls cli | Where-Object Text -Like '* -X POST */environments/uat-apply/deployment-branch-policies *'
-    Assert-True ($policy.protected_branches -eq $false -and $policy.custom_branch_policies -and ($branch.Body | ConvertFrom-Json).name -ceq 'main') 'UAT adds an explicit main branch policy'
+    Assert-True ($policy.protected_branches -eq $false -and $policy.custom_branch_policies -and ($branch.Body | ConvertFrom-Json).name -ceq 'trunk') 'UAT adds an explicit default-branch policy'
     $deletes = @(Get-Calls cli | Where-Object Text -Like 'az ad app federated-credential delete *')
     Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like "* $ownedName") 'Delete only the recorded, exact hashed name; retain gh-stale'
     Assert-Equal ((Read-Fixture).oidcRepositories -join ',') 'runner-check' 'Persist ownership after OIDC sync'

@@ -165,7 +165,7 @@ try {
     $stack = $global:stackJson | ConvertFrom-Json -AsHashtable
     $stack.outputs.runnerStamp.value.planManagedIdentityResourceId = "/subscriptions/$subscriptionId/resourceGroups/rg-runners-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-plan"
     $global:stackJson = $stack | ConvertTo-Json -Depth 6
-    $global:credentials = '[{"name":"gh-current","subject":"repo:example-org/current:environment:dev"},{"name":"gh-stale","subject":"repo:example-org/current:environment:uat"},{"name":"other","subject":"unrelated"}]'
+    $global:credentials = '[{"name":"gh-123456789abcd","subject":"repo:example-org/current:environment:dev"},{"name":"gh-0123456789abc","subject":"repo:example-org/current:environment:uat"},{"name":"gh-custom-manual","subject":"unrelated"}]'
     $azCalls.Clear()
     $result = & $scriptPath @base -Apply -DenySettingsMode denyDelete
     Assert-Equal $result.planManagedIdentityResourceId $stack.outputs.runnerStamp.value.planManagedIdentityResourceId 'Handoff retains Plan resource ID'
@@ -173,7 +173,7 @@ try {
         'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete' 'Permit only FIC delete through the inherited stack deny'
     Assert-True ((Get-CallIndex '^identity federated-credential list ') -gt (Get-CallIndex '^stack group create ')) 'Reconcile only after stack create'
     $deletes = @($azCalls | Where-Object { $_[0] -eq 'identity' -and $_[2] -eq 'delete' })
-    Assert-True ($deletes.Count -eq 1 -and $deletes[0] -contains 'gh-stale') 'Only stale managed subjects are pruned'
+    Assert-True ($deletes.Count -eq 1 -and $deletes[0] -contains 'gh-0123456789abc') 'Prune only stale generated names; preserve gh-custom-manual'
     Reset-Mocks
     $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
     $resourceApplied = & $scriptPath @base -Apply -DenySettingsMode denyDelete -NetworkSettingsName 'network-settings'

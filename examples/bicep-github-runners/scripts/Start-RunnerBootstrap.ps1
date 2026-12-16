@@ -214,15 +214,21 @@ function Invoke-RepositoryBootstrap {
     }
     return $true
 }
-function Set-OidcEnvironments($Endpoints) {
-    foreach ($endpoint in $Endpoints) {
+function Test-DefaultBranchPolicy($PolicyPath, [string] $DefaultBranch) {
+    $policies = foreach ($page in (Get-RepoObject $PolicyPath -Paginate)) { $page['branch_policies'] }
+    return [bool]($policies | Where-Object { $_ -and $_['name'] -ceq $DefaultBranch -and $_['type'] -eq 'branch' })
+}
+function Set-OidcEnvironments($Environments) {
+    foreach ($environment in $Environments) {
+        $endpoint = $environment.Path
         $body = if ($endpoint.EndsWith("/$applyEnv")) { $applyEnvBody } else { @{} }
         $null = Invoke-BootstrapCli gh @('api', '--hostname', 'github.com', '-X', 'PUT', $endpoint, '--input', '-') ($body | ConvertTo-Json -Depth 4 -Compress)
         if ($body['deployment_branch_policy']) {
             $policyPath = "$endpoint/deployment-branch-policies"
-            $policies = foreach ($page in (Get-RepoObject $policyPath -Paginate)) { $page['branch_policies'] }
-            if (-not ($policies | Where-Object { $_ -and $_['name'] -ceq 'main' -and $_['type'] -eq 'branch' })) {
-                $null = Invoke-BootstrapCli gh @('api', '--hostname', 'github.com', '-X', 'POST', $policyPath, '--input', '-') '{"name":"main","type":"branch"}'
+            $defaultBranch = $environment.DefaultBranch
+            if (-not (Test-DefaultBranchPolicy $policyPath $defaultBranch)) {
+                $branchPolicy = @{ name = $defaultBranch; type = 'branch' } | ConvertTo-Json -Compress
+                $null = Invoke-BootstrapCli gh @('api', '--hostname', 'github.com', '-X', 'POST', $policyPath, '--input', '-') $branchPolicy
             }
         }
     }
@@ -281,21 +287,24 @@ function Test-OidcRepositories {
     foreach ($repo in $cfg.selectedRepositories) {
         $slug = "$($cfg.organization)/$repo"; $current = Get-RepoObject "repos/$slug"
         $endpoint = "repos/$slug/environments/$applyEnv"
-        if ($cfg.applyApprovers.Count) { Write-Host "  PUT $endpoint (required reviewers$(if ($planEnv -in 'uat', 'prd') { '; ensure main branch policy' }))" }
         if (-not $current -and $script:pendingRepositories) { continue }
         if (-not $current -or $current['visibility'] -ne 'private' -or ($current['full_name'] -and $current['full_name'] -cne $slug)) { throw "OIDC requires the exact GitHub name of a private repository: '$slug'." }
-        if ($cfg.applyApprovers.Count) { $endpoint }
+        $defaultBranch = [string]($current['default_branch'] ?? 'main')
+        if ($cfg.applyApprovers.Count) {
+            Write-Host "  PUT $endpoint (required reviewers$(if ($planEnv -in 'uat', 'prd') { "; ensure $defaultBranch branch policy" }))"
+            @{ Path = $endpoint; DefaultBranch = $defaultBranch }
+        }
         else {
             $apply = (Get-RepoObject $endpoint) ?? @{}; $policy = $apply['deployment_branch_policy'] ?? @{}
             $reviewers = $apply['protection_rules'] | Where-Object { $_ -and $_['type'] -eq 'required_reviewers' -and ($_['reviewers'] ?? @()).Count -gt 0 }
-            $defaultBranch = [uri]::EscapeDataString($current['default_branch'] ?? 'main')
+            $branchRef = [uri]::EscapeDataString($defaultBranch)
             $branchPolicy = $planEnv -notin 'uat', 'prd' -or
-                ($policy['custom_branch_policies'] -and (((Get-RepoObject "$endpoint/deployment-branch-policies") ?? @{})['branch_policies'] ?? @()).Count -gt 0) -or
-                ($policy['protected_branches'] -and (((Get-RepoObject "repos/$slug/branches/main") ?? @{})['protected'] -or
-                    ((Get-RepoObject "repos/$slug/rules/branches/$defaultBranch") ?? @()).Count -gt 0))
+                ($policy['custom_branch_policies'] -and (Test-DefaultBranchPolicy "$endpoint/deployment-branch-policies" $defaultBranch)) -or
+                ($policy['protected_branches'] -and ($null -ne (Get-RepoObject "repos/$slug/branches/$branchRef/protection") -or
+                    ((Get-RepoObject "repos/$slug/rules/branches/$branchRef") ?? @()).Count -gt 0))
             if (-not $reviewers -or -not $branchPolicy) { throw "OIDC requires '$applyEnv' environment protection on '$slug'." }
         }
-        if ($null -eq (Get-RepoObject "repos/$slug/environments/$planEnv")) { "repos/$slug/environments/$planEnv" }
+        if ($null -eq (Get-RepoObject "repos/$slug/environments/$planEnv")) { @{ Path = "repos/$slug/environments/$planEnv" } }
     }
 }
 
@@ -417,6 +426,7 @@ if ($azure -or ($smoke -and $cfg.smokeAcrName) -or ($sync -and $cfg.bootstrapOid
         if ($tenantId -notmatch "^$guidPattern$") { throw 'Invalid Tenant ID GUID.' }
         $null = Invoke-BootstrapCli az @('login', '--use-device-code', '--tenant', $tenantId, '-o', 'none')
     }
+    if ($cfg.subscriptionId) { $null = Invoke-BootstrapCli az @('account', 'set', '--subscription', $cfg.subscriptionId) }
 }
 $oldGhToken = $env:GH_TOKEN
 $applied = $false
@@ -560,10 +570,10 @@ try {
         $access = (Invoke-BootstrapCli az (@('acr', 'show', '--name', $cfg.smokeAcrName, '--query', 'publicNetworkAccess', '-o', 'tsv') + $subscription)).Output
         if ($access -ne 'Disabled') { throw 'Smoke dispatch requires ACR publicNetworkAccess to be Disabled.' }
     }
-    if ($smoke -and $cfg.smokeRepository -and $cfg.smokeWorkflowFile -and (Confirm-Action 'Confirm smoke workflow' 'Dispatch the private runner smoke workflow on main?')) {
+    if ($smoke -and $cfg.smokeRepository -and $cfg.smokeWorkflowFile -and (Confirm-Action 'Confirm smoke workflow' 'Dispatch the private runner smoke workflow on the default branch?')) {
         $repo = "github.com/$($cfg.organization)/$($cfg.smokeRepository)"
-        $null = Invoke-BootstrapCli gh @('workflow', 'run', $cfg.smokeWorkflowFile, '--repo', $repo, '--ref', 'main')
-        Write-Host "Dispatched. Find the run with: gh run list --repo $repo --workflow $($cfg.smokeWorkflowFile) --branch main; then gh run watch <run-id> --repo $repo"
+        $null = Invoke-BootstrapCli gh @('workflow', 'run', $cfg.smokeWorkflowFile, '--repo', $repo)
+        Write-Host "Dispatched. Find the run with: gh run list --repo $repo --workflow $($cfg.smokeWorkflowFile); then gh run watch <run-id> --repo $repo"
         $applied = $true
     }
     $applyPrincipal = if ($cfg.applyManagedIdentityPrincipalId) { $cfg.applyManagedIdentityPrincipalId } elseif ($cfg.existingApplyClientId) { 'existing-entra-app' } else { '' }

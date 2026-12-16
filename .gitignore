@@ -20,6 +20,8 @@ infra/backend.hcl
 # Local env
 *.tfvars.local
 .env
+examples/bicep-github-runners/configs/*.inputs.json
+examples/bicep-github-runners/configs/bootstrap-*.bicepparam
 
 # Private configuration for the copyable AI infrastructure examples
 examples/azure-ai-infrastructure/**/terraform.tfvars

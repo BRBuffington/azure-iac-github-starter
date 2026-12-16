@@ -15,6 +15,17 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-16 — Keep private runner bootstrap inputs local and replayable
+
+The APN wizard (`Start-RunnerBootstrap.ps1`) generates ignored parameter pairs,
+derives the workload and environment from the subscription-scope RG name, and runs
+guarded `what-if` before prompting to apply the Day-0 Deployment Stack with
+`denyDelete` (or stopping cleanly under `-PreviewOnly`). Confirmed applies record
+`tags.GitHubId` for Stage 4 and pin `effectiveParametersFile` in
+`configs/runner-bootstrap.inputs.json` to preserve network ownership on replay;
+promote those reviewed parameters into `bicep-cd.yml` for Day-2 updates once
+private runners are online.
+
 ### 2026-12-15 — Separate Foundry evaluation query connectivity from dataset access
 
 `examples/foundry-private-monitor-eval/` defaults to an Azure Monitor private endpoint

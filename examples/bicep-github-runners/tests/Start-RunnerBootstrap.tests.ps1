@@ -68,6 +68,7 @@ $cli = {
         'az account show --subscription *--query tenantId -o tsv' { $tenant; break }
         'az account show *' { if ($behavior.NeedsLogin) { $exitCode = 1 } }
         'az login *' { }
+        'az identity federated-credential list *' { if ($behavior['LiveApply'] -and $text -like '*--identity-name id-coe-runners-apply-prd-eus *') { $behavior.LiveApply } else { $exitCode = 1; 'ERROR: (ResourceNotFound) not found' } }
         'az network firewall policy rule-collection-group list *' { '[{"terminateTls":false}]' }
         'az network vnet show *' { 'Succeeded' }
         'az network private-dns link vnet list *' { 'linked' }
@@ -427,8 +428,12 @@ try {
 
     $live = $saved.Clone()
     $live.selectedRepositories = @('runner-check', 'new-app')
-    $live | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $inputs
     $calls.Clear()
+    $behavior.Repo = 'private'; $behavior.LiveApply = ('[{"name":"gh-current","subject":"repo:' + $fixture.organization + '/runner-check:environment:dev-pilot-apply"}]')
+    Write-Fixture @{ bootstrapOidc = $true; githubBusinessId = '1003'; selectedRepositories = $live.selectedRepositories }
+    Assert-Throws "*expansion to 'new-app' requires 'dev-pilot-apply' environment protection*" { & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove }
+    $behavior.Remove('LiveApply')
+    $live | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $inputs
     Assert-Throws '*rerun -Phase AzureStack*' { & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove }
     $behavior.Repo = 'public'
     Assert-Throws "OIDC bootstrap requires private repository '*" { & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove }

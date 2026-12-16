@@ -88,6 +88,7 @@ function az {
         '^identity federated-credential delete ' {
             $id = $arguments[[Array]::IndexOf($arguments, '--identity-name') + 1]
             $name = $arguments[[Array]::IndexOf($arguments, '--name') + 1]
+            if ($name -eq 'gh-removed-apply' -and -not (Get-Call '^stack .* create ')) { $global:LASTEXITCODE = 3; Write-Error 'ERROR: (DenyAssignmentAuthorizationFailed) credential delete denied' -ErrorAction Continue; return }
             $global:credentials[$id] = @($global:credentials[$id] | Where-Object { $_.name -cne $name })
             return
         }
@@ -225,7 +226,7 @@ try {
     Assert-ContainsPair (Get-Call '^stack group create ') '--deny-settings-excluded-actions' `
         'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete' 'Permit only FIC delete through the inherited stack deny'
     $deletes = @($azCalls | Where-Object { ($_ -join ' ') -match '^identity federated-credential delete ' })
-    Assert-Equal $deletes.Count 4 'Only stale GitHub credentials are deleted'
+    Assert-Equal $deletes.Count 5 'Only stale GitHub credentials are deleted, with one retry for the old deny assignment'
     $stackIndex = Get-CallIndex '^stack group create '
     $whatIfIndex = Get-CallIndex '^deployment group what-if '
     foreach ($tier in 'plan', 'apply') {
@@ -234,6 +235,7 @@ try {
         Assert-Equal (($global:credentials[$names[$tier]].name | Sort-Object) -join ',') "gh-current-$tier,other-$tier" "Preserve current and non-gh credentials on $tier"
     }
     Assert-True ((Get-CallIndex '^identity federated-credential delete .*--name gh-detached ') -gt $stackIndex) 'Reconcile stale credentials after the stack update too'
+    Assert-True ($azCalls | Select-Object -Skip ($stackIndex + 1) | Where-Object { $_ -contains 'gh-removed-apply' }) 'Retry the denied Apply credential during post-stack reconciliation'
 
     $azCalls.Clear()
     $global:credentials.Clear()

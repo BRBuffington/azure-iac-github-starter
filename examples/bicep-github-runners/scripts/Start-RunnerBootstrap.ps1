@@ -415,12 +415,24 @@ try {
         Save-Inputs
     }
     $subscription = @(if ($cfg.subscriptionId) { '--subscription', $cfg.subscriptionId })
+    $rgParts = if ($azure -and $cfg.resourceGroupName.ToLowerInvariant() -match '^rg-(?<org>[a-z0-9-]+)-(?<workload>[a-z0-9-]+)-(?<env>dev|uat|prd)-(?<region>[a-z0-9]+)$') { $Matches }
     if ($azure -and $cfg.hubFirewallResourceGroup -and $cfg.hubFirewallPolicyName) {
         $rules = Invoke-BootstrapCli az (@('network', 'firewall', 'policy', 'rule-collection-group', 'list', '-g', $cfg.hubFirewallResourceGroup, '--policy-name', $cfg.hubFirewallPolicyName, '--query', "[].ruleCollections[?action.type=='Allow'].rules[]", '-o', 'json') + $subscription) -AllowFailure
         if ($rules.ExitCode -eq 0 -and @($rules.Output | ConvertFrom-Json | Where-Object terminateTls -EQ $false).Count) { Write-Host '[OK] An allow rule has TLS termination disabled; verify its destinations.' }
         else { Write-Host '[WARN] No allow rule with TLS termination disabled was verified.' }
     }
     if ($azure -and $cfg.bootstrapOidc) {
+        if (-not $hadLiveApplyIdentity) {
+            $applyName = if ($rgParts) { "id-$($rgParts.org)-$($rgParts.workload)-apply-$($rgParts.env)-$($rgParts.region)" } else { 'id-coe-runners-apply-prd-eus' }
+            $probe = Invoke-BootstrapCli az (@('identity', 'federated-credential', 'list', '-g', $cfg.resourceGroupName, '--identity-name', $applyName, '-o', 'json') + $subscription) -AllowFailure
+            if ($probe.ExitCode -eq 0) {
+                $credentials = ConvertFrom-Json -InputObject $probe.Output -AsHashtable -NoEnumerate
+                if ($credentials -isnot [array]) { throw "Expected a federated credential list for '$applyName'." }
+                $liveScopes = @(foreach ($cred in $credentials) { if ($cred['name'] -like 'gh-*' -and $cred['subject'] -cmatch '^repo:([^/]+)/([^:]+):environment:') { $Matches } })
+                $priorOidcRepos = @(if (-not ($liveScopes | Where-Object { $_[1] -cne $cfg.organization })) { $liveScopes | ForEach-Object { $_[2] } })
+                $hadLiveApplyIdentity = $true; $savedOrg = $cfg.organization
+            } elseif ($probe.Output -notmatch '(?m)^\s*(?:ERROR:\s*)?(?:\(|Code:\s*)?(ResourceNotFound|ParentResourceNotFound|ResourceGroupNotFound|NotFound)\b') { throw "Azure Apply identity probe failed (exit $($probe.ExitCode)): $($probe.Output)" }
+        }
         if ($orgPhase -and $cfg.bootstrapRepositories -and (Invoke-RepositoryBootstrap)) { $applied = $true }
         $inputOrganization = $cfg.organization
         $inputTarget = Get-BootstrapTarget
@@ -480,7 +492,6 @@ try {
             $deploy.ParametersFile = $cfg.effectiveParametersFile
             $deploy.AllowOwnedVNet = [bool]$cfg.runnerVnetResourceId
         } else {
-            $rgParts = if ($cfg.resourceGroupName.ToLowerInvariant() -match '^rg-(?<org>[a-z0-9-]+)-(?<workload>[a-z0-9-]+)-(?<env>dev|uat|prd)-(?<region>[a-z0-9]+)$') { $Matches }
             if ($cfg.scope -eq 'sub' -and -not $rgParts) { throw 'Subscription scope requires rg-<prefix>-<workload>-<dev|uat|prd>-<region>.' }
             if ($cfg.createVNetAddressPrefix) { Assert-Required createRunnerSubnetPrefix, approvedSupernet }
             $id = $cfg.existingSubnetResourceId

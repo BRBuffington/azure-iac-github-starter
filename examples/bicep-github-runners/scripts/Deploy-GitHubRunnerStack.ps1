@@ -86,7 +86,8 @@ function Get-WorkflowIdentityIds {
     return $ids
 }
 function Remove-StaleWorkflowCredentials {
-    param([hashtable] $IdentityIds, $Oidc, [switch] $AllowMissing)
+    param([hashtable] $IdentityIds, $Oidc, [switch] $PreStack)
+    $ErrorActionPreference = 'Continue'; $PSNativeCommandUseErrorActionPreference = $false
     $environments = @{
         plan = $Oidc['previewEnvironments'] ?? @('dev-pilot', 'dev', 'uat', 'prd')
         apply = $Oidc['applyEnvironments'] ?? @('dev-pilot-apply', 'dev-apply', 'uat-apply', 'prd-apply')
@@ -102,27 +103,33 @@ function Remove-StaleWorkflowCredentials {
         $expectedSubjects = foreach ($repo in $Oidc['repositories']) {
             foreach ($envName in $environments[$tier]) { "repo:$($Oidc['githubOrganization'])/${repo}:environment:$envName" }
         }
-        $ErrorActionPreference = 'Continue'
-        $PSNativeCommandUseErrorActionPreference = $false
         $existing = & az identity federated-credential list @identityArgs --output json --only-show-errors 2>&1
         $exitCode = $LASTEXITCODE
-        $ErrorActionPreference = 'Stop'
         $detail = ($existing -join "`n").Trim()
         if ($exitCode -ne 0) {
-            if ($AllowMissing -and $detail -match '(?m)^\s*(?:ERROR:\s*)?(?:\(|Code:\s*)(ResourceNotFound|ParentResourceNotFound|ResourceGroupNotFound)\b') { continue }
+            if ($PreStack -and $detail -match '(?m)^\s*(?:ERROR:\s*)?(?:\(|Code:\s*)(ResourceNotFound|ParentResourceNotFound|ResourceGroupNotFound)\b') { continue }
             throw "Azure CLI federated credential list for the $tier managed identity failed with exit code ${exitCode}: $detail"
         }
-        $credentials = ConvertFrom-Json -InputObject $detail -AsHashtable -NoEnumerate
+        $credentials = ConvertFrom-Json -InputObject $detail -AsHashtable -NoEnumerate -ErrorAction Stop
         if ($credentials -isnot [array]) { throw "Expected a federated credential list for the $tier managed identity." }
+        $presentSubjects = @($credentials | Where-Object { $_['name'] -like 'gh-*' } | ForEach-Object { $_['subject'] })
+        $canDeferDelete = ($credentials.Count + @($expectedSubjects | Where-Object { $_ -cnotin $presentSubjects }).Count) -le 20
         foreach ($cred in $credentials) {
             if ($cred['name'] -like 'gh-*' -and $cred['subject'] -cnotin $expectedSubjects) {
-                @{ IdentityArgs = $identityArgs; Name = $cred['name'] }
+                @{ IdentityArgs = $identityArgs; Name = $cred['name']; CanDeferDelete = $canDeferDelete }
             }
         }
     }
     foreach ($cred in $stale) {
         $identityArgs = $cred.IdentityArgs
-        $null = Invoke-AzureCli identity federated-credential delete @identityArgs --name $cred.Name --yes
+        $response = & az identity federated-credential delete @identityArgs --name $cred.Name --yes --only-show-errors 2>&1
+        if ($LASTEXITCODE -eq 0) { continue }
+        $detail = ($response -join "`n").Trim()
+        if ($PreStack -and $detail -match '(?m)^\s*(?:ERROR:\s*)?(?:\(|Code:\s*)?DenyAssignmentAuthorizationFailed\b') {
+            if ($cred.CanDeferDelete) { continue }
+            throw 'Update the stack to exclude Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete before rotating credentials that would exceed 20 per identity.'
+        }
+        throw "Azure CLI federated credential delete failed (exit ${LASTEXITCODE}): $detail"
     }
 }
 
@@ -225,7 +232,7 @@ if ($Apply) {
         # Free capacity for replacement credentials before the stack writes any new ones.
         $preview = ConvertFrom-Json -InputObject ($whatIf -join "`n") -AsHashtable
         $identityIds = Get-WorkflowIdentityIds $preview['changes'] $compiled['parameters'] $workflowOidc
-        Remove-StaleWorkflowCredentials $identityIds $workflowOidc -AllowMissing
+        Remove-StaleWorkflowCredentials $identityIds $workflowOidc -PreStack
     }
     $createArgs = @('stack', $cliScope, 'create', '--name', $StackName, '--subscription', $SubscriptionId) + $scopeArgs + @('--template-file', $templateFile, '--parameters', $effectiveParametersFile,
         '--action-on-unmanage', 'detachAll', '--deny-settings-mode', $DenySettingsMode)

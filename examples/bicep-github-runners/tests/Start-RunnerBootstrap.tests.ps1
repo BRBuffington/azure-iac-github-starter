@@ -96,7 +96,10 @@ $sync = {
     param($Options)
     $calls.Add(@{ Kind = 'sync'; Options = $Options.Clone() })
     Assert-Equal $env:GH_TOKEN 'offline-fixture-credential' 'Token is available only in the wizard session'
-    if ($Options.Mode -eq 'ResolveOrg') { return [pscustomobject]@{ githubBusinessId = '1003' } }
+    if ($Options.Mode -eq 'ResolveOrg') {
+        $id = if ($Options.Organization -eq 'example-replay-org') { '1004' } else { '1003' }
+        return [pscustomobject]@{ githubBusinessId = $id }
+    }
     if (-not $Options['Apply']) { return [pscustomobject]@{ plannedActions = @('ensure a private runner') } }
     [pscustomobject]@{ runnerGroupId = 42; networkConfigurationId = 'net-42'; hostedRunnerId = 73 }
 }
@@ -218,21 +221,24 @@ try {
     $behavior.NeedsLogin = $false
     $tests++
 
-    # 7. Missing handoff, invalid CIDR, and unsupported JSON fields fail closed.
+    # 7. Missing handoff, malformed inputs, and unsupported JSON fields fail closed.
     Write-Fixture
     Assert-Throws '*ResolveOrg first*' { & $wizard @common -Phase AzureStack -NonInteractive }
     Assert-Throws '*gitHubId is required*' { & $wizard @common -Phase GitHubSync -NonInteractive }
     Write-Fixture @{ githubBusinessId = '1003'; approvedSupernet = '10.240.300.0/16' }
     Assert-Throws '*Invalid IPv4*' { & $wizard @common -Phase AzureStack -NonInteractive }
+    Write-Fixture @{ githubBusinessId = '1003'; subscriptionId = "prefix-$sub-suffix" }
+    Assert-Throws 'Invalid subscriptionId*' { & $wizard @common -Phase AzureStack -NonInteractive }
     Write-Fixture @{ unknownField = 'not-an-input' }
     Assert-Throws '*unknown field*' { & $wizard @common -Phase ResolveOrg -NonInteractive }
     $tests++
 
-    # 8. Repository reruns are no-ops; public and unreadable repositories are never modified.
-    Write-Fixture @{ githubBusinessId = '1003'; bootstrapRepositories = $true }
+    # 8. ResolveOrg refreshes a saved ID; existing guardrails are not rewritten.
+    Write-Fixture @{ githubBusinessId = '9999'; bootstrapRepositories = $true }
     $behavior.Repo = 'private'
     $calls.Clear()
     $null = & $wizard @common -Phase ResolveOrg -NonInteractive -AutoApprove
+    Assert-Equal (Read-Fixture).githubBusinessId '1003' 'ResolveOrg refreshes the ID for an unchanged organization'
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like '* -X *').Count 0 'Do not write existing guardrails'
     $behavior.Repo = 'public'
     Assert-Throws '*non-private repository*' { & $wizard @common -Phase ResolveOrg -NonInteractive -AutoApprove }
@@ -251,6 +257,29 @@ try {
     $null = & $wizard @common -Phase SmokeVerify -NonInteractive -ConfirmInvoker { $true }
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *').Count 1 'Confirmed smoke dispatch'
     Assert-True ((Get-Content -LiteralPath $wizard -Raw) -notmatch 'Local Azure apply is disabled') 'Native Day-0 confirmed apply path remains wired to Deploy-GitHubRunnerStack.ps1'
+    $tests++
+
+    # 10. A GitHub-only admin can apply the sync without Azure tooling or smoke dispatch.
+    Write-Fixture @{ githubBusinessId = '1003'; gitHubId = 'example-ghid' }
+    $calls.Clear()
+    $null = & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove
+    Assert-Equal (Read-Fixture).hostedRunnerId 73 'Standalone GitHub sync applied with saved smoke settings'
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'az *').Count 0 'GitHubSync must not invoke Azure CLI'
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *').Count 0 'GitHubSync must not dispatch smoke'
+    $tests++
+
+    # 11. Changing the organization during replay invalidates the previously resolved ID.
+    $calls.Clear()
+    $null = & $wizard @common -Phase GitHubSync -PreviewOnly -PromptReader {
+        param($Label)
+        if ($Label -like 'organization *') { 'example-replay-org' }
+        elseif ($Label -like 'selectedWorkflows *') { 'example-replay-org/runner-check/.github/workflows/smoke.yml@refs/heads/main' }
+        else { '' }
+    }
+    $resolutions = @((Get-Calls sync) | Where-Object { $_.Options.Mode -eq 'ResolveOrg' })
+    Assert-Equal $resolutions.Count 1 'Replay resolves the new organization once'
+    Assert-Equal $resolutions[0].Options.Organization 'example-replay-org' 'Resolver receives the edited organization'
+    Assert-Equal (Read-Fixture).githubBusinessId '1004' 'Replay persists the new organization ID'
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport

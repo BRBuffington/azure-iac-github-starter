@@ -67,7 +67,7 @@ function Assert-Required([string[]] $Names) {
 function Assert-Inputs {
     $patterns = @{
         organization = '^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$'
-        subscriptionId = $guidPattern; githubBusinessId = '^[0-9]+$'; scope = '^(sub|rg)$'; runnerMode = '^apnHosted$'
+        subscriptionId = "^$guidPattern$"; githubBusinessId = '^[0-9]+$'; scope = '^(sub|rg)$'; runnerMode = '^apnHosted$'
         stackName = '^[a-z0-9][a-z0-9_.-]{0,63}$'; location = '^[a-z][a-z0-9]{0,63}$'
         resourceGroupName = '^[a-z0-9_][a-z0-9_.()-]{0,89}(?<!\.)$'; existingSubnetResourceId = $subnetPattern
         smokeAcrName = '^[a-z0-9]{5,50}$'; smokeWorkflowFile = '^[a-z0-9_.-]+\.ya?ml$'
@@ -200,12 +200,14 @@ if (Test-Path -LiteralPath $ConfigPath) {
         if ($null -ne $value) { $cfg[$key] = if ($cfg[$key] -is [string]) { ([string]$value).Trim() } else { ,$value } }
     }
 }
+$savedOrg = $cfg.organization
 $azure = $Phase -in 'All', 'AzureStack'
 $orgPhase = $Phase -in 'All', 'ResolveOrg', 'GitHubSync'
 $sync = $Phase -in 'All', 'GitHubSync'
-$smoke = $sync -or $Phase -eq 'SmokeVerify'
+$smoke = $Phase -in 'All', 'SmokeVerify'
 $pinned = $azure -and $cfg.effectiveParametersFile -and (Test-Path -LiteralPath $cfg.effectiveParametersFile -PathType Leaf)
 if ($orgPhase -or $Phase -eq 'SmokeVerify') { Read-Fields organization }
+if ($savedOrg -and $cfg.organization -ne $savedOrg) { $cfg.githubBusinessId = '' }
 if ($orgPhase) {
     if ($BootstrapRepositories) { $cfg.bootstrapRepositories = $true } else { Read-Fields bootstrapRepositories }
     if ($sync -or $cfg.bootstrapRepositories) { Read-Fields selectedRepositories }
@@ -272,7 +274,7 @@ try {
     }
     Write-StageBanner 2 'Resolve GitHub Organization ID & Optional Hub Firewall Pre-Check'
     if (-not $SyncRunnerInvoker) { $SyncRunnerInvoker = { param($Options) & (Join-Path $PSScriptRoot 'Sync-GitHubPrivateRunner.ps1') @Options } }
-    if ($orgPhase -and -not $cfg.githubBusinessId) {
+    if ($orgPhase -and ($Phase -eq 'ResolveOrg' -or -not $cfg.githubBusinessId)) {
         $cfg.githubBusinessId = [string](& $SyncRunnerInvoker @{ Mode = 'ResolveOrg'; Organization = $cfg.organization }).githubBusinessId
         if ($cfg.githubBusinessId -notmatch '^[0-9]+$') { throw 'GitHub organization ID did not resolve to a numeric value.' }
         Save-Inputs

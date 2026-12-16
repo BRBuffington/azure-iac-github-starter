@@ -22,9 +22,13 @@ derives the workload and environment from the subscription-scope RG name, and ru
 guarded `what-if` before prompting to apply the Day-0 Deployment Stack with
 `denyDelete` (or stopping cleanly under `-PreviewOnly`). Confirmed applies record
 `tags.GitHubId` for Stage 4 and pin `effectiveParametersFile` in
-`configs/runner-bootstrap.inputs.json` to preserve network ownership on replay;
-promote those reviewed parameters into `bicep-cd.yml` for Day-2 updates once
-private runners are online.
+`configs/runner-bootstrap.inputs.json` to preserve network ownership on replay.
+Teams skipping local Day-0 apply can promote generated existing-subnet
+`.bicepparam` files directly through `bicep-cd.yml` for Day 0 and Day 2.
+The default workflow rejects dedicated VNet (`createRunnerVnet`) changes; for
+Day 0 and Day 2, use the wizard or `Deploy-GitHubRunnerStack.ps1 -AllowOwnedVNet`,
+or pass `--allow-owned-vnet` in the runner guard step of your private copy of
+`bicep-cd.yml`.
 
 ### 2026-12-15 — Separate Foundry evaluation query connectivity from dataset access
 

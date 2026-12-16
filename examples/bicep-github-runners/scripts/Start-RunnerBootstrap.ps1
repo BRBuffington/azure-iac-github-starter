@@ -422,7 +422,10 @@ try {
     }
     if ($azure -and $cfg.bootstrapOidc) {
         if ($orgPhase -and $cfg.bootstrapRepositories -and (Invoke-RepositoryBootstrap)) { $applied = $true }
-        foreach ($repo in $cfg.selectedRepositories) {
+        $inputOrganization = $cfg.organization
+        $inputTarget = Get-BootstrapTarget
+        for ($i = 0; $i -lt $cfg.selectedRepositories.Count; $i++) {
+            $repo = $cfg.selectedRepositories[$i]
             $path = "repos/$($cfg.organization)/$repo"
             $current = Get-RepoObject $path
             if ($null -eq $current -and ($script:pendingRepositories -or ($PreviewOnly -and $cfg.bootstrapRepositories))) {
@@ -430,14 +433,41 @@ try {
                 continue
             }
             if ($null -eq $current -or $current['visibility'] -ne 'private') { throw "OIDC bootstrap requires private repository '$repo'." }
+            # GitHub's lookup ignores case, but Entra matches the OIDC subject exactly.
+            if ($current['owner'] -and $current['owner']['login']) {
+                if ($current['owner']['login'] -ine $inputOrganization) { throw "Repository '$repo' no longer belongs to '$inputOrganization'." }
+                $cfg.organization = [string]$current['owner']['login']
+            }
+            if ($current['name']) {
+                $canonicalRepo = [string]$current['name']
+                if ($canonicalRepo -cne $repo) {
+                    $prefix = [regex]::Escape("$inputOrganization/$repo/")
+                    $cfg.selectedWorkflows = @($cfg.selectedWorkflows -ireplace "^$prefix", "$inputOrganization/$canonicalRepo/")
+                    $cfg.selectedRepositories[$i] = $canonicalRepo
+                    $repo = $canonicalRepo
+                }
+            }
+            $path = "repos/$($cfg.organization)/$repo"
             if ($hadLiveApplyIdentity -and ($cfg.organization -cne $savedOrg -or $repo -cnotin $priorOidcRepos)) {
                 foreach ($applyEnv in $applyEnvironments) {
                     $envObj = Get-RepoObject "$path/environments/$applyEnv"
-                    if ($null -eq $envObj -or @($envObj['protection_rules'] ?? @()).Count -eq 0 -or
+                    if ($null -eq $envObj -or -not (@($envObj['protection_rules'] ?? @()) | Where-Object {
+                            $_['type'] -eq 'required_reviewers' -and @($_['reviewers'] ?? @()).Count -gt 0
+                        }) -or
                         ($applyEnv -in 'uat-apply', 'prd-apply' -and $null -eq $envObj['deployment_branch_policy'])) {
-                        throw "Day-2 OIDC expansion to '$repo' requires '$applyEnv' environment protection rules (and branch policy on uat-apply/prd-apply) before extending Apply identity trust."
+                        throw "Day-2 OIDC expansion to '$repo' requires '$applyEnv' environment protection with required reviewers (and branch policy on uat-apply/prd-apply) before extending Apply identity trust."
                     }
                 }
+            }
+            if ($cfg.organization -cne $inputOrganization) {
+                $prefix = [regex]::Escape("$inputOrganization/")
+                $cfg.selectedWorkflows = @($cfg.selectedWorkflows -ireplace "^$prefix", "$($cfg.organization)/")
+            }
+            if ((Get-BootstrapTarget) -cne $inputTarget) {
+                if (@($cfg.selectedRepositories | Sort-Object -Unique).Count -ne $cfg.selectedRepositories.Count) { throw 'bootstrapOidc requires unique selectedRepositories.' }
+                Clear-AzureHandoff
+                $effective = ''; $pinned = $false
+                Save-Inputs
             }
         }
     }

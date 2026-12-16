@@ -81,7 +81,10 @@ $cli = {
         'gh api * repos/*' {
             if ($behavior.Repo -eq 'missing') { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
             elseif ($behavior.Repo -eq 'forbidden') { $exitCode = 1; 'gh: Forbidden (HTTP 403)' }
-            else { "{`"visibility`":`"$($behavior.Repo)`",`"delete_branch_on_merge`":true}" }
+            else {
+                @{ visibility = $behavior.Repo; delete_branch_on_merge = $true } + $behavior.RepoMetadata |
+                    ConvertTo-Json -Compress
+            }
         }
         'gh workflow run *' { }
         'gh variable set *' { }
@@ -114,6 +117,7 @@ $sync = {
 }
 $behavior = @{ Version = '2.100.0'; AcrAccess = 'Disabled'; Repo = 'missing'; Guarded = $true; NeedsLogin = $false; NeedsRefresh = $false }
 $behavior.RulesetEnforcement = 'active'
+$behavior.RepoMetadata = @{}
 $behavior.Environment = '{}'
 $behavior.ExpectedToken = 'offline-fixture-credential'
 $behavior.PreviewParametersFile = $null
@@ -430,11 +434,17 @@ try {
     Assert-Throws "OIDC bootstrap requires private repository '*" { & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove }
     $behavior.Repo = 'private'
     Assert-Throws "*requires 'dev-pilot-apply' environment protection*" { & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove }
-    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers"}]}'
+    $behavior.Environment = '{"protection_rules":[{"type":"wait_timer","wait_timer":5}],"deployment_branch_policy":{}}'
+    Assert-Throws "*requires 'dev-pilot-apply' environment protection*" { & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove }
+    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers","reviewers":[]}],"deployment_branch_policy":{}}'
+    Assert-Throws "*requires 'dev-pilot-apply' environment protection*" { & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove }
+    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":1}}]}]}'
     Assert-Throws "*requires 'uat-apply' environment protection*" { & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove }
     Assert-Equal @(Get-Calls deploy).Count 0 'Blocked expansion never reaches Azure preview'
     Assert-Equal ((Read-Fixture).oidcRepositories -join ',') 'runner-check' 'Failure preserves last applied scope'
-    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers"}],"deployment_branch_policy":{}}'
+    $behavior.Environment = $behavior.Environment | ConvertFrom-Json -AsHashtable
+    $behavior.Environment['deployment_branch_policy'] = @{}
+    $behavior.Environment = $behavior.Environment | ConvertTo-Json -Depth 6 -Compress
     $null = & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove
     Assert-Equal ((Read-Fixture).oidcRepositories -join ',') 'new-app,runner-check' 'Protected expansion binds the sorted repo set'
     $live.bootstrapOidc = $false
@@ -463,6 +473,38 @@ try {
     $null = & $wizard @common -Phase AzureStack -NonInteractive -PreviewOnly
     Assert-True ((Get-Calls deploy).Options.ContainsKey('FallbackCreateVNetParametersFile')) 'A pre-OIDC pin is not reused'
     $tests++
+
+    # GitHub's canonical casing must replace a differently cased OIDC parameter pin.
+    Write-Fixture @{ bootstrapOidc = $true; githubBusinessId = '1003' }
+    $null = & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove
+    $lowercasePin = (Read-Fixture).effectiveParametersFile
+    $behavior.RepoMetadata = @{ owner = @{ login = 'Contoso-Org' }; name = 'Runner-Check' }
+    $calls.Clear()
+    $null = & $wizard @common -Phase AzureStack -NonInteractive -PreviewOnly
+    $canonicalPin = (Get-Calls deploy).Options.ParametersFile
+    Assert-True ($canonicalPin -cne $lowercasePin) 'A case-only change invalidates the old pin'
+    Assert-Equal ((Read-Fixture).oidcRepositories -join ',') 'runner-check' 'Preview keeps the last applied trust scope'
+
+    $built = az bicep build-params --file $canonicalPin --stdout --only-show-errors
+    Assert-Equal $LASTEXITCODE 0 'Compile canonical OIDC parameters'
+    $compiled = $built | ConvertFrom-Json -AsHashtable
+    if ($compiled.ContainsKey('parametersJson')) { $compiled = $compiled.parametersJson | ConvertFrom-Json -AsHashtable }
+    Assert-Equal $compiled.parameters.workflowOidc.value.githubOrganization 'Contoso-Org' 'OIDC uses the exact GitHub owner login'
+    Assert-Equal ($compiled.parameters.workflowOidc.value.repositories -join ',') 'Runner-Check' 'OIDC uses the exact GitHub repository name'
+
+    $calls.Clear()
+    $null = & $wizard @common -Phase All -NonInteractive -AutoApprove
+    $canonical = Read-Fixture
+    Assert-Equal $canonical.organization 'Contoso-Org' 'Save canonical organization'
+    Assert-Equal ($canonical.selectedRepositories -join ',') 'Runner-Check' 'Save canonical repository selection'
+    Assert-Equal ($canonical.oidcRepositories -join ',') 'Runner-Check' 'Save canonical applied OIDC scope'
+    $workflow = 'Contoso-Org/Runner-Check/.github/workflows/smoke.yml@refs/heads/main'
+    Assert-Equal ($canonical.selectedWorkflows -join ',') $workflow 'Save canonical workflow prefix without changing the ref'
+    Assert-Equal (@(Get-Calls sync)[0].Options.selectedWorkflows -join ',') $workflow 'Sync receives the canonical workflow prefix'
+    $calls.Clear()
+    $null = & $wizard @common -Phase AzureStack -NonInteractive -PreviewOnly
+    Assert-Equal (Get-Calls deploy).Options.ParametersFile $canonical.effectiveParametersFile 'Replay uses the canonical pin'
+    $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport
     $env:SYNC_GH_RUNNER_IMPORT_ONLY = $oldSyncImport
@@ -473,4 +515,4 @@ try {
     if (Test-Path -LiteralPath $alternateInputs) { Remove-Item -LiteralPath $alternateInputs }
     Get-ChildItem -LiteralPath $configs -Filter "bootstrap-$stack-*.bicepparam" | Remove-Item
 }
-Write-Output "All $tests Start-RunnerBootstrap.ps1 cases passed (4 Bicep parameter compiles)."
+Write-Output "All $tests Start-RunnerBootstrap.ps1 cases passed (5 Bicep parameter compiles)."

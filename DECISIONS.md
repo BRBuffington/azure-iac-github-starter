@@ -19,6 +19,8 @@ sentences of *why*.
 
 `workflowOidc`/`bootstrapOidc` uses separate Plan and Apply identities, eight environments, and non-secret variables. Verify subjects and protections before RBAC: Plan `Reader` and `deployments/whatIf/action`, Apply stack write and `manageDenySetting`. ACR is optional for `SmokeVerify`.
 
+`bicep-cd.yml` uses `detach` when resources leave the stack and does not delete detached `gh-*` federated credentials. Remove or rotate entries in `workflowOidc.repositories` through `Start-RunnerBootstrap.ps1` or `Deploy-GitHubRunnerStack.ps1 -Apply`, or revoke the stale credentials manually with `az identity federated-credential delete` before Bicep CD.
+
 ### 2026-12-16 — Keep private runner bootstrap inputs local and replayable
 
 The APN wizard (`Start-RunnerBootstrap.ps1`) generates ignored parameter pairs,

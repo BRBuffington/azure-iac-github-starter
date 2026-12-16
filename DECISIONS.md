@@ -15,6 +15,10 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-16 — Separate runner workflow identities from runner execution
+
+Bicep CD federates and reconciles Plan trust only; the wizard verifies `<tier>-apply` reviewers. `carveRunnerSubnetPrefix` owns only the delegated subnet.
+
 ### 2026-12-16 — Keep private runner bootstrap inputs local and replayable
 
 The APN wizard (`Start-RunnerBootstrap.ps1`) generates ignored parameter pairs,

@@ -13,7 +13,6 @@ $tenant = [guid]::NewGuid().ToString(); $planId = [guid]::NewGuid().ToString()
 $networkRg = 'rg-coe-network-prd-eus'
 $subnet = "/subscriptions/$sub/resourceGroups/$networkRg/providers/Microsoft.Network/virtualNetworks/vnet-spoke/subnets/snet-runners"
 $fixture = @{
-    bootstrapOidc = $false
     organization = 'contoso-org'; subscriptionId = $sub; resourceGroupName = 'rg-coe-runners-prd-eus'
     stackName = $stack; existingSubnetResourceId = $subnet; approvedSupernet = '10.240.0.0/16'
     createVNetAddressPrefix = '10.240.12.0/23'; createRunnerSubnetPrefix = '10.240.12.0/24'
@@ -77,6 +76,9 @@ $cli = {
         'gh api * -X *' { break }
         'gh api * users/release-reviewer' { '{"id":42,"type":"User"}'; break }
         'gh api */rulesets?*' { "[[{`"name`":`"protect-default-branch`",`"enforcement`":`"$($behavior.RulesetEnforcement)`"}]]"; break }
+        'gh api */deployment-branch-policies*' { if ($text -like '*--slurp') { '[{"branch_policies":[]}]' } else { '{"branch_policies":[]}' }; break }
+        'gh api */branches/main' { '{}'; break }
+        'gh api */rules/branches/*' { '[]'; break }
         'gh api */environments/*' { $behavior['Environment'] ?? '{}'; break }
         'gh api * repos/*' {
             if ($behavior.Repo -eq 'missing') { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
@@ -412,15 +414,19 @@ try {
     $tests++
 
     $calls.Clear(); $behavior.Repo = 'private'; $app = [guid]::NewGuid().ToString()
+    Write-Fixture @{ targetEnvironment = 'dev'; githubBusinessId = '1003' }
+    Assert-Throws "*requires 'dev-apply' environment protection*" { & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove -BootstrapOidc }
     $appFixture = @{ scope = 'rg'; resourceGroupName = 'rg-runners'; bootstrapOidc = $true; existingApplyClientId = $app
         existingSubnetResourceId = ''; existingVNetName = 'vnet-spoke'; existingVNetResourceGroupName = $networkRg
         carveRunnerSubnetPrefix = $fixture.createRunnerSubnetPrefix }
     Write-Fixture $appFixture
     Assert-Throws "*requires 'dev-apply' environment protection*" { & $wizard @common -Phase All -NonInteractive -AutoApprove }
-    Assert-True (-not ((Get-Calls cli).Text -like 'az ad app federated-credential create *')) 'No first trust on an unprotected environment'
+    Assert-True (-not ((Get-Calls cli).Text -like 'az ad app federated-credential create *') -and -not (Get-Calls deploy)) 'No first trust on an unprotected environment'
     $appFixture.applyApprovers = @('release-reviewer')
     Write-Fixture $appFixture
-    $null = & $wizard @common -Phase All -NonInteractive -AutoApprove
+    $null = & $wizard @common -Phase All -NonInteractive -AutoApprove -PreviewOnly
+    Assert-True (-not ((Get-Calls cli).Text -like '* -X *') -and @(Get-Calls deploy).Count -eq 1) 'Preview plans protection without writing it'
+    $calls.Clear(); $null = & $wizard @common -Phase All -NonInteractive -AutoApprove
     $built = (az bicep build-params --file (Read-Fixture).effectiveParametersFile --stdout --only-show-errors) | ConvertFrom-Json -AsHashtable
     Assert-Equal $LASTEXITCODE 0 'Compile carve / Entra App parameters'
     $params = ($built.parametersJson | ConvertFrom-Json -AsHashtable).parameters
@@ -428,8 +434,8 @@ try {
     Assert-Equal $params.workflowOidc.value.createApplyManagedIdentity $false 'Compiled Plan-only identity'
     Assert-True (-not (@(Get-Calls deploy)[0].Options.ContainsKey('ExistingSubnetName'))) 'Probe only the parent VNet'
     $create = Get-Calls cli | Where-Object Text -Like 'az ad app federated-credential create *'
-    $put = Get-Calls cli | Where-Object Text -Like '* -X PUT */environments/dev-apply *'
-    Assert-True ($put -and $calls.IndexOf($put) -lt $calls.IndexOf($create)) 'Set protection before creating first App credential'
+    $put = Get-Calls cli | Where-Object Text -Like '* -X PUT */environments/dev-apply *' | Select-Object -First 1
+    Assert-True ($put -and $calls.IndexOf($put) -lt $calls.IndexOf(@(Get-Calls deploy)[1]) -and $calls.IndexOf($put) -lt $calls.IndexOf($create)) 'Set protection before Stage 3 apply and first App credential'
     Assert-Equal ($put.Body | ConvertFrom-Json).reviewers[0].id 42 'Resolve reviewer to numeric GitHub ID'
     $created = $create.Body | ConvertFrom-Json
     Assert-Equal $created.subject 'repo:contoso-org/runner-check:environment:dev-apply' 'Federate exact Apply subject'
@@ -447,7 +453,9 @@ try {
     $appFixture = @{ bootstrapOidc = $true; targetEnvironment = 'uat'; existingApplyClientId = $app
         gitHubId = 'example-ghid'; planManagedIdentityClientId = $planId; tenantId = $tenant; oidcRepositories = @('removed', 'unowned') }
     Write-Fixture $appFixture
-    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","id":42}]}]}'
+    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","id":42}]}],"deployment_branch_policy":{"custom_branch_policies":true}}'
+    Assert-Throws "*requires 'uat-apply' environment protection*" { & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove }
+    $behavior.Environment = $behavior.Environment.Replace('"custom_branch_policies":true', '"protected_branches":true')
     Assert-Throws "*requires 'uat-apply' environment protection*" { & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove }
     $appFixture.applyApprovers = @('release-reviewer')
     Write-Fixture $appFixture
@@ -455,7 +463,8 @@ try {
     $null = & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove
     $put = Get-Calls cli | Where-Object Text -Like '* -X PUT */environments/uat-apply *'
     $policy = ($put.Body | ConvertFrom-Json).deployment_branch_policy
-    Assert-True ($policy.protected_branches -and $policy.custom_branch_policies -eq $false) 'UAT requires protected branches'
+    $branch = Get-Calls cli | Where-Object Text -Like '* -X POST */environments/uat-apply/deployment-branch-policies *'
+    Assert-True ($policy.protected_branches -eq $false -and $policy.custom_branch_policies -and ($branch.Body | ConvertFrom-Json).name -ceq 'main') 'UAT adds an explicit main branch policy'
     $deletes = @(Get-Calls cli | Where-Object Text -Like 'az ad app federated-credential delete *')
     Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like "* $ownedName") 'Delete only the recorded, exact hashed name; retain gh-stale'
     Assert-Equal ((Read-Fixture).oidcRepositories -join ',') 'runner-check' 'Persist ownership after OIDC sync'

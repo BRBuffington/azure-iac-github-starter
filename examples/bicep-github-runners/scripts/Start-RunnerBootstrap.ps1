@@ -4,7 +4,7 @@ param(
     [ValidateSet('Interactive', 'All', 'ResolveOrg', 'AzureStack', 'GitHubSync', 'SmokeVerify')]
     [string] $Phase = 'Interactive',
     [string] $ConfigPath = '',
-    [switch] $NonInteractive, [switch] $AutoApprove, [switch] $PreviewOnly, [switch] $BootstrapRepositories,
+    [switch] $NonInteractive, [switch] $AutoApprove, [switch] $PreviewOnly, [switch] $BootstrapRepositories, [switch] $BootstrapOidc,
     [scriptblock] $DeployStackInvoker,
     [scriptblock] $SyncRunnerInvoker = { param($Options) (& (Join-Path $PSScriptRoot 'Sync-GitHubPrivateRunner.ps1') @Options | Out-String) | ConvertFrom-Json },
     [scriptblock] $CliInvoker, [scriptblock] $PromptReader, [scriptblock] $ConfirmInvoker
@@ -184,6 +184,7 @@ function Invoke-RepositoryBootstrap {
             @{ Method = 'PATCH'; Path = $path; Body = @{ delete_branch_on_merge = $true } }
         }
         foreach ($environment in $planEnv, $applyEnv) {
+            if ($environment -eq $applyEnv -and ($azure -or $sync) -and $cfg.bootstrapOidc) { continue }
             $endpoint = "$path/environments/$environment"
             if ($null -eq $current -or $null -eq (Get-RepoObject $endpoint)) {
                 @{ Method = 'PUT'; Path = $endpoint; Body = $(if ($environment -eq $applyEnv) { $applyEnvBody } else { @{} }) }
@@ -217,6 +218,13 @@ function Set-OidcEnvironments($Endpoints) {
     foreach ($endpoint in $Endpoints) {
         $body = if ($endpoint.EndsWith("/$applyEnv")) { $applyEnvBody } else { @{} }
         $null = Invoke-BootstrapCli gh @('api', '--hostname', 'github.com', '-X', 'PUT', $endpoint, '--input', '-') ($body | ConvertTo-Json -Depth 4 -Compress)
+        if ($body['deployment_branch_policy']) {
+            $policyPath = "$endpoint/deployment-branch-policies"
+            $policies = foreach ($page in (Get-RepoObject $policyPath -Paginate)) { $page['branch_policies'] }
+            if (-not ($policies | Where-Object { $_ -and $_['name'] -ceq 'main' -and $_['type'] -eq 'branch' })) {
+                $null = Invoke-BootstrapCli gh @('api', '--hostname', 'github.com', '-X', 'POST', $policyPath, '--input', '-') '{"name":"main","type":"branch"}'
+            }
+        }
     }
 }
 function Invoke-OidcVariableBootstrap {
@@ -227,7 +235,7 @@ function Invoke-OidcVariableBootstrap {
     $appId = $cfg.existingApplyClientId; $appArgs = @('ad', 'app', 'federated-credential')
     $standaloneUami = $Phase -eq 'GitHubSync' -and -not $appId
     $credentials = if ($appId -or ($standaloneUami -and ($CliInvoker -or (Get-Command az -ErrorAction SilentlyContinue)))) { Get-ApplyCredentials } else { ,@() }
-    $environments = Test-OidcRepositories $credentials -RequireProtection:($standaloneUami -and $hadRecordedOidcIdentity)
+    $environments = Test-OidcRepositories
     $trusted = Get-TrustedApplySubjects $credentials
     $new = @($cfg.selectedRepositories | ForEach-Object { "repo:$($cfg.organization)/${_}:environment:$applyEnv" } | Where-Object { $appId -and $_ -cnotin $trusted })
     $removedSubjects = @($priorOidcRepos | Where-Object { $_ -and $_ -notin $cfg.selectedRepositories } | ForEach-Object { "repo:$($cfg.organization)/${_}:environment:$applyEnv" })
@@ -269,18 +277,24 @@ function Get-ApplyCredentials {
     if ($fic -isnot [array]) { throw 'Expected an Apply federated credential list.' }; return ,$fic
 }
 function Get-TrustedApplySubjects($Credentials) { $Credentials | Where-Object { $_['issuer'] -ceq $githubIssuer -and $tokenAudience -cin $_['audiences'] } | ForEach-Object { $_['subject'] } }
-function Test-OidcRepositories($Credentials, [switch] $RequireProtection) {
-    $trusted = Get-TrustedApplySubjects $Credentials; $hasGitHub = $Credentials | Where-Object { $_['name'] -like 'gh-*' -or $_['issuer'] -ceq $githubIssuer }
+function Test-OidcRepositories {
     foreach ($repo in $cfg.selectedRepositories) {
         $slug = "$($cfg.organization)/$repo"; $current = Get-RepoObject "repos/$slug"
+        $endpoint = "repos/$slug/environments/$applyEnv"
+        if ($cfg.applyApprovers.Count) { Write-Host "  PUT $endpoint (required reviewers$(if ($planEnv -in 'uat', 'prd') { '; ensure main branch policy' }))" }
         if (-not $current -and $script:pendingRepositories) { continue }
         if (-not $current -or $current['visibility'] -ne 'private' -or ($current['full_name'] -and $current['full_name'] -cne $slug)) { throw "OIDC requires the exact GitHub name of a private repository: '$slug'." }
-        $apply = Get-RepoObject "repos/$slug/environments/$applyEnv"
-        $policy = ($apply ?? @{})['deployment_branch_policy'] ?? @{}
-        if (($hasGitHub -or $cfg.existingApplyClientId -or $RequireProtection) -and "repo:${slug}:environment:$applyEnv" -cnotin $trusted -and $cfg.applyApprovers.Count -eq 0 -and
-            (-not ((($apply ?? @{})['protection_rules'] ?? @()) | Where-Object { $_['type'] -eq 'required_reviewers' -and ($_['reviewers'] ?? @()).Count -gt 0 }) -or
-            ($planEnv -in 'uat', 'prd' -and -not ($policy['protected_branches'] -or $policy['custom_branch_policies'])))) { throw "OIDC requires '$applyEnv' environment protection on '$slug'." }
-        if ($null -eq $apply -or $cfg.applyApprovers.Count) { "repos/$slug/environments/$applyEnv" }
+        if ($cfg.applyApprovers.Count) { $endpoint }
+        else {
+            $apply = (Get-RepoObject $endpoint) ?? @{}; $policy = $apply['deployment_branch_policy'] ?? @{}
+            $reviewers = $apply['protection_rules'] | Where-Object { $_ -and $_['type'] -eq 'required_reviewers' -and ($_['reviewers'] ?? @()).Count -gt 0 }
+            $defaultBranch = [uri]::EscapeDataString($current['default_branch'] ?? 'main')
+            $branchPolicy = $planEnv -notin 'uat', 'prd' -or
+                ($policy['custom_branch_policies'] -and (((Get-RepoObject "$endpoint/deployment-branch-policies") ?? @{})['branch_policies'] ?? @()).Count -gt 0) -or
+                ($policy['protected_branches'] -and (((Get-RepoObject "repos/$slug/branches/main") ?? @{})['protected'] -or
+                    ((Get-RepoObject "repos/$slug/rules/branches/$defaultBranch") ?? @()).Count -gt 0))
+            if (-not $reviewers -or -not $branchPolicy) { throw "OIDC requires '$applyEnv' environment protection on '$slug'." }
+        }
         if ($null -eq (Get-RepoObject "repos/$slug/environments/$planEnv")) { "repos/$slug/environments/$planEnv" }
     }
 }
@@ -314,6 +328,7 @@ $saved = @{}; $script:azureHandoffCleared = $false
 if (Test-Path -LiteralPath $ConfigPath) {
     $saved = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
     if ($saved -isnot [System.Collections.IDictionary]) { throw 'Inputs must be a non-secret JSON object.' }
+    if (-not $saved.ContainsKey('bootstrapOidc')) { $cfg.bootstrapOidc = $false }
     foreach ($key in $saved.Keys) {
         $value = $saved[$key]
         if (-not $cfg.ContainsKey($key) -or ($cfg[$key] -is [array] -and ($value -isnot [array] -or @($value | Where-Object { $_ -isnot [string] }).Count)) -or
@@ -330,7 +345,7 @@ $azure = $Phase -in 'All', 'AzureStack'
 $orgPhase = $Phase -in 'All', 'ResolveOrg', 'GitHubSync'
 $sync = $Phase -in 'All', 'GitHubSync'
 $smoke = $Phase -in 'All', 'SmokeVerify'
-if ($azure -or $sync) { Read-Fields bootstrapOidc }
+if ($BootstrapOidc) { $cfg.bootstrapOidc = $true } elseif ($azure -or $sync) { Read-Fields bootstrapOidc }
 if (-not $cfg.bootstrapOidc -and $hadRecordedOidcIdentity) { throw 'Refusing to disable bootstrapOidc while Plan/Apply identities are recorded; revoke existing trust first.' }
 if ($orgPhase -or $Phase -eq 'SmokeVerify' -or ($azure -and $cfg.bootstrapOidc)) { Read-Fields organization }
 if ($savedOrg -and $cfg.organization -ne $savedOrg) { $cfg.githubBusinessId = ''; Clear-AzureHandoff }
@@ -430,7 +445,7 @@ try {
             if (-not $user -or $user['type'] -cne 'User' -or ($user['id'] -isnot [int] -and $user['id'] -isnot [long]) -or $user['id'] -lt 1) { throw "Apply approver '$approver' is not a GitHub user with a numeric ID." }
             @{ type = 'User'; id = $user['id'] }
         })
-        if ($planEnv -in 'uat', 'prd') { $applyEnvBody.deployment_branch_policy = @{ protected_branches = $true; custom_branch_policies = $false } }
+        if ($planEnv -in 'uat', 'prd') { $applyEnvBody.deployment_branch_policy = @{ protected_branches = $false; custom_branch_policies = $true } }
     }
     Write-StageBanner 2 'Resolve GitHub Organization ID & Optional Hub Firewall Pre-Check'
     if ($orgPhase -and ($Phase -eq 'ResolveOrg' -or -not $cfg.githubBusinessId)) {
@@ -449,9 +464,9 @@ try {
     if ($azure -and $cfg.bootstrapOidc) {
         $cfg.tenantId = (Invoke-BootstrapCli az (@('account', 'show', '--query', 'tenantId', '-o', 'tsv') + $subscription)).Output
         if ($cfg.tenantId -notmatch "^$guidPattern$") { throw 'Invalid Azure subscription tenantId.' }
-        $credentials = Get-ApplyCredentials
+        $null = Get-ApplyCredentials
         if ($orgPhase -and $cfg.bootstrapRepositories -and (Invoke-RepositoryBootstrap)) { $applied = $true }
-        $oidcEnvironments = Test-OidcRepositories $credentials
+        $oidcEnvironments = Test-OidcRepositories
     }
     Write-StageBanner 3 'Guarded Azure Runner Stack Preview & Confirmed Apply'
     if ($azure) {
@@ -501,7 +516,7 @@ try {
         if (-not $preview.whatIfGuarded -or -not $effective) { throw 'Azure what-if did not return a guarded parameter selection.' }
         if ($script:pendingRepositories) { Write-Warning 'Azure apply deferred until pending private repositories are created.' }
         if (-not $script:pendingRepositories -and (Confirm-Action 'Confirm Azure Deployment Stack' "Apply Deployment Stack '$($cfg.stackName)' with denyDelete protection?")) {
-            if ($cfg.bootstrapOidc -and -not $cfg.existingApplyClientId -and $cfg.applyApprovers.Count) { Set-OidcEnvironments $oidcEnvironments }
+            if ($cfg.bootstrapOidc -and $cfg.applyApprovers.Count) { Set-OidcEnvironments $oidcEnvironments }
             if ($fallback -and $deploy.ContainsKey('FallbackCreateVNetParametersFile') -and $effective -eq $fallback) {
                 $deploy.AllowOwnedVNet = $true
                 foreach ($name in 'ExistingVNetResourceGroupName', 'ExistingVNetName', 'ExistingSubnetName') { $deploy.Remove($name) }

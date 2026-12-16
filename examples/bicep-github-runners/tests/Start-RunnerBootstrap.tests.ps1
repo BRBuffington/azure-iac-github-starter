@@ -264,11 +264,14 @@ try {
     $tests++
 
     # 9. ResolveOrg refreshes a saved ID; existing guardrails are not rewritten.
-    Write-Fixture @{ githubBusinessId = '9999'; bootstrapRepositories = $true }
+    Write-Fixture @{ githubBusinessId = '9999'; bootstrapRepositories = $true; gitHubId = 'stale-ghid'; effectiveParametersFile = 'stale.bicepparam' }
     $behavior.Repo = 'private'
     $calls.Clear()
     $null = & $wizard @common -Phase ResolveOrg -NonInteractive -AutoApprove
-    Assert-Equal (Read-Fixture).githubBusinessId '1003' 'ResolveOrg refreshes the ID for an unchanged organization'
+    $resolved = Read-Fixture
+    Assert-Equal $resolved.githubBusinessId '1003' 'ResolveOrg refreshes the ID for an unchanged organization'
+    Assert-True ($resolved.gitHubId -ceq '' -and $resolved.effectiveParametersFile -ceq '') 'ResolveOrg clears the stale Azure ID and pin'
+    Assert-True ($resolved.bootstrapRepositories -is [bool]) 'Repository bootstrap setting stays a JSON boolean'
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like '* -X *').Count 0 'Do not write existing guardrails'
     $behavior.RulesetEnforcement = 'disabled'
     Assert-Throws '*not active*' { & $wizard @common -Phase ResolveOrg -NonInteractive -AutoApprove }

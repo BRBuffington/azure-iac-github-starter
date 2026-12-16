@@ -27,8 +27,8 @@ Teams skipping local Day-0 apply can promote generated existing-subnet
 `.bicepparam` files directly through `bicep-cd.yml` for Day 0 and Day 2.
 The default workflow rejects dedicated VNet (`createRunnerVnet`) changes; for
 Day 0 and Day 2, use the wizard or `Deploy-GitHubRunnerStack.ps1 -AllowOwnedVNet`,
-or pass `--allow-owned-vnet` in the runner guard step of your private copy of
-`bicep-cd.yml`.
+or pass `--allow-owned-vnet` (plus `--owned-rg-id "/subscriptions/<subId>/resourceGroups/<rgName>"` at
+resource-group scope) in the runner guard step of your private copy of `bicep-cd.yml`.
 
 ### 2026-12-15 — Separate Foundry evaluation query connectivity from dataset access
 

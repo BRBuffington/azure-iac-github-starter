@@ -211,7 +211,7 @@ if (Test-Path -LiteralPath $ConfigPath) {
             ($cfg[$key] -is [bool] -and $value -isnot [bool]) -or ($cfg[$key] -isnot [array] -and $cfg[$key] -isnot [bool] -and $null -ne $value -and $value -isnot [string] -and $value -isnot [ValueType])) {
             throw 'Inputs contain an unknown field or an unsupported value type. Use only documented non-secret values.'
         }
-        if ($null -ne $value) { $cfg[$key] = if ($cfg[$key] -is [string]) { ([string]$value).Trim() } else { ,$value } }
+        if ($null -ne $value) { $cfg[$key] = if ($cfg[$key] -is [string]) { ([string]$value).Trim() } elseif ($cfg[$key] -is [array]) { ,$value } else { $value } }
     }
 }
 $savedOrg = $cfg.organization
@@ -297,8 +297,13 @@ try {
     }
     Write-StageBanner 2 'Resolve GitHub Organization ID & Optional Hub Firewall Pre-Check'
     if ($orgPhase -and ($Phase -eq 'ResolveOrg' -or -not $cfg.githubBusinessId)) {
+        $oldBusinessId = $cfg.githubBusinessId
         $cfg.githubBusinessId = [string](Invoke-SyncRunner @{ Mode = 'ResolveOrg'; Organization = $cfg.organization }).githubBusinessId
         if ($cfg.githubBusinessId -notmatch '^[0-9]+$') { throw 'GitHub organization ID did not resolve to a numeric value.' }
+        if ($oldBusinessId -and $cfg.githubBusinessId -ne $oldBusinessId) {
+            $cfg.effectiveParametersFile = ''; $cfg.gitHubId = ''
+            $effective = ''; $pinned = $false
+        }
         Save-Inputs
     }
     $subscription = @(if ($cfg.subscriptionId) { '--subscription', $cfg.subscriptionId })

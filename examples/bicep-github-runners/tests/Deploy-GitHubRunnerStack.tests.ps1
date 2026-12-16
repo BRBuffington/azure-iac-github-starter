@@ -43,6 +43,7 @@ function Reset-Mocks {
     $global:stackJson='{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123","githubNetworkSettingsResourceId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-runners-eus/providers/GitHub.Network/networkSettings/network-settings"}}}}'
     $global:resourceGitHubId='github-id-from-resource'; $global:providerRegistrationState='Registered'; $global:blankNetworkCommand=''; $env:BICEP_BIN='bicep'
     $global:networkProbeError=''; $global:resourceGroupExists='true'
+    $global:compiledParams='{"parameters":{}}'; $global:credentials=@{}
 }
 function az {
     $arguments = [string[]]$args
@@ -51,7 +52,8 @@ function az {
     $command = $arguments -join ' '
     switch -Regex ($command) {
         '^account set ' { return }
-        '^bicep (lint|build-params) ' { return }
+        '^bicep lint ' { return }
+        '^bicep build-params ' { return $global:compiledParams }
         '^provider show ' { return $global:providerRegistrationState }
         '^provider register ' { return }
         '^group exists ' { return $global:resourceGroupExists }
@@ -69,11 +71,16 @@ function az {
         }
         '^deployment (group|sub) what-if ' { return '{"changes":[]}' }
         '^stack (group|sub) create ' { return $stackJson }
+        '^identity federated-credential list ' {
+            $id = $arguments[[Array]::IndexOf($arguments, '--identity-name') + 1]
+            return (ConvertTo-Json -InputObject $global:credentials[$id] -Compress)
+        }
+        '^identity federated-credential delete ' { return }
         '^resource show ' { return $resourceGitHubId }
         default { throw "Unexpected Azure CLI command: $command" }
     }
 }
-function bicep { $global:bicepCalls.Add([string[]]$args); $global:LASTEXITCODE=0 }
+function bicep { $global:bicepCalls.Add([string[]]$args); $global:LASTEXITCODE=0; if ($args[0] -eq 'build-params') { return $global:compiledParams } }
 function python {
     $invocation = [string[]]$args
     if ($invocation[0] -like '*_guard_branch.py') {
@@ -159,6 +166,32 @@ try {
     Assert-ContainsPair $create '--subscription' $subscriptionId 'RG stack create explicitly selects subscription'
     foreach ($expected in @('--action-on-unmanage','detachAll','--deny-settings-mode','denyDelete','--deny-settings-apply-to-child-scopes','--yes')) {
         Assert-True ($create -contains $expected) "Stack create must include $expected"
+    }
+    Assert-True (-not (Get-Call '^identity ')) 'No credential reconciliation without workflowOidc'
+    $env:BICEP_BIN = ''
+    $global:compiledParams = @{ parametersJson = '{"parameters":{"workflowOidc":{"value":{"githubOrganization":"example-org","repositories":["current"],"applyEnvironments":["prod-apply"]}}}}' } | ConvertTo-Json
+    foreach ($tier in 'plan', 'apply') {
+        $stack.outputs.runnerStamp.value["${tier}ManagedIdentityResourceId"] = "/subscriptions/$subscriptionId/resourceGroups/rg-runners-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-$tier"
+        $environment = if ($tier -eq 'plan') { 'uat' } else { 'prod-apply' }
+        $global:credentials["id-$tier"] = @(
+            @{ name = "gh-current-$tier"; subject = "repo:example-org/current:environment:$environment" }
+            @{ name = "gh-removed-$tier"; subject = "repo:example-org/removed:environment:$environment" }
+            @{ name = "other-$tier"; subject = "repo:example-org/removed:environment:$environment" }
+        )
+    }
+    $global:stackJson = $stack | ConvertTo-Json -Depth 6
+    $azCalls.Clear()
+    & $scriptPath @base | Out-Null
+    Assert-True (-not (Get-Call '^identity ')) 'Preview never reconciles credentials'
+    & $scriptPath @base -Apply -DenySettingsMode denyDelete | Out-Null
+    Assert-ContainsPair (Get-Call '^stack group create ') '--deny-settings-excluded-actions' `
+        'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete' 'Permit only FIC delete through the inherited stack deny'
+    $deletes = @($azCalls | Where-Object { ($_ -join ' ') -match '^identity federated-credential delete ' })
+    Assert-Equal $deletes.Count 2 'Only removed repository credentials are deleted'
+    Assert-True ((Get-CallIndex '^identity federated-credential list ') -gt (Get-CallIndex '^stack group create ')) 'Reconcile after detaching stale credentials'
+    foreach ($tier in 'plan', 'apply') {
+        $delete = $deletes | Where-Object { $_ -contains "id-$tier" }
+        Assert-True (($delete -join ' ') -like "*--name gh-removed-$tier --yes*") "Preserve current and non-gh credentials on $tier"
     }
     Reset-Mocks
     $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'

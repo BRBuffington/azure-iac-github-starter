@@ -30,12 +30,13 @@ function Invoke-Bicep {
     param([ValidateSet('lint', 'build-params')][string] $Command, [string] $File)
     if (-not [string]::IsNullOrWhiteSpace($env:BICEP_BIN)) {
         if ($Command -eq 'lint') { $null = & $env:BICEP_BIN lint $File }
-        else { $null = & $env:BICEP_BIN build-params $File --stdout }
+        else { $result = & $env:BICEP_BIN build-params $File --stdout }
         if ($LASTEXITCODE -ne 0) { throw "Bicep failed with exit code $LASTEXITCODE." }
+        if ($Command -eq 'build-params') { return $result }
         return
     }
     if ($Command -eq 'lint') { $null = Invoke-AzureCli bicep lint --file $File }
-    else { $null = Invoke-AzureCli bicep build-params --file $File --stdout }
+    else { return Invoke-AzureCli bicep build-params --file $File --stdout }
 }
 function Get-Prop {
     param([AllowNull()][object] $Object, [string] $Name)
@@ -121,7 +122,14 @@ if ($RunnerMode -eq 'apnHosted') {
 }
 
 Invoke-Bicep lint $templateFile
-Invoke-Bicep build-params $effectiveParametersFile
+$compiled = Invoke-Bicep build-params $effectiveParametersFile
+$workflowOidc = $null
+if ($Apply) {
+    $compiled = ConvertFrom-Json -InputObject ($compiled -join "`n") -AsHashtable
+    if ($compiled['parametersJson']) { $compiled = ConvertFrom-Json -InputObject $compiled['parametersJson'] -AsHashtable }
+    $oidcParameter = $compiled['parameters']['workflowOidc']
+    if ($oidcParameter) { $workflowOidc = $oidcParameter['value'] }
+}
 $scopeArgs = if ($Scope -eq 'rg') { @('--resource-group', $ResourceGroupName) } else { @('--location', $Location) }
 $cliScope = if ($Scope -eq 'rg') { 'group' } else { 'sub' }
 $validationLevel = if ($Apply) { 'Provider' } else { 'ProviderNoRbac' }
@@ -150,13 +158,45 @@ $runnerOutput = $null
 if ($Apply) {
     $createArgs = @('stack', $cliScope, 'create', '--name', $StackName, '--subscription', $SubscriptionId) + $scopeArgs + @('--template-file', $templateFile, '--parameters', $effectiveParametersFile,
         '--action-on-unmanage', 'detachAll', '--deny-settings-mode', $DenySettingsMode)
-    if ($DenySettingsMode -ne 'none') { $createArgs += '--deny-settings-apply-to-child-scopes' }
+    if ($DenySettingsMode -ne 'none') {
+        $createArgs += '--deny-settings-apply-to-child-scopes'
+        if ($null -ne $workflowOidc) {
+            # The managed UAMI's deny assignment would otherwise cover detached credentials too.
+            $createArgs += '--deny-settings-excluded-actions', 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete'
+        }
+    }
     $createArgs += @('--yes', '--output', 'json')
     $stackRaw = @(Invoke-AzureCli @createArgs)
     $stack = if ($stackRaw.Count -eq 1 -and $stackRaw[0] -isnot [string]) { $stackRaw[0] } else { ($stackRaw -join [Environment]::NewLine) | ConvertFrom-Json }
     $runnerStamp = Get-Prop (Get-Prop $stack 'outputs') 'runnerStamp'
     $runnerValue = Get-Prop $runnerStamp 'value'
     $runnerOutput = if ($runnerValue) { $runnerValue } else { $runnerStamp }
+    if ($null -ne $workflowOidc) {
+        $environments = @{
+            plan = $workflowOidc['previewEnvironments'] ?? @('dev-pilot', 'dev', 'uat', 'prd')
+            apply = $workflowOidc['applyEnvironments'] ?? @('dev-pilot-apply', 'dev-apply', 'uat-apply', 'prd-apply')
+        }
+        # Revoke stale trust after the stack detaches it, without deleting shared resources.
+        foreach ($tier in 'plan', 'apply') {
+            $uamiResourceId = [string](Get-Prop $runnerOutput "${tier}ManagedIdentityResourceId")
+            if (-not $uamiResourceId.Trim()) { continue }
+            if ($uamiResourceId -notmatch '^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\.ManagedIdentity/userAssignedIdentities/([^/]+)$') {
+                throw "Invalid $tier managed identity resource ID returned by the stack."
+            }
+            $identityArgs = @('--subscription', $Matches[1], '--resource-group', $Matches[2], '--identity-name', $Matches[3])
+            $expectedSubjects = foreach ($repo in $workflowOidc['repositories']) {
+                foreach ($envName in $environments[$tier]) { "repo:$($workflowOidc['githubOrganization'])/${repo}:environment:$envName" }
+            }
+            $existing = Invoke-AzureCli identity federated-credential list @identityArgs --output json
+            $credentials = ConvertFrom-Json -InputObject ($existing -join "`n") -AsHashtable -NoEnumerate
+            if ($credentials -isnot [array]) { throw "Expected a federated credential list for the $tier managed identity." }
+            foreach ($cred in $credentials) {
+                if ($cred['name'] -like 'gh-*' -and $cred['subject'] -cnotin $expectedSubjects) {
+                    $null = Invoke-AzureCli identity federated-credential delete @identityArgs --name $cred['name'] --yes
+                }
+            }
+        }
+    }
     $runnerVnetResourceId = [string](Get-Prop $runnerOutput 'runnerVnetResourceId')
     $runnerSubnetResourceId = [string](Get-Prop $runnerOutput 'runnerSubnetResourceId')
     if ($RunnerMode -eq 'apnHosted') {

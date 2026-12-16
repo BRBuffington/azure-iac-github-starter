@@ -249,7 +249,7 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(resources['microsoft.resources/resourcegroups']['id'], RUNNER_RG)
                 self.assertEqual(snapshot['outputs'], baseline['outputs'])
 
-    def test_workflow_oidc_separates_plan_and_apply_credentials(self):
+    def test_workflow_oidc_creates_distinct_plan_and_apply_uamis(self):
         oidc = "\nparam workflowOidc = { githubOrganization: 'example-org', repositories: ['example-app'] }\n"
         for sub_scope in (False, True):
             with self.subTest(sub_scope=sub_scope):
@@ -265,17 +265,27 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(len(credentials), 8)
                 for identity, suffix in (('plan', ''), ('apply', '-apply')):
                     parent = identities[f'id-coe-runners-{identity}-prd-eus']
-                    actual = {r['id'].rsplit('/', 1)[-1]: r['properties'] for r in credentials
-                              if r['id'].startswith(f'{parent}/')}
-                    expected = {
-                        f'gh-0-{env}{suffix}': {
-                            'issuer': 'https://token.actions.githubusercontent.com',
-                            'audiences': ['api://AzureADTokenExchange'],
-                            'subject': f'repo:example-org/example-app:environment:{env}{suffix}',
-                        }
+                    actual = [r for r in credentials if r['id'].startswith(f'{parent}/')]
+                    names = {r['id'].rsplit('/', 1)[-1] for r in actual}
+                    self.assertEqual(len(names), len(actual))
+                    self.assertTrue(all(name.startswith('gh-') for name in names))
+                    self.assertEqual({r['properties']['subject'] for r in actual}, {
+                        f'repo:example-org/example-app:environment:{env}{suffix}'
                         for env in ('dev-pilot', 'dev', 'uat', 'prd')
-                    }
-                    self.assertEqual(actual, expected)
+                    })
+                    for r in actual:
+                        self.assertEqual(r['properties']['issuer'], 'https://token.actions.githubusercontent.com')
+                        self.assertEqual(r['properties']['audiences'], ['api://AzureADTokenExchange'])
+
+        by_order = []
+        for name, repos in (('oidc-ab', "['example-a', 'example-b']"), ('oidc-ba', "['example-b', 'example-a']")):
+            self.variant(APN, name, lambda s: s + oidc.replace("['example-app']", repos))
+            self.assert_snapshot_ok(self.snapshot(name, 'Overwrite'))
+            snapshot, _ = self.load(name)
+            by_order.append({(r['id'], r['properties']['subject']) for r in snapshot['predictedResources']
+                             if r['type'].endswith('/federatedIdentityCredentials')})
+        self.assertEqual(len(by_order[0]), 16)
+        self.assertEqual(*by_order)
 
         self.variant(APN, 'oidc-overlap', lambda s: s + oidc.replace("['example-app']", "['example-app'], applyEnvironments: ['DEV']"))
         result = self.snapshot('oidc-overlap', 'Overwrite')

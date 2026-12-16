@@ -255,11 +255,11 @@ type WorkflowCredential = {
 func workflowCredentials(org string, repositories string[], environments string[]) WorkflowCredential[] =>
   flatten(map(
     repositories,
-    (repo, rIdx) =>
+    repo =>
       map(environments, envName => {
         issuer: 'https://token.actions.githubusercontent.com'
         audiences: ['api://AzureADTokenExchange']
-        name: 'gh-${rIdx}-${envName}'
+        name: 'gh-${uniqueString(toLower(org), toLower(repo), toLower(envName))}'
         subject: 'repo:${org}/${repo}:environment:${envName}'
       })
   ))

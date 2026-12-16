@@ -103,7 +103,9 @@ function Assert-Inputs {
 }
 
 function New-BootstrapParameters($Variant, [string[]] $NetworkParameters) {
-    $stem = "bootstrap-$($cfg.stackName)-$Variant"
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $targetHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($cfg.subscriptionId.ToLowerInvariant())|$($cfg.resourceGroupName.ToLowerInvariant())|$ConfigPath"))).Replace('-', '').Substring(0, 8).ToLowerInvariant() } finally { $sha.Dispose() }
+    $stem = "bootstrap-$($cfg.stackName)-$targetHash-$Variant"
     $envName = if ($rgParts) { $rgParts.env } else { 'prd' }
     $envTag = @{ dev = 'Dev'; uat = 'Uat'; prd = 'Prod' }[$envName]
     $common = @(
@@ -205,9 +207,13 @@ $azure = $Phase -in 'All', 'AzureStack'
 $orgPhase = $Phase -in 'All', 'ResolveOrg', 'GitHubSync'
 $sync = $Phase -in 'All', 'GitHubSync'
 $smoke = $Phase -in 'All', 'SmokeVerify'
-$pinned = $azure -and $cfg.effectiveParametersFile -and (Test-Path -LiteralPath $cfg.effectiveParametersFile -PathType Leaf)
 if ($orgPhase -or $Phase -eq 'SmokeVerify') { Read-Fields organization }
-if ($savedOrg -and $cfg.organization -ne $savedOrg) { $cfg.githubBusinessId = '' }
+if ($savedOrg -and $cfg.organization -ne $savedOrg) {
+    $cfg.githubBusinessId = ''
+    $cfg.gitHubId = ''
+    $cfg.effectiveParametersFile = ''
+}
+$pinned = $azure -and $cfg.effectiveParametersFile -and (Test-Path -LiteralPath $cfg.effectiveParametersFile -PathType Leaf)
 if ($orgPhase) {
     if ($BootstrapRepositories) { $cfg.bootstrapRepositories = $true } else { Read-Fields bootstrapRepositories }
     if ($sync -or $cfg.bootstrapRepositories) { Read-Fields selectedRepositories }
@@ -267,8 +273,8 @@ try {
                 }
             }
         }
-        if (-not $env:GH_TOKEN -and -not $env:GITHUB_TOKEN) {
-            $env:GH_TOKEN = (Invoke-BootstrapCli gh @('auth', 'token', '--hostname', 'github.com')).Output
+        if (-not $env:GH_TOKEN) {
+            $env:GH_TOKEN = if ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { (Invoke-BootstrapCli gh @('auth', 'token', '--hostname', 'github.com')).Output }
             if (-not $env:GH_TOKEN) { throw 'GitHub CLI did not return credentials. Sign in or set GH_TOKEN.' }
         }
     }
@@ -339,6 +345,8 @@ try {
             $applied = $true
             if ($cfg.runnerVnetResourceId) { Write-Host "VNet peerings (provisioning states): $((Invoke-BootstrapCli az @('network', 'vnet', 'show', '--ids', $cfg.runnerVnetResourceId, '--query', 'virtualNetworkPeerings[].provisioningState', '-o', 'tsv') -AllowFailure).Output)" }
             if ($cfg.privateDnsResourceGroup -and $cfg.privateDnsZoneName) { Write-Host "Private DNS VNet links: $((Invoke-BootstrapCli az (@('network', 'private-dns', 'link', 'vnet', 'list', '-g', $cfg.privateDnsResourceGroup, '-z', $cfg.privateDnsZoneName, '--query', '[].virtualNetwork.id', '-o', 'tsv') + $subscription) -AllowFailure).Output)" }
+        } elseif ($Phase -eq 'All' -and (-not $pinned -or $effective -ne $cfg.effectiveParametersFile)) {
+            $cfg.gitHubId = ''
         }
     }
     Write-StageBanner 4 'Optional Repository Guardrails & GitHub Runner Group Sync'

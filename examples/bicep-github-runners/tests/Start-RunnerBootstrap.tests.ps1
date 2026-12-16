@@ -1,10 +1,11 @@
-#Requires -Version 7.0
+#Requires -Version 7.1
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $wizard = Join-Path $PSScriptRoot '../scripts/Start-RunnerBootstrap.ps1'
 $configs = (Resolve-Path (Join-Path $PSScriptRoot '../configs')).Path
 $stack = "bootstrap-test-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 $inputs = Join-Path $configs "$stack.inputs.json"
+$alternateInputs = Join-Path $configs "$stack.alternate.inputs.json"
 $calls = [Collections.Generic.List[hashtable]]::new()
 $choices = [Collections.Generic.List[string]]::new()
 $sub = '00000000-0000-0000-0000-000000000103'
@@ -89,13 +90,13 @@ $deploy = {
             runnerVnetResourceId = 'example-vnet'; runnerSubnetResourceId = 'example-subnet'
         }
     }
-    $effective = $Options['FallbackCreateVNetParametersFile'] ?? $Options.ParametersFile
+    $effective = $behavior.PreviewParametersFile ?? $Options['FallbackCreateVNetParametersFile'] ?? $Options.ParametersFile
     [pscustomobject]@{ effectiveParametersFile = $effective; whatIfGuarded = $behavior.Guarded }
 }
 $sync = {
     param($Options)
     $calls.Add(@{ Kind = 'sync'; Options = $Options.Clone() })
-    Assert-Equal $env:GH_TOKEN 'offline-fixture-credential' 'Token is available only in the wizard session'
+    Assert-Equal $env:GH_TOKEN $behavior.ExpectedToken 'Token is available only in the wizard session'
     if ($Options.Mode -eq 'ResolveOrg') {
         $id = if ($Options.Organization -eq 'example-replay-org') { '1004' } else { '1003' }
         return [pscustomobject]@{ githubBusinessId = $id }
@@ -104,6 +105,8 @@ $sync = {
     [pscustomobject]@{ runnerGroupId = 42; networkConfigurationId = 'net-42'; hostedRunnerId = 73 }
 }
 $behavior = @{ Version = '2.100.0'; AcrAccess = 'Disabled'; Repo = 'missing'; Guarded = $true; NeedsLogin = $false; NeedsRefresh = $false }
+$behavior.ExpectedToken = 'offline-fixture-credential'
+$behavior.PreviewParametersFile = $null
 $common = @{ ConfigPath = $inputs; CliInvoker = $cli; DeployStackInvoker = $deploy; SyncRunnerInvoker = $sync }
 $oldToken = $env:GH_TOKEN
 $oldFallbackToken = $env:GITHUB_TOKEN
@@ -132,6 +135,7 @@ try {
     } -AutoApprove
     Assert-Equal $resolved.Phase 'ResolveOrg' 'Interactive phase selection'
     Assert-Equal (Read-Fixture).githubBusinessId '1003' 'Resolved ID persisted'
+    Assert-True (Read-Fixture).bootstrapRepositories 'Repository bootstrap opt-in persisted'
     Assert-True (-not ($choices -match '^subscriptionId')) 'No Azure inputs in ResolveOrg'
     $repoWrites = @((Get-Calls cli) | Where-Object Text -Like '* -X *')
     Assert-Equal $repoWrites.Count 6 'Create, patch, three environments, and one ruleset'
@@ -204,7 +208,21 @@ try {
     $behavior.Guarded = $true
     $tests++
 
-    # 6. Azure sign-in validates the version, requires a GUID for device login and permits RG scope.
+    # 6. A declined apply only permits All to preview sync when the preview matched the saved pin.
+    $calls.Clear()
+    $null = & $wizard @common -Phase All -NonInteractive -PreviewOnly
+    Assert-Equal (Get-Calls sync).Options.NetworkSettingsId $saved.gitHubId 'Matching pin allows a runner sync preview'
+    Assert-True (-not (Get-Calls sync).Options['Apply']) 'PreviewOnly prevents runner sync writes'
+    $calls.Clear()
+    $behavior.PreviewParametersFile = $saved.effectiveParametersFile -replace '-vnet\.', '-existing.'
+    $declined = & $wizard @common -Phase All -NonInteractive -ConfirmInvoker { $false }
+    Assert-Equal @(Get-Calls deploy).Count 1 'Mismatched preview was not applied'
+    Assert-Equal @(Get-Calls sync).Count 0 'Mismatched preview cannot pass the saved ID to sync'
+    Assert-Equal $declined.'Azure GitHubId Tag' '(pending Azure apply)' 'Declined preview does not report the stale ID'
+    $behavior.PreviewParametersFile = $null
+    $tests++
+
+    # 7. Azure sign-in validates the version, requires a GUID for device login and permits RG scope.
     Write-Fixture @{ scope = 'rg'; githubBusinessId = '1003'; existingSubnetResourceId = ''; existingVNetName = 'vnet-spoke' }
     $behavior.Version = '2.75.9'
     Assert-Throws '*2.76.0*' { & $wizard @common -Phase AzureStack -NonInteractive }
@@ -221,7 +239,7 @@ try {
     $behavior.NeedsLogin = $false
     $tests++
 
-    # 7. Missing handoff, malformed inputs, and unsupported JSON fields fail closed.
+    # 8. Missing handoff, malformed inputs, and unsupported JSON fields fail closed.
     Write-Fixture
     Assert-Throws '*ResolveOrg first*' { & $wizard @common -Phase AzureStack -NonInteractive }
     Assert-Throws '*gitHubId is required*' { & $wizard @common -Phase GitHubSync -NonInteractive }
@@ -233,7 +251,7 @@ try {
     Assert-Throws '*unknown field*' { & $wizard @common -Phase ResolveOrg -NonInteractive }
     $tests++
 
-    # 8. ResolveOrg refreshes a saved ID; existing guardrails are not rewritten.
+    # 9. ResolveOrg refreshes a saved ID; existing guardrails are not rewritten.
     Write-Fixture @{ githubBusinessId = '9999'; bootstrapRepositories = $true }
     $behavior.Repo = 'private'
     $calls.Clear()
@@ -247,7 +265,7 @@ try {
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like '* -X *').Count 0 'Public/forbidden lookup causes no writes'
     $tests++
 
-    # 9. A public ACR cannot trigger a smoke run; confirm controls dispatch.
+    # 10. A public ACR cannot trigger a smoke run; confirm controls dispatch.
     Write-Fixture
     $behavior.AcrAccess = 'Enabled'
     $calls.Clear()
@@ -259,7 +277,7 @@ try {
     Assert-True ((Get-Content -LiteralPath $wizard -Raw) -notmatch 'Local Azure apply is disabled') 'Native Day-0 confirmed apply path remains wired to Deploy-GitHubRunnerStack.ps1'
     $tests++
 
-    # 10. A GitHub-only admin can apply the sync without Azure tooling or smoke dispatch.
+    # 11. A GitHub-only admin can apply the sync without Azure tooling or smoke dispatch.
     Write-Fixture @{ githubBusinessId = '1003'; gitHubId = 'example-ghid' }
     $calls.Clear()
     $null = & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove
@@ -268,18 +286,63 @@ try {
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *').Count 0 'GitHubSync must not dispatch smoke'
     $tests++
 
-    # 11. Changing the organization during replay invalidates the previously resolved ID.
+    # 12. Changing the organization invalidates an applied pin and regenerates parameters for the new ID.
+    Write-Fixture @{
+        resourceGroupName = $saved.resourceGroupName; scope = $saved.scope; createVNetAddressPrefix = ''
+        githubBusinessId = $saved.githubBusinessId; gitHubId = $saved.gitHubId; effectiveParametersFile = $saved.effectiveParametersFile
+    }
     $calls.Clear()
-    $null = & $wizard @common -Phase GitHubSync -PreviewOnly -PromptReader {
+    $null = & $wizard @common -Phase All -PreviewOnly -PromptReader {
         param($Label)
         if ($Label -like 'organization *') { 'example-replay-org' }
         elseif ($Label -like 'selectedWorkflows *') { 'example-replay-org/runner-check/.github/workflows/smoke.yml@refs/heads/main' }
         else { '' }
     }
-    $resolutions = @((Get-Calls sync) | Where-Object { $_.Options.Mode -eq 'ResolveOrg' })
-    Assert-Equal $resolutions.Count 1 'Replay resolves the new organization once'
-    Assert-Equal $resolutions[0].Options.Organization 'example-replay-org' 'Resolver receives the edited organization'
-    Assert-Equal (Read-Fixture).githubBusinessId '1004' 'Replay persists the new organization ID'
+    $syncs = @(Get-Calls sync)
+    Assert-Equal $syncs.Count 1 'Replay resolves the organization without syncing a stale Azure ID'
+    Assert-Equal $syncs[0].Options.Mode 'ResolveOrg' 'Replay resolves the new organization'
+    Assert-Equal $syncs[0].Options.Organization 'example-replay-org' 'Resolver receives the edited organization'
+    $updated = Read-Fixture
+    Assert-Equal $updated.githubBusinessId '1004' 'Replay persists the new organization ID'
+    Assert-Equal $updated.gitHubId '' 'Organization change clears the saved Azure ID'
+    Assert-Equal $updated.effectiveParametersFile '' 'Organization change clears the saved pin'
+    $generated = (Get-Calls deploy).Options.ParametersFile
+    Assert-True ($generated -ne $saved.effectiveParametersFile) 'Replay does not reuse the old pin'
+    $base = $generated -replace '\.sub\.bicepparam$', '.bicepparam'
+    Assert-True ((Get-Content -LiteralPath $base -Raw) -match "githubBusinessId: '1004'") 'Regenerated parameters use the new organization ID'
+    $tests++
+
+    # 13. GITHUB_TOKEN alone is forwarded to the sync invoker and is not retained as GH_TOKEN.
+    Write-Fixture @{ githubBusinessId = '1003'; gitHubId = 'example-ghid' }
+    $calls.Clear()
+    $env:GH_TOKEN = $null
+    $env:GITHUB_TOKEN = 'env-github-token'
+    $behavior.ExpectedToken = 'env-github-token'
+    $null = & $wizard @common -Phase GitHubSync -NonInteractive -PreviewOnly
+    Assert-Equal @(Get-Calls sync).Count 1 'Sync invoker observed the forwarded token'
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh auth token *').Count 0 'No CLI token lookup if GITHUB_TOKEN is set'
+    Assert-True ($null -eq $env:GH_TOKEN) 'Restored absent GH_TOKEN after forwarding'
+    $env:GITHUB_TOKEN = $null
+    $behavior.ExpectedToken = 'offline-fixture-credential'
+    $tests++
+
+    # 14. Separate input files with an otherwise identical target do not overwrite each other's parameters.
+    Write-Fixture @{ scope = 'rg'; githubBusinessId = '1003'; resourceGroupName = 'rg-coe-shared-prd-eus'; createVNetAddressPrefix = '' }
+    Copy-Item -LiteralPath $inputs -Destination $alternateInputs
+    $alternate = $common.Clone()
+    $alternate.ConfigPath = $alternateInputs
+    $calls.Clear()
+    $null = & $wizard @common -Phase AzureStack -NonInteractive -PreviewOnly
+    $null = & $wizard @alternate -Phase AzureStack -NonInteractive -PreviewOnly
+    $deploys = @(Get-Calls deploy)
+    $firstFile = $deploys[0].Options.ParametersFile
+    $secondFile = $deploys[1].Options.ParametersFile
+    $pattern = "^bootstrap-$([regex]::Escape($stack))-[0-9a-f]{8}-existing\.bicepparam$"
+    foreach ($path in $firstFile, $secondFile) {
+        Assert-True ((Split-Path -Leaf $path) -cmatch $pattern) 'Filename includes an eight-hex target hash'
+        Assert-True (Test-Path -LiteralPath $path -PathType Leaf) 'Generated parameter file exists'
+    }
+    Assert-True ($firstFile -ne $secondFile) 'Different input file paths produce different parameter filenames'
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport
@@ -287,6 +350,7 @@ try {
     $env:GITHUB_TOKEN = $oldFallbackToken
     $env:AZURE_BICEP_USE_BINARY_FROM_PATH = $oldBicepPath
     if (Test-Path -LiteralPath $inputs) { Remove-Item -LiteralPath $inputs }
+    if (Test-Path -LiteralPath $alternateInputs) { Remove-Item -LiteralPath $alternateInputs }
     Get-ChildItem -LiteralPath $configs -Filter "bootstrap-$stack-*.bicepparam" | Remove-Item
 }
 Write-Output "All $tests Start-RunnerBootstrap.ps1 cases passed (4 Bicep parameter compiles)."

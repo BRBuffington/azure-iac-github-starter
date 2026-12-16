@@ -9,9 +9,15 @@ $alternateInputs = Join-Path $configs "$stack.alternate.inputs.json"
 $calls = [Collections.Generic.List[hashtable]]::new()
 $choices = [Collections.Generic.List[string]]::new()
 $sub = '00000000-0000-0000-0000-000000000103'
+$tenant = '00000000-0000-0000-0000-000000000001'
+$oidcIds = @{}
+foreach ($tier in 'plan', 'apply') {
+    foreach ($suffix in 'ClientId', 'PrincipalId') { $oidcIds["${tier}ManagedIdentity$suffix"] = [guid]::NewGuid().ToString() }
+}
 $networkRg = 'rg-coe-network-prd-eus'
 $subnet = "/subscriptions/$sub/resourceGroups/$networkRg/providers/Microsoft.Network/virtualNetworks/vnet-spoke/subnets/snet-runners"
 $fixture = @{
+    bootstrapOidc = $false
     organization = 'contoso-org'; subscriptionId = $sub; resourceGroupName = 'rg-coe-runners-prd-eus'
     stackName = $stack; existingSubnetResourceId = $subnet; approvedSupernet = '10.240.0.0/16'
     createVNetAddressPrefix = '10.240.12.0/23'; createRunnerSubnetPrefix = '10.240.12.0/24'
@@ -59,6 +65,7 @@ $cli = {
     $exitCode = 0
     $output = switch -Wildcard ($text) {
         'az version *' { "{`"azure-cli`":`"$($behavior.Version)`"}" }
+        'az account show --subscription *--query tenantId -o tsv' { $tenant; break }
         'az account show *' { if ($behavior.NeedsLogin) { $exitCode = 1 } }
         'az login *' { }
         'az network firewall policy rule-collection-group list *' { '[{"terminateTls":false}]' }
@@ -77,6 +84,7 @@ $cli = {
             else { "{`"visibility`":`"$($behavior.Repo)`",`"delete_branch_on_merge`":true}" }
         }
         'gh workflow run *' { }
+        'gh variable set *' { }
         default { throw "Unmocked invocation: $text" }
     }
     @{ ExitCode = $exitCode; Output = [string]$output }
@@ -85,10 +93,10 @@ $deploy = {
     param($Options)
     $calls.Add(@{ Kind = 'deploy'; Options = $Options.Clone() })
     if ($Options['Apply']) {
-        return [pscustomobject]@{
+        return [pscustomobject]($oidcIds + @{
             gitHubId = 'example-ghid'; effectiveParametersFile = $Options.ParametersFile
             runnerVnetResourceId = 'example-vnet'; runnerSubnetResourceId = 'example-subnet'
-        }
+        })
     }
     $effective = $behavior.PreviewParametersFile ?? $Options['FallbackCreateVNetParametersFile'] ?? $Options.ParametersFile
     [pscustomobject]@{ effectiveParametersFile = $effective; whatIfGuarded = $behavior.Guarded }
@@ -143,7 +151,7 @@ try {
     Assert-True (Read-Fixture).bootstrapRepositories 'Repository bootstrap opt-in persisted'
     Assert-True (-not ($choices -match '^subscriptionId')) 'No Azure inputs in ResolveOrg'
     $repoWrites = @((Get-Calls cli) | Where-Object Text -Like '* -X *')
-    Assert-Equal $repoWrites.Count 6 'Create, patch, three environments, and one ruleset'
+    Assert-Equal $repoWrites.Count 11 'Create, patch, eight environments, and one ruleset'
     Assert-True (($repoWrites[0].Body | ConvertFrom-Json).private) 'Repo creation is private'
     Assert-Equal (($repoWrites[-1].Body | ConvertFrom-Json).conditions.ref_name.include -join '') '~DEFAULT_BRANCH' 'Ruleset targets default branch'
     Assert-True (@((Get-Calls cli) | Where-Object Text -Like 'gh auth refresh*').Count -eq 1) 'Interactive refresh offered'
@@ -154,10 +162,11 @@ try {
 
     # 3. Preview always wins over AutoApprove; compile all generated existing/fallback scope pairs.
     $calls.Clear()
+    $behavior.Repo = 'private'
     Write-Fixture @{ resourceGroupName = 'rg-coe-customrunners-dev-eus'; scope = 'sub' }
-    $preview = & $wizard @common -Phase All -NonInteractive -PreviewOnly -AutoApprove -BootstrapRepositories
+    $preview = & $wizard @common -Phase All -NonInteractive -PreviewOnly -AutoApprove -BootstrapRepositories -BootstrapOidc
     Assert-Equal $preview.Mode 'PreviewOnly' 'Preview summary'
-    Assert-Equal $preview.PSObject.Properties.Name.Count 8 'Summary field count'
+    Assert-Equal $preview.PSObject.Properties.Name.Count 10 'Summary field count'
     Assert-Equal @(Get-Calls deploy).Count 1 'Only one guarded Azure preview'
     Assert-True ((Get-Calls deploy).Options.FallbackCreateVNetParametersFile -like '*.sub.bicepparam') 'Fallback matches sub scope'
     Assert-Equal (Get-Calls deploy).Options.ExistingVNetResourceGroupName $networkRg 'Explicit subnet ID supplies parent probe scope'
@@ -175,6 +184,7 @@ try {
         Assert-Equal $compiled.parameters.environmentName.value 'dev' 'Compiler preserves environment name'
         Assert-Equal $compiled.parameters.governanceTags.value.Environment 'Dev' 'Governance tag matches the environment'
         Assert-Equal $compiled.parameters.apnHosted.value.githubBusinessId '1003' 'Compiler preserves business ID'
+        Assert-Equal ($compiled.parameters.workflowOidc.value.repositories -join ',') 'runner-check' 'OIDC repository scope compiles'
         if ($file.Name -like '*-existing*') { Assert-Equal $compiled.parameters.runnerSubnetResourceId.value $subnet 'Compiler preserves subnet ID' }
         else { Assert-Equal $compiled.parameters.createRunnerVnet.value.dnsServers.Count 2 'Compiler preserves DNS servers' }
         Write-Output "Compiled $($file.Name)"
@@ -195,6 +205,11 @@ try {
     Assert-Equal $syncs[0].Options.NetworkSettingsId 'example-ghid' 'Sync receives Azure ID'
     Assert-True $syncs[1].Options.Apply 'Sync applies after preview'
     Assert-Equal $saved.hostedRunnerId 73 'Sync IDs persisted'
+    Assert-Equal $saved.tenantId $tenant 'Subscription tenant persisted'
+    foreach ($name in $oidcIds.Keys) { Assert-Equal $saved[$name] $oidcIds[$name] "Persists $name" }
+    $vars = @((Get-Calls cli) | Where-Object Text -Like 'gh variable set *')
+    Assert-Equal $vars.Count 12 'Repo and environment variables'
+    Assert-Equal ($vars | Where-Object Text -Like '* RUNNER_LABELS *').Body '["private-linux"]' 'Runner labels are JSON'
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *--ref main').Count 1 'Dispatch requests main'
     $calls.Clear()
     $null = & $wizard @common -Phase AzureStack -NonInteractive
@@ -394,6 +409,14 @@ try {
     Assert-True ($choices -match '^existingSubnetResourceId ') 'Business ID change re-prompts for networking'
     $base = (Get-Calls deploy).Options.ParametersFile -replace '\.sub\.bicepparam$', '.bicepparam'
     Assert-True ((Get-Content -LiteralPath $base -Raw) -match "githubBusinessId: '1005'") 'Regenerated parameters use the new business ID'
+    $tests++
+
+    # 17. SmokeVerify can dispatch without Azure CLI.
+    Write-Fixture @{ smokeAcrName = '' }
+    $calls.Clear()
+    $null = & $wizard @common -Phase SmokeVerify -NonInteractive -AutoApprove
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'az *').Count 0 'ACR-free smoke needs no Azure CLI'
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *--ref main').Count 1 'ACR-free smoke dispatched'
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport

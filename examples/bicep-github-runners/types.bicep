@@ -85,6 +85,25 @@ type AcaJobRunnerSpec = {
 }
 @export()
 @sealed()
+type WorkflowOidcSpec = {
+  @minLength(1)
+  githubOrganization: string
+  @minLength(1)
+  @maxLength(4)
+  repositories: string[]
+  @description('Defaults to dev-pilot, dev, uat, and prd.')
+  @minLength(1)
+  @maxLength(4)
+  previewEnvironments: string[]?
+  @description('Defaults to dev-pilot-apply, dev-apply, uat-apply, and prd-apply.')
+  @minLength(1)
+  @maxLength(4)
+  applyEnvironments: string[]?
+  planManagedIdentityName: string?
+  applyManagedIdentityName: string?
+}
+@export()
+@sealed()
 type RunnerStampOutputs = {
   runnerMode: 'apnHosted' | 'acaJob'
   runnerVnetResourceId: string
@@ -93,6 +112,12 @@ type RunnerStampOutputs = {
   githubNetworkSettingsId: string
   runnerManagedIdentityResourceId: string
   runnerManagedIdentityPrincipalId: string
+  planManagedIdentityResourceId: string
+  planManagedIdentityClientId: string
+  planManagedIdentityPrincipalId: string
+  applyManagedIdentityResourceId: string
+  applyManagedIdentityClientId: string
+  applyManagedIdentityPrincipalId: string
   containerAppsEnvironmentResourceId: string
   containerAppsJobResourceId: string
 }

@@ -5,6 +5,7 @@ param(
     [string] $Phase = 'Interactive',
     [string] $ConfigPath = '',
     [switch] $NonInteractive, [switch] $AutoApprove, [switch] $PreviewOnly, [switch] $BootstrapRepositories,
+    [switch] $BootstrapOidc,
     [scriptblock] $DeployStackInvoker,
     [scriptblock] $SyncRunnerInvoker = { param($Options) (& (Join-Path $PSScriptRoot 'Sync-GitHubPrivateRunner.ps1') @Options | Out-String) | ConvertFrom-Json },
     [scriptblock] $CliInvoker, [scriptblock] $PromptReader, [scriptblock] $ConfirmInvoker
@@ -81,6 +82,7 @@ function Assert-Inputs {
     }
     foreach ($name in 'existingVNetResourceGroupName', 'hubFirewallResourceGroup', 'privateDnsResourceGroup') { $patterns[$name] = $patterns.resourceGroupName }
     foreach ($name in 'existingVNetName', 'existingSubnetName', 'hubFirewallPolicyName', 'privateDnsZoneName') { $patterns[$name] = '^[a-z0-9_][a-z0-9_.-]*$' }
+    foreach ($name in @('tenantId') + $oidcIdentityFields) { $patterns[$name] = "^$guidPattern$" }
     foreach ($name in $patterns.Keys) {
         if ($cfg[$name] -and $cfg[$name] -notmatch $patterns[$name]) { throw "Invalid $name." }
     }
@@ -108,6 +110,13 @@ function Assert-Inputs {
     $cfg.maximumRunners = $maximum
 }
 
+function Get-BootstrapTarget {
+    $oidcScope = if ($cfg.bootstrapOidc) { "$($cfg.organization)|$($cfg.selectedRepositories -join ',')" }
+    return "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)|$($cfg.githubBusinessId)|$($cfg.bootstrapOidc)|$oidcScope"
+}
+function Clear-AzureHandoff {
+    foreach ($name in @('gitHubId', 'effectiveParametersFile') + $oidcIdentityFields) { $cfg[$name] = '' }
+}
 function New-BootstrapParameters($Variant, [string[]] $NetworkParameters) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $targetHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes("$($cfg.subscriptionId.ToLowerInvariant())|$($cfg.resourceGroupName.ToLowerInvariant())|$ConfigPath"))).Replace('-', '').Substring(0, 8).ToLowerInvariant() } finally { $sha.Dispose() }
@@ -124,6 +133,11 @@ function New-BootstrapParameters($Variant, [string[]] $NetworkParameters) {
     if ($rgParts) {
         $common += "param orgPrefix = '$($rgParts.org)'", "param workloadName = '$($rgParts.workload)'",
             "param locationShortOverride = '$($rgParts.region)'"
+    }
+    if ($cfg.bootstrapOidc) {
+        $common += @('param workflowOidc = {', "  githubOrganization: '$($cfg.organization)'", '  repositories: [')
+        $common += @($cfg.selectedRepositories | ForEach-Object { "    '$_'" })
+        $common += @('  ]', '}')
     }
     [IO.File]::WriteAllText((Join-Path $configDirectory "$stem.bicepparam"), (($common + $NetworkParameters) -join "`n") + "`n")
     $sub = "using '../main.bicep'", "extends './$stem.bicepparam'", '',
@@ -150,7 +164,7 @@ function Invoke-RepositoryBootstrap {
         if ($null -eq $current -or $current['delete_branch_on_merge'] -ne $true) {
             @{ Method = 'PATCH'; Path = $path; Body = @{ delete_branch_on_merge = $true } }
         }
-        foreach ($environment in 'dev', 'uat', 'prd') {
+        foreach ($environment in $previewEnvironments + $applyEnvironments) {
             $endpoint = "$path/environments/$environment"
             if ($null -eq $current -or $null -eq (Get-RepoObject $endpoint)) {
                 @{ Method = 'PUT'; Path = $endpoint; Body = @{} }
@@ -180,19 +194,53 @@ function Invoke-RepositoryBootstrap {
     }
     return $true
 }
+function Invoke-OidcVariableBootstrap {
+    if (-not ($cfg.planManagedIdentityClientId -and $cfg.applyManagedIdentityClientId -and $cfg.tenantId -and $cfg.subscriptionId)) {
+        Write-Warning 'OIDC variable sync requires tenantId, subscriptionId, and Plan/Apply client IDs from an approved Azure deployment.'
+        return $false
+    }
+    if ($cfg.planManagedIdentityClientId -eq $cfg.applyManagedIdentityClientId) { throw 'Plan and Apply managed identity client IDs must be distinct.' }
+    $vars = @{ AZURE_TENANT_ID = $cfg.tenantId; AZURE_SUBSCRIPTION_ID = $cfg.subscriptionId
+        RUNNER_LABELS = (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress) }
+    if ($cfg.approvedSupernet) { $vars.BICEP_APPROVED_SUPERNET = $cfg.approvedSupernet }
+    $operations = foreach ($repo in ($cfg.selectedRepositories | Sort-Object -Unique)) {
+        $path = "repos/$($cfg.organization)/$repo"
+        $current = Get-RepoObject $path
+        if ($null -eq $current -or $current['visibility'] -ne 'private') { throw "OIDC bootstrap requires an existing private repository: '$repo'." }
+        $target = @('--repo', "github.com/$($cfg.organization)/$repo")
+        foreach ($name in ($vars.Keys | Sort-Object)) { @{ Args = @('variable', 'set', $name) + $target; Value = $vars[$name] } }
+        foreach ($environment in $previewEnvironments + $applyEnvironments) {
+            $endpoint = "$path/environments/$environment"
+            if ($null -eq (Get-RepoObject $endpoint)) {
+                @{ Args = @('api', '--hostname', 'github.com', '-X', 'PUT', $endpoint, '--input', '-'); Value = '{}' }
+            }
+            $name, $id = if ($environment -in $previewEnvironments) { 'AZURE_CI_CLIENT_ID', $cfg.planManagedIdentityClientId }
+            else { 'AZURE_CD_CLIENT_ID', $cfg.applyManagedIdentityClientId }
+            @{ Args = @('variable', 'set', $name) + $target + @('--env', $environment); Value = $id }
+        }
+    }
+    foreach ($op in $operations) { Write-Host "  gh $($op.Args -join ' ')" }
+    if (-not (Confirm-Action 'Confirm GitHub OIDC environments & variables' 'Create missing deployment environments and set non-secret OIDC variables?')) { return $false }
+    foreach ($op in $operations) { $null = Invoke-BootstrapCli gh $op.Args $op.Value }
+    return $true
+}
 
 if ($env:RUNNER_BOOTSTRAP_IMPORT_ONLY -eq 'true') { return }
 $configDirectory = (Resolve-Path (Join-Path $PSScriptRoot '../configs')).Path
 $ConfigPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
     $(if ($ConfigPath) { $ConfigPath } else { Join-Path $configDirectory 'runner-bootstrap.inputs.json' }))
 $guidPattern = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
+$oidcIdentityFields = @('planManagedIdentityClientId', 'planManagedIdentityPrincipalId', 'applyManagedIdentityClientId', 'applyManagedIdentityPrincipalId')
+$previewEnvironments = @('dev-pilot', 'dev', 'uat', 'prd')
+$applyEnvironments = @('dev-pilot-apply', 'dev-apply', 'uat-apply', 'prd-apply')
 $subnetPattern = "^/subscriptions/($guidPattern)/resourceGroups/([a-z0-9_.()-]+)/providers/Microsoft\.Network/virtualNetworks/([a-z0-9_.-]+)/subnets/([a-z0-9_.-]+)$"
 $cfg = @{
     stackName = 'runners-apn-eus-prd'; location = 'eastus'; scope = 'sub'; runnerMode = 'apnHosted'
     privateDnsZoneName = 'privatelink.azurecr.io'; runnerSize = '2-core'; maximumRunners = 10
-    bootstrapRepositories = $false; selectedRepositories = @(); selectedWorkflows = @(); dnsServers = @()
+    bootstrapRepositories = $false; bootstrapOidc = $true; selectedRepositories = @(); selectedWorkflows = @(); dnsServers = @()
 }
 foreach ($key in ('organization githubBusinessId subscriptionId resourceGroupName approvedSupernet existingVNetResourceGroupName existingVNetName existingSubnetName existingSubnetResourceId createVNetAddressPrefix createRunnerSubnetPrefix firewallNextHopIpAddress hubFirewallResourceGroup hubFirewallPolicyName privateDnsResourceGroup runnerGroupName networkConfigurationName runnerName smokeRepository smokeWorkflowFile smokeAcrName gitHubId effectiveParametersFile runnerVnetResourceId runnerSubnetResourceId runnerGroupId networkConfigurationId hostedRunnerId' -split ' ')) { $cfg[$key] = '' }
+foreach ($key in @('tenantId') + $oidcIdentityFields) { $cfg[$key] = '' }
 
 Write-StageBanner 1 'Check Tooling, Sign-In & Bootstrap Configuration'
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git is required.' }
@@ -215,21 +263,28 @@ if (Test-Path -LiteralPath $ConfigPath) {
     }
 }
 $savedOrg = $cfg.organization
-$savedTarget = "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)|$($cfg.githubBusinessId)"
+$savedTarget = Get-BootstrapTarget
 $azure = $Phase -in 'All', 'AzureStack'
 $orgPhase = $Phase -in 'All', 'ResolveOrg', 'GitHubSync'
 $sync = $Phase -in 'All', 'GitHubSync'
 $smoke = $Phase -in 'All', 'SmokeVerify'
-if ($orgPhase -or $Phase -eq 'SmokeVerify') { Read-Fields organization }
+if ($azure -or $sync) {
+    if ($BootstrapOidc) { $cfg.bootstrapOidc = $true } else { Read-Fields bootstrapOidc }
+}
+if ($orgPhase -or $Phase -eq 'SmokeVerify' -or ($azure -and $cfg.bootstrapOidc)) { Read-Fields organization }
 if ($savedOrg -and $cfg.organization -ne $savedOrg) {
     $cfg.githubBusinessId = ''
-    $cfg.gitHubId = ''
-    $cfg.effectiveParametersFile = ''
+    Clear-AzureHandoff
 }
 if ($orgPhase) {
     if ($BootstrapRepositories) { $cfg.bootstrapRepositories = $true } else { Read-Fields bootstrapRepositories }
-    if ($sync -or $cfg.bootstrapRepositories) { Read-Fields selectedRepositories }
     Assert-Required organization
+}
+if ($sync -or ($orgPhase -and $cfg.bootstrapRepositories) -or ($azure -and $cfg.bootstrapOidc)) { Read-Fields selectedRepositories }
+if (($azure -or $sync) -and $cfg.bootstrapOidc) {
+    Assert-Required organization
+    if ($cfg.selectedRepositories.Count -notin 1..4) { throw 'bootstrapOidc supports 1–4 selectedRepositories.' }
+    if (@($cfg.selectedRepositories | Sort-Object -Unique).Count -ne $cfg.selectedRepositories.Count) { throw 'bootstrapOidc requires unique selectedRepositories.' }
 }
 if ($azure) {
     Read-Fields subscriptionId, resourceGroupName, stackName, location, scope, approvedSupernet, hubFirewallResourceGroup, hubFirewallPolicyName, privateDnsResourceGroup
@@ -237,9 +292,7 @@ if ($azure) {
         Read-Fields githubBusinessId
         if (-not $cfg.githubBusinessId) { throw 'githubBusinessId is required. Run -Phase ResolveOrg first.' }
     }
-    if ($savedTarget -ne '|||||' -and $savedTarget -ne "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)|$($cfg.githubBusinessId)") {
-        $cfg.effectiveParametersFile = ''; $cfg.gitHubId = ''
-    }
+    if ($savedTarget -cne (Get-BootstrapTarget)) { Clear-AzureHandoff }
     $pinned = $azure -and $cfg.effectiveParametersFile -and (Test-Path -LiteralPath $cfg.effectiveParametersFile -PathType Leaf)
     if ($cfg.privateDnsResourceGroup) { Read-Fields privateDnsZoneName }
     if (-not $pinned) {
@@ -251,13 +304,20 @@ if ($azure) {
 }
 if ($sync) {
     Read-Fields runnerGroupName, networkConfigurationName, runnerName, runnerSize, maximumRunners, selectedWorkflows
-    if ($Phase -eq 'GitHubSync') { Read-Fields gitHubId; Assert-Required gitHubId }
+    if ($Phase -eq 'GitHubSync') {
+        Read-Fields gitHubId; Assert-Required gitHubId
+        if ($cfg.bootstrapOidc) {
+            Read-Fields tenantId, subscriptionId, approvedSupernet, planManagedIdentityClientId, applyManagedIdentityClientId
+            Assert-Required tenantId, subscriptionId, planManagedIdentityClientId, applyManagedIdentityClientId
+            if ($cfg.planManagedIdentityClientId -eq $cfg.applyManagedIdentityClientId) { throw 'Plan and Apply managed identity client IDs must be distinct.' }
+        }
+    }
     Assert-Required runnerGroupName, networkConfigurationName, runnerName, runnerSize, selectedWorkflows
 }
 if ($smoke) {
-    Read-Fields smokeAcrName
-    if ($cfg.smokeAcrName) { Read-Fields smokeRepository, smokeWorkflowFile }
-    if ($cfg.smokeAcrName -and ($cfg.smokeRepository -or $cfg.smokeWorkflowFile)) { Assert-Required organization, smokeRepository, smokeWorkflowFile }
+    Read-Fields smokeRepository, smokeWorkflowFile, smokeAcrName
+    if ($cfg.smokeRepository -or $cfg.smokeWorkflowFile) { Assert-Required organization, smokeRepository, smokeWorkflowFile }
+    if ($Phase -eq 'SmokeVerify' -and -not ($cfg.smokeRepository -or $cfg.smokeAcrName)) { throw 'SmokeVerify requires smokeRepository or smokeAcrName.' }
 }
 if ($sync -or ($orgPhase -and $cfg.bootstrapRepositories)) { Assert-Required selectedRepositories }
 Assert-Inputs
@@ -265,7 +325,7 @@ if (-not $NonInteractive) {
     Save-Inputs
     Write-Host ".\scripts\Start-RunnerBootstrap.ps1 -Phase $Phase -ConfigPath '$($ConfigPath.Replace("'", "''"))'"
 }
-if ($azure -or $Phase -eq 'SmokeVerify' -or ($smoke -and $cfg.smokeAcrName)) {
+if ($azure -or ($smoke -and $cfg.smokeAcrName)) {
     $version = (Invoke-BootstrapCli az @('version', '-o', 'json')).Output | ConvertFrom-Json -AsHashtable
     if ($version['azure-cli'] -notmatch '^(\d+\.\d+\.\d+)$' -or [version]$Matches[1] -lt [version]'2.76.0') { throw 'Azure CLI 2.76.0 or newer is required.' }
     if ((Invoke-BootstrapCli az @('account', 'show', '-o', 'none') -AllowFailure).ExitCode -ne 0) {
@@ -274,13 +334,18 @@ if ($azure -or $Phase -eq 'SmokeVerify' -or ($smoke -and $cfg.smokeAcrName)) {
         if ($tenantId -notmatch "^$guidPattern$") { throw 'Invalid Tenant ID GUID.' }
         $null = Invoke-BootstrapCli az @('login', '--use-device-code', '--tenant', $tenantId, '-o', 'none')
     }
+    if ($azure) {
+        $cfg.tenantId = (Invoke-BootstrapCli az @('account', 'show', '--subscription', $cfg.subscriptionId, '--query', 'tenantId', '-o', 'tsv')).Output
+        if ($cfg.tenantId -notmatch "^$guidPattern$") { throw 'Azure subscription did not return a valid tenantId.' }
+        Save-Inputs
+    }
 }
 $oldGhToken = $env:GH_TOKEN
 $applied = $false
 $script:pendingRepositories = $false
 $effective = $cfg.effectiveParametersFile
 try {
-    if ($orgPhase -or $smoke) {
+    if ($orgPhase -or ($smoke -and $cfg.smokeRepository)) {
         if ($orgPhase -and $cfg.bootstrapRepositories) {
             $status = Invoke-BootstrapCli gh @('auth', 'status', '--hostname', 'github.com') -AllowFailure
             if ($status.ExitCode -ne 0) {
@@ -301,7 +366,7 @@ try {
         $cfg.githubBusinessId = [string](Invoke-SyncRunner @{ Mode = 'ResolveOrg'; Organization = $cfg.organization }).githubBusinessId
         if ($cfg.githubBusinessId -notmatch '^[0-9]+$') { throw 'GitHub organization ID did not resolve to a numeric value.' }
         if ($oldBusinessId -and $cfg.githubBusinessId -ne $oldBusinessId) {
-            $cfg.effectiveParametersFile = ''; $cfg.gitHubId = ''
+            Clear-AzureHandoff
             $effective = ''; $pinned = $false
         }
         Save-Inputs
@@ -361,17 +426,19 @@ try {
             $deploy.Remove('FallbackCreateVNetParametersFile')
             $deploy.ParametersFile = $effective; $deploy.Apply = $true; $deploy.DenySettingsMode = 'denyDelete'
             $apply = & $invokeStack $deploy
-            foreach ($name in 'gitHubId', 'effectiveParametersFile', 'runnerVnetResourceId', 'runnerSubnetResourceId') { $cfg[$name] = $apply.$name }
+            foreach ($name in @('gitHubId', 'effectiveParametersFile', 'runnerVnetResourceId', 'runnerSubnetResourceId') + $oidcIdentityFields) { $cfg[$name] = $apply.$name }
             Save-Inputs
             $applied = $true
             if ($cfg.runnerVnetResourceId) { Write-Host "VNet peerings (provisioning states): $((Invoke-BootstrapCli az @('network', 'vnet', 'show', '--ids', $cfg.runnerVnetResourceId, '--query', 'virtualNetworkPeerings[].provisioningState', '-o', 'tsv') -AllowFailure).Output)" }
             if ($cfg.privateDnsResourceGroup -and $cfg.privateDnsZoneName) { Write-Host "Private DNS VNet links: $((Invoke-BootstrapCli az (@('network', 'private-dns', 'link', 'vnet', 'list', '-g', $cfg.privateDnsResourceGroup, '-z', $cfg.privateDnsZoneName, '--query', '[].virtualNetwork.id', '-o', 'tsv') + $subscription) -AllowFailure).Output)" }
         } elseif ($Phase -eq 'All' -and (-not $pinned -or $effective -ne $cfg.effectiveParametersFile)) {
             $cfg.gitHubId = ''
+            foreach ($name in $oidcIdentityFields) { $cfg[$name] = '' }
         }
     }
-    Write-StageBanner 4 'Optional Repository Guardrails & GitHub Runner Group Sync'
+    Write-StageBanner 4 'Optional Repository Guardrails, OIDC Variables & GitHub Runner Group Sync'
     if ($orgPhase -and $cfg.bootstrapRepositories -and (Invoke-RepositoryBootstrap)) { $applied = $true }
+    if ($sync -and $cfg.bootstrapOidc -and -not $script:pendingRepositories -and (Invoke-OidcVariableBootstrap)) { $applied = $true }
     if ($sync -and $script:pendingRepositories) { Write-Warning 'Runner sync deferred until pending private repositories are created.' }
     elseif ($sync -and -not $cfg.gitHubId) { Write-Warning 'Runner sync requires gitHubId from an approved Azure deployment; run GitHubSync once available.' }
     elseif ($sync) {
@@ -387,22 +454,24 @@ try {
             $applied = $true
         }
     }
-    Write-StageBanner 5 'Optional Private ACR Smoke Check & Closing Summary'
+    Write-StageBanner 5 'Optional Private Runner Smoke Check & Closing Summary'
     if ($smoke -and $cfg.smokeAcrName) {
         $access = (Invoke-BootstrapCli az (@('acr', 'show', '--name', $cfg.smokeAcrName, '--query', 'publicNetworkAccess', '-o', 'tsv') + $subscription)).Output
         if ($access -ne 'Disabled') { throw 'Smoke dispatch requires ACR publicNetworkAccess to be Disabled.' }
-        if ($cfg.smokeRepository -and (Confirm-Action 'Confirm smoke workflow' 'Dispatch the private ACR smoke workflow on main?')) {
-            $repo = "github.com/$($cfg.organization)/$($cfg.smokeRepository)"
-            $null = Invoke-BootstrapCli gh @('workflow', 'run', $cfg.smokeWorkflowFile, '--repo', $repo, '--ref', 'main')
-            Write-Host "Dispatched. Find the run with: gh run list --repo $repo --workflow $($cfg.smokeWorkflowFile) --branch main; then gh run watch <run-id> --repo $repo"
-            $applied = $true
-        }
+    }
+    if ($smoke -and $cfg.smokeRepository -and $cfg.smokeWorkflowFile -and (Confirm-Action 'Confirm smoke workflow' 'Dispatch the private runner smoke workflow on main?')) {
+        $repo = "github.com/$($cfg.organization)/$($cfg.smokeRepository)"
+        $null = Invoke-BootstrapCli gh @('workflow', 'run', $cfg.smokeWorkflowFile, '--repo', $repo, '--ref', 'main')
+        Write-Host "Dispatched. Find the run with: gh run list --repo $repo --workflow $($cfg.smokeWorkflowFile) --branch main; then gh run watch <run-id> --repo $repo"
+        $applied = $true
     }
     $summary = [pscustomobject][ordered]@{
         Phase = $Phase; Mode = $(if ($applied) { 'Applied' } else { 'PreviewOnly' })
         Organization = "$($cfg.organization) (githubBusinessId=$($cfg.githubBusinessId))"
         'Azure Stack' = "$($cfg.stackName) ($($cfg.scope), effectiveParametersFile=$effective)"
         'Azure GitHubId Tag' = $(if ($cfg.gitHubId) { $cfg.gitHubId } else { '(pending Azure apply)' })
+        'Plan OIDC Identity' = $(if ($cfg.planManagedIdentityClientId) { "clientId=$($cfg.planManagedIdentityClientId) (principalId=$($cfg.planManagedIdentityPrincipalId))" } else { '(pending Azure apply)' })
+        'Apply OIDC Identity' = $(if ($cfg.applyManagedIdentityClientId) { "clientId=$($cfg.applyManagedIdentityClientId) (principalId=$($cfg.applyManagedIdentityPrincipalId))" } else { '(pending Azure apply)' })
         'Runner VNet / Subnet' = $(if ($cfg.runnerSubnetResourceId) { $cfg.runnerSubnetResourceId } else { '(pending Azure apply)' })
         'GitHub Runner Group' = "$($cfg.runnerGroupName) (groupId=$($cfg.runnerGroupId), networkConfigId=$($cfg.networkConfigurationId), runnerId=$($cfg.hostedRunnerId))"
         'Saved Inputs File' = $ConfigPath

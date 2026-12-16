@@ -7,6 +7,7 @@ import {
   CreatedRunnerVnetSpec
   GovernanceTags
   RunnerStampOutputs
+  WorkflowOidcSpec
 } from './types.bicep'
 import { cafResourceName, resolveRegionShort } from './functions.bicep'
 
@@ -24,6 +25,7 @@ param carveRunnerSubnet CarvedRunnerSubnetSpec?
 param createRunnerVnet CreatedRunnerVnetSpec?
 param apnHosted ApnHostedRunnerSpec?
 param acaJob AcaJobRunnerSpec?
+param workflowOidc WorkflowOidcSpec?
 param enableStatefulDeleteLocks bool = environmentName == 'prd'
 var businessId = apnHosted.?githubBusinessId ?? ''
 var existingEnvironmentId = acaJob.?existingManagedEnvironmentResourceId ?? ''
@@ -230,6 +232,97 @@ module runnerUami 'br/public:avm/res/managed-identity/user-assigned-identity:0.6
     enableTelemetry: false
   }
 }
+func invalidGithubSegment(value string) bool =>
+  empty(value) || contains(value, '/') || contains(value, ',') || !empty(filter(
+    range(0, length(value)),
+    i => empty(trim(substring(value, i, 1)))
+  ))
+
+func invalidOidcEnvironment(value string) bool =>
+  empty(value) || !empty(filter(
+    range(0, length(value)),
+    i => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-', substring(value, i, 1))
+  ))
+
+@sealed()
+type WorkflowCredential = {
+  issuer: string
+  audiences: string[]
+  name: string
+  subject: string
+}
+
+func workflowCredentials(org string, repositories string[], environments string[]) WorkflowCredential[] =>
+  flatten(map(
+    repositories,
+    (repo, rIdx) =>
+      map(environments, envName => {
+        issuer: 'https://token.actions.githubusercontent.com'
+        audiences: ['api://AzureADTokenExchange']
+        name: 'gh-${rIdx}-${envName}'
+        subject: 'repo:${org}/${repo}:environment:${envName}'
+      })
+  ))
+
+var oidcOrg = workflowOidc.?githubOrganization ?? ''
+var oidcRepos = workflowOidc.?repositories ?? []
+var previewEnvironments = workflowOidc.?previewEnvironments ?? ['dev-pilot', 'dev', 'uat', 'prd']
+var applyEnvironments = workflowOidc.?applyEnvironments ?? ['dev-pilot-apply', 'dev-apply', 'uat-apply', 'prd-apply']
+var repoKeys = map(oidcRepos, repo => toLower(repo))
+var oidcEnvironments = concat(previewEnvironments, applyEnvironments)
+var environmentKeys = map(oidcEnvironments, envName => toLower(envName))
+var planUamiName = workflowOidc.?planManagedIdentityName ?? cafResourceName(
+  'id',
+  orgPrefix,
+  '${workloadName}-plan',
+  environmentName,
+  regionShort
+)
+var applyUamiName = workflowOidc.?applyManagedIdentityName ?? cafResourceName(
+  'id',
+  orgPrefix,
+  '${workloadName}-apply',
+  environmentName,
+  regionShort
+)
+var identityNames = isApnMode
+  ? [toLower(planUamiName), toLower(applyUamiName)]
+  : [toLower(planUamiName), toLower(applyUamiName), toLower(uamiName)]
+var deployWorkflowOidc = workflowOidc == null
+  ? false
+  : invalidGithubSegment(oidcOrg)
+      ? fail('workflowOidc.githubOrganization must be non-empty and contain no slash, comma, or whitespace.')
+      : !empty(filter(oidcRepos, repo => invalidGithubSegment(repo) || contains(['.', '..'], repo))) || length(union(
+            repoKeys,
+            []
+          )) != length(repoKeys)
+          ? fail('workflowOidc.repositories must contain unique repository basenames.')
+          : !empty(filter(oidcEnvironments, envName => invalidOidcEnvironment(envName))) || length(union(
+                environmentKeys,
+                []
+              )) != length(environmentKeys)
+              ? fail('workflowOidc environments must use only letters, digits, underscores, and hyphens, with no duplicates or overlap between preview and apply.')
+              : length(union(identityNames, [])) != length(identityNames) ? fail('workflowOidc requires distinct Plan, Apply, and ACA runner identity names.') : true
+
+module planOidcUami 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = if (deployWorkflowOidc) {
+  params: {
+    name: planUamiName
+    location: location
+    tags: tags
+    enableTelemetry: false
+    federatedIdentityCredentials: workflowCredentials(oidcOrg, oidcRepos, previewEnvironments)
+  }
+}
+module applyOidcUami 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = if (deployWorkflowOidc) {
+  params: {
+    name: applyUamiName
+    location: location
+    tags: tags
+    enableTelemetry: false
+    federatedIdentityCredentials: workflowCredentials(oidcOrg, oidcRepos, applyEnvironments)
+  }
+}
+
 var rawAcrId = acaJob.?containerRegistryResourceId ?? ''
 var acr = split(rawAcrId, '/')
 var hasAcr = !isApnMode && !empty(rawAcrId)
@@ -362,6 +455,12 @@ output runnerStamp RunnerStampOutputs = {
   githubNetworkSettingsId: isApnMode ? (networkSettings.?outputs.githubId ?? '') : ''
   runnerManagedIdentityResourceId: isApnMode ? '' : uamiId
   runnerManagedIdentityPrincipalId: isApnMode ? '' : (runnerUami.?outputs.principalId ?? '')
+  planManagedIdentityResourceId: planOidcUami.?outputs.resourceId ?? ''
+  planManagedIdentityClientId: planOidcUami.?outputs.clientId ?? ''
+  planManagedIdentityPrincipalId: planOidcUami.?outputs.principalId ?? ''
+  applyManagedIdentityResourceId: applyOidcUami.?outputs.resourceId ?? ''
+  applyManagedIdentityClientId: applyOidcUami.?outputs.clientId ?? ''
+  applyManagedIdentityPrincipalId: applyOidcUami.?outputs.principalId ?? ''
   containerAppsEnvironmentResourceId: environmentId
   containerAppsJobResourceId: deployJob ? (runnerJob.?outputs.resourceId ?? '') : ''
 }

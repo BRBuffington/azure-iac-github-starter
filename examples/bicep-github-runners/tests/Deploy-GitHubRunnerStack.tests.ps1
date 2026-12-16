@@ -137,7 +137,12 @@ try {
     # 5. Case A: an already Registered provider is never registered again during apply.
     Reset-Mocks
     $global:providerRegistrationState = 'Registered'
+    $stack = $global:stackJson | ConvertFrom-Json -AsHashtable
+    $oidcNames = foreach ($tier in 'plan', 'apply') { foreach ($suffix in 'ResourceId', 'ClientId', 'PrincipalId') { "${tier}ManagedIdentity$suffix" } }
+    foreach ($name in $oidcNames) { $stack.outputs.runnerStamp.value[$name] = "example-$name" }
+    $global:stackJson = $stack | ConvertTo-Json -Depth 6
     $applied = & $scriptPath @base -Apply -DenySettingsMode denyDelete
+    foreach ($name in $oidcNames) { Assert-Equal $applied.$name "example-$name" "Propagates $name from stack outputs" }
     Assert-Equal $applied.applied $true 'Applied summary'
     Assert-Equal $applied.gitHubId $resourceGitHubId 'Return live resource GitHubId'
     Assert-True ($branchGuardArgs -contains '--apply') 'Apply invokes the stale-checkout guard'

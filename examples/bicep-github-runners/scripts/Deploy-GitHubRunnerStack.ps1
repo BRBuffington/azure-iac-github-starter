@@ -146,6 +146,7 @@ finally {
 $gitHubId = ''
 $runnerVnetResourceId = ''
 $runnerSubnetResourceId = ''
+$runnerOutput = $null
 if ($Apply) {
     $createArgs = @('stack', $cliScope, 'create', '--name', $StackName, '--subscription', $SubscriptionId) + $scopeArgs + @('--template-file', $templateFile, '--parameters', $effectiveParametersFile,
         '--action-on-unmanage', 'detachAll', '--deny-settings-mode', $DenySettingsMode)
@@ -190,4 +191,10 @@ if ($Apply) {
     effectiveParametersFile = $effectiveParametersFile
     runnerVnetResourceId = $runnerVnetResourceId
     runnerSubnetResourceId = $runnerSubnetResourceId
+    planManagedIdentityResourceId = [string](Get-Prop $runnerOutput 'planManagedIdentityResourceId')
+    planManagedIdentityClientId = [string](Get-Prop $runnerOutput 'planManagedIdentityClientId')
+    planManagedIdentityPrincipalId = [string](Get-Prop $runnerOutput 'planManagedIdentityPrincipalId')
+    applyManagedIdentityResourceId = [string](Get-Prop $runnerOutput 'applyManagedIdentityResourceId')
+    applyManagedIdentityClientId = [string](Get-Prop $runnerOutput 'applyManagedIdentityClientId')
+    applyManagedIdentityPrincipalId = [string](Get-Prop $runnerOutput 'applyManagedIdentityPrincipalId')
 }

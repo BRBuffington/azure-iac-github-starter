@@ -239,29 +239,29 @@ function Invoke-OidcVariableBootstrap {
     $vars = @{ AZURE_TENANT_ID = $cfg.tenantId; AZURE_SUBSCRIPTION_ID = $cfg.subscriptionId; RUNNER_LABELS = (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress) }
     if ($cfg.approvedSupernet) { $vars.BICEP_APPROVED_SUPERNET = $cfg.approvedSupernet }
     $appId = $cfg.existingApplyClientId; $appArgs = @('ad', 'app', 'federated-credential')
-    $standaloneUami = $Phase -eq 'GitHubSync' -and -not $appId
-    $credentials = if ($appId -or ($standaloneUami -and ($CliInvoker -or (Get-Command az -ErrorAction SilentlyContinue)))) { Get-ApplyCredentials } else { ,@() }
+    $credentials = if ($appId) { Get-ApplyCredentials } else { ,@() }
     $environments = Test-OidcRepositories
-    $trusted = Get-TrustedApplySubjects $credentials
-    $new = @($cfg.selectedRepositories | ForEach-Object { "repo:$($cfg.organization)/${_}:environment:$applyEnv" } | Where-Object { $appId -and $_ -cnotin $trusted })
-    $removedSubjects = @($priorOidcRepos | Where-Object { $_ -and $_ -notin $cfg.selectedRepositories } | ForEach-Object { "repo:$($cfg.organization)/${_}:environment:$applyEnv" })
+    $trusted = $credentials | Where-Object { $_['issuer'] -ceq $githubIssuer -and $tokenAudience -cin $_['audiences'] } | ForEach-Object { $_['subject'] }
+    $subjectFor = { "repo:$($cfg.organization)/${_}:environment:$applyEnv" }
+    $new = @($cfg.selectedRepositories | ForEach-Object $subjectFor | Where-Object { $appId -and $_ -cnotin $trusted })
+    $removedSubjects = @($priorOidcRepos | Where-Object { $_ -and $_ -notin $cfg.selectedRepositories } | ForEach-Object $subjectFor)
     $ownedStaleNames = @($removedSubjects | ForEach-Object { "gh-$(Get-ShortHash $_ 24)" })
-    $stale = @($credentials | Where-Object { $appId -and $_['issuer'] -ceq $githubIssuer -and $_['subject'] -cin $removedSubjects -and $_['name'] -cin $ownedStaleNames })
-    if ($appId -and $credentials.Count + $new.Count -gt 20) { throw 'New Entra App credentials would exceed 20.' }
-    if (-not (Confirm-Action 'Confirm OIDC' "Set $planEnv / $applyEnv variables for $($cfg.selectedRepositories -join ', '); add $($new.Count), remove $($stale.Count) App credentials?")) { return $false }
+    $stale = @($credentials | Where-Object { $_['issuer'] -ceq $githubIssuer -and $_['subject'] -cin $removedSubjects -and $_['name'] -cin $ownedStaleNames })
+    if ($appId -and ($credentials.Count - $stale.Count + $new.Count) -gt 20) { throw 'New Entra App credentials would exceed 20.' }
+    if (-not (Confirm-Action 'Confirm OIDC' "Sync OIDC for $($cfg.selectedRepositories -join ', '); add $($new.Count), remove $($stale.Count) App credentials?")) { return $false }
     Set-OidcEnvironments $environments
+    foreach ($cred in $stale) { $null = Invoke-BootstrapCli az ($appArgs + @('delete', '--id', $appId, '--federated-credential-id', $cred['name'])) }
     foreach ($subject in $new) {
         $body = @{ name = "gh-$(Get-ShortHash $subject 24)"; issuer = $githubIssuer; subject = $subject; audiences = @($tokenAudience) } | ConvertTo-Json -Compress
         $null = Invoke-BootstrapCli az ($appArgs + @('create', '--id', $appId, '-o', 'none')) $body
     }
-    foreach ($cred in $stale) { $null = Invoke-BootstrapCli az ($appArgs + @('delete', '--id', $appId, '--federated-credential-id', $cred['name'])) }
     foreach ($repo in $cfg.selectedRepositories) {
-        $target = @('--repo', "github.com/$($cfg.organization)/$repo")
         foreach ($environment in $planEnv, $applyEnv) {
-            foreach ($name in $vars.Keys) { $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $target + @('--env', $environment)) $vars[$name] }
+            $target = @('--repo', "github.com/$($cfg.organization)/$repo", '--env', $environment)
+            foreach ($name in $vars.Keys) { $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $target) $vars[$name] }
+            $name, $id = if ($environment -eq $planEnv) { 'AZURE_CI_CLIENT_ID', $cfg.planManagedIdentityClientId } else { 'AZURE_CD_CLIENT_ID', $cfg.applyManagedIdentityClientId }
+            $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $target) $id
         }
-        $null = Invoke-BootstrapCli gh (@('variable', 'set', 'AZURE_CI_CLIENT_ID') + $target + @('--env', $planEnv)) $cfg.planManagedIdentityClientId
-        $null = Invoke-BootstrapCli gh (@('variable', 'set', 'AZURE_CD_CLIENT_ID') + $target + @('--env', $applyEnv)) $cfg.applyManagedIdentityClientId
     }
     $cfg.oidcRepositories = @($cfg.selectedRepositories)
     Save-Inputs
@@ -282,7 +282,6 @@ function Get-ApplyCredentials {
     $fic = ConvertFrom-Json -InputObject $probe.Output -AsHashtable -NoEnumerate
     if ($fic -isnot [array]) { throw 'Expected an Apply federated credential list.' }; return ,$fic
 }
-function Get-TrustedApplySubjects($Credentials) { $Credentials | Where-Object { $_['issuer'] -ceq $githubIssuer -and $tokenAudience -cin $_['audiences'] } | ForEach-Object { $_['subject'] } }
 function Test-OidcRepositories {
     foreach ($repo in $cfg.selectedRepositories) {
         $slug = "$($cfg.organization)/$repo"; $current = Get-RepoObject "repos/$slug"

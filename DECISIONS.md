@@ -17,7 +17,7 @@ sentences of *why*.
 
 ### 2026-12-16 — Separate runner workflow identities from runner execution
 
-Bootstrap one tier: `<tier>` uses the Plan UAMI; `<tier>-apply` uses a separate UAMI or `existingApplyClientId`. Prune stale UAMI credentials after stack apply. `carveRunnerSubnetPrefix` owns only the delegated subnet, not the parent VNet.
+Bicep CD federates and reconciles Plan trust only; the wizard verifies `<tier>-apply` reviewers. `carveRunnerSubnetPrefix` owns only the delegated subnet.
 
 ### 2026-12-16 — Keep private runner bootstrap inputs local and replayable
 

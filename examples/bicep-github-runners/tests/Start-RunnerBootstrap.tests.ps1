@@ -52,6 +52,8 @@ function Write-Fixture($Overrides = @{}) {
 }
 function Read-Fixture { Get-Content -LiteralPath $inputs -Raw | ConvertFrom-Json -AsHashtable }
 function Get-Calls($Kind) { $calls | Where-Object Kind -EQ $Kind }
+function Get-CliCalls($Pattern) { Get-Calls cli | Where-Object Text -Like $Pattern }
+function Get-AppCalls($Action = '') { Get-CliCalls "az ad app federated-credential $Action*" }
 
 $cli = {
     param($Tool, $Arguments, $Body)
@@ -415,29 +417,30 @@ try {
     $tests++
 
     $calls.Clear(); $behavior.Repo = 'private'; $app = [guid]::NewGuid().ToString()
+    $approve = @{ NonInteractive = $true; AutoApprove = $true }
+    $unprotected = "*requires 'dev-apply' environment protection*"
     Write-Fixture @{ targetEnvironment = 'dev'; githubBusinessId = '1003' }
-    Assert-Throws "*requires 'dev-apply' environment protection*" { & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove -BootstrapOidc }
+    Assert-Throws $unprotected { & $wizard @common @approve -Phase AzureStack -BootstrapOidc }
     $appFixture = @{ scope = 'rg'; resourceGroupName = 'rg-runners'; bootstrapOidc = $true; existingApplyClientId = $app
         existingSubnetResourceId = ''; existingVNetName = 'vnet-spoke'; existingVNetResourceGroupName = $networkRg
         carveRunnerSubnetPrefix = $fixture.createRunnerSubnetPrefix }
     Write-Fixture $appFixture
-    Assert-Throws "*requires 'dev-apply' environment protection*" { & $wizard @common -Phase All -NonInteractive -AutoApprove }
-    Assert-True (-not ((Get-Calls cli).Text -like 'az ad app federated-credential create *') -and -not (Get-Calls deploy)) 'No first trust on an unprotected environment'
-    $appFixture.applyApprovers = @('release-reviewer')
-    Write-Fixture $appFixture
-    $null = & $wizard @common -Phase All -NonInteractive -AutoApprove -PreviewOnly
-    Assert-True (-not ((Get-Calls cli).Text -like '* -X *') -and @(Get-Calls deploy).Count -eq 1) 'Preview plans protection without writing it'
-    $calls.Clear(); $null = & $wizard @common -Phase All -NonInteractive -AutoApprove
+    Assert-Throws $unprotected { & $wizard @common @approve -Phase All }
+    Assert-True (-not (Get-AppCalls create) -and -not (Get-Calls deploy)) 'No trust without protection'
+    Write-Fixture ($appFixture + @{ applyApprovers = @('release-reviewer') })
+    $null = & $wizard @common @approve -Phase All -PreviewOnly
+    Assert-True (-not (Get-CliCalls '* -X *') -and @(Get-Calls deploy).Count -eq 1) 'Preview makes no writes'
+    $calls.Clear(); $null = & $wizard @common @approve -Phase All
     $built = (az bicep build-params --file (Read-Fixture).effectiveParametersFile --stdout --only-show-errors) | ConvertFrom-Json -AsHashtable
     Assert-Equal $LASTEXITCODE 0 'Compile carve / Entra App parameters'
     $params = ($built.parametersJson | ConvertFrom-Json -AsHashtable).parameters
     Assert-Equal $params.carveRunnerSubnet.value.runnerSubnetPrefix $fixture.createRunnerSubnetPrefix 'Compiled carve prefix'
     Assert-Equal $params.workflowOidc.value.createApplyManagedIdentity $false 'Compiled Plan-only identity'
     Assert-True (-not (@(Get-Calls deploy)[0].Options.ContainsKey('ExistingSubnetName'))) 'Probe only the parent VNet'
-    $create = Get-Calls cli | Where-Object Text -Like 'az ad app federated-credential create *'
-    $put = Get-Calls cli | Where-Object Text -Like '* -X PUT */environments/dev-apply *' | Select-Object -First 1
-    Assert-True ($put -and $calls.IndexOf($put) -lt $calls.IndexOf(@(Get-Calls deploy)[1]) -and $calls.IndexOf($put) -lt $calls.IndexOf($create)) 'Set protection before Stage 3 apply and first App credential'
-    Assert-Equal ($put.Body | ConvertFrom-Json).reviewers[0].id 42 'Resolve reviewer to numeric GitHub ID'
+    $create = Get-AppCalls create
+    $put = Get-CliCalls '* -X PUT */environments/dev-apply *' | Select-Object -First 1
+    Assert-True ($put -and $calls.IndexOf($put) -lt $calls.IndexOf(@(Get-Calls deploy)[1]) -and $calls.IndexOf($put) -lt $calls.IndexOf($create)) 'Protect before creating trust'
+    Assert-Equal ($put.Body | ConvertFrom-Json).reviewers[0].id 42 'Numeric reviewer ID'
     $created = $create.Body | ConvertFrom-Json
     Assert-Equal $created.subject 'repo:contoso-org/runner-check:environment:dev-apply' 'Federate exact Apply subject'
     foreach ($name in 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'RUNNER_LABELS', 'BICEP_APPROVED_SUPERNET') {
@@ -448,43 +451,43 @@ try {
 
     $removedSubject = 'repo:contoso-org/removed:environment:uat-apply'
     $ownedName = "gh-$(Get-ShortHash $removedSubject 24)"
-    $behavior.AppCredentials = ConvertTo-Json @($created,
+    $behavior.AppCredentials = ConvertTo-Json (@($created,
         @{ name = $ownedName; subject = $removedSubject; issuer = $created.issuer },
-        @{ name = 'gh-stale'; subject = 'repo:contoso-org/unowned:environment:uat-apply'; issuer = $created.issuer })
-    $appFixture = @{ bootstrapOidc = $true; targetEnvironment = 'uat'; existingApplyClientId = $app
-        gitHubId = 'example-ghid'; planManagedIdentityClientId = $planId; tenantId = $tenant; oidcRepositories = @('removed', 'unowned') }
+        @{ name = 'gh-stale'; subject = 'repo:contoso-org/unowned:environment:uat-apply'; issuer = $created.issuer }) + @(1..17 | ForEach-Object { @{ name = "other-$_" } }))
+    $oidc = @{ bootstrapOidc = $true; gitHubId = 'example-ghid'; planManagedIdentityClientId = $planId; tenantId = $tenant }
+    $appFixture = $oidc + @{ targetEnvironment = 'uat'; existingApplyClientId = $app; oidcRepositories = @('removed', 'unowned') }
     Write-Fixture $appFixture
-    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","id":42}]}],"deployment_branch_policy":{"custom_branch_policies":true}}'
-    Assert-Throws "*requires 'uat-apply' environment protection*" { & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove }
-    $behavior.Environment = $behavior.Environment.Replace('"custom_branch_policies":true', '"protected_branches":true')
-    Assert-Throws "*requires 'uat-apply' environment protection*" { & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove }
-    Assert-True ((Get-Calls cli).Text -like 'gh api */branches/trunk/protection') 'Probe classic protection on the default branch'
-    $appFixture.applyApprovers = @('release-reviewer')
-    Write-Fixture $appFixture
-    $calls.Clear()
-    $null = & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove
-    $selectSub = Get-Calls cli | Where-Object Text -EQ "az account set --subscription $sub"
-    $firstAppCall = Get-Calls cli | Where-Object Text -Like 'az ad app federated-credential *' | Select-Object -First 1
-    Assert-True ($selectSub -and $firstAppCall -and $calls.IndexOf($selectSub) -lt $calls.IndexOf($firstAppCall)) 'Select the target tenant before App credential calls'
-    $put = Get-Calls cli | Where-Object Text -Like '* -X PUT */environments/uat-apply *'
+    $approve.Phase = 'GitHubSync'
+    $reviewed = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","id":42}]}]}'
+    foreach ($policy in 'custom_branch_policies', 'protected_branches') {
+        $behavior.Environment = $reviewed -replace '}$', ",`"deployment_branch_policy`":{`"${policy}`":true}}"
+        Assert-Throws "*requires 'uat-apply' environment protection*" { & $wizard @common @approve }
+    }
+    Assert-True (Get-CliCalls 'gh api */branches/trunk/protection') 'Probe default-branch protection'
+    Write-Fixture ($appFixture + @{ applyApprovers = @('release-reviewer') })
+    $calls.Clear(); $null = & $wizard @common @approve
+    $selectSub = Get-CliCalls "az account set --subscription $sub"
+    $firstAppCall = Get-AppCalls | Select-Object -First 1
+    Assert-True ($selectSub -and $firstAppCall -and $calls.IndexOf($selectSub) -lt $calls.IndexOf($firstAppCall)) 'Select subscription before App calls'
+    $put = Get-CliCalls '* -X PUT */environments/uat-apply *'
     $policy = ($put.Body | ConvertFrom-Json).deployment_branch_policy
-    $branch = Get-Calls cli | Where-Object Text -Like '* -X POST */environments/uat-apply/deployment-branch-policies *'
-    Assert-True ($policy.protected_branches -eq $false -and $policy.custom_branch_policies -and ($branch.Body | ConvertFrom-Json).name -ceq 'trunk') 'UAT adds an explicit default-branch policy'
-    $deletes = @(Get-Calls cli | Where-Object Text -Like 'az ad app federated-credential delete *')
-    Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like "* $ownedName") 'Delete only the recorded, exact hashed name; retain gh-stale'
+    $branch = Get-CliCalls '* -X POST */environments/uat-apply/deployment-branch-policies *'
+    Assert-True ($policy.protected_branches -eq $false -and $policy.custom_branch_policies -and ($branch.Body | ConvertFrom-Json).name -ceq 'trunk') 'UAT pins the default branch'
+    $deletes = @(Get-AppCalls delete)
+    Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like "* $ownedName" -and
+        $calls.IndexOf($deletes[0]) -lt $calls.IndexOf((Get-AppCalls create))) 'Delete owned trust before rotation at capacity'
     Assert-Equal ((Read-Fixture).oidcRepositories -join ',') 'runner-check' 'Persist ownership after OIDC sync'
     $tests++
 
     $behavior.Environment = '{}'
-    Write-Fixture @{ bootstrapOidc = $true; targetEnvironment = 'dev'; gitHubId = 'example-ghid'
-        planManagedIdentityClientId = $planId; applyManagedIdentityClientId = $app; tenantId = $tenant }
+    Write-Fixture ($oidc + @{ existingApplyClientId = ''; targetEnvironment = 'dev'; applyManagedIdentityClientId = $app })
     $calls.Clear()
-    Assert-Throws "*requires 'dev-apply' environment protection*" { & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove }
-    Assert-True ((Get-Calls cli).Text -like 'az identity federated-credential list *') 'Standalone UAMI sync probes Azure trust'
-    Assert-True (-not ((Get-Calls cli).Text -like 'gh variable set AZURE_CD_CLIENT_ID *')) 'No Apply Client ID exposed without protection'
-    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","id":42}]}]}'
-    $null = & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove
-    Assert-True ((Get-Calls cli).Text -like 'gh variable set AZURE_CD_CLIENT_ID *--env dev-apply') 'Existing reviewers allow UAMI sync'
+    Assert-Throws $unprotected { & $wizard @common @approve }
+    Assert-True (-not (Get-CliCalls 'gh variable set AZURE_CD_CLIENT_ID *')) 'No Apply ID without protection'
+    $behavior.Environment = $reviewed
+    $null = & $wizard @common @approve
+    Assert-Equal @(Get-CliCalls 'az *').Count 0 'Standalone UAMI sync skips Azure CLI'
+    Assert-True (Get-CliCalls 'gh variable set AZURE_CD_CLIENT_ID *--env dev-apply') 'Reviewers allow UAMI sync'
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport

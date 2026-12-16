@@ -1,6 +1,13 @@
 targetScope = 'resourceGroup'
 
-import { AcaJobRunnerSpec, ApnHostedRunnerSpec, CarvedRunnerSubnetSpec, GovernanceTags, RunnerStampOutputs } from './types.bicep'
+import {
+  AcaJobRunnerSpec
+  ApnHostedRunnerSpec
+  CarvedRunnerSubnetSpec
+  CreatedRunnerVnetSpec
+  GovernanceTags
+  RunnerStampOutputs
+} from './types.bicep'
 import { cafResourceName, resolveRegionShort } from './functions.bicep'
 
 param location string = resourceGroup().location
@@ -14,6 +21,7 @@ param modifiedBy string
 param runnerMode 'apnHosted' | 'acaJob' = 'apnHosted'
 param runnerSubnetResourceId string = ''
 param carveRunnerSubnet CarvedRunnerSubnetSpec?
+param createRunnerVnet CreatedRunnerVnetSpec?
 param apnHosted ApnHostedRunnerSpec?
 param acaJob AcaJobRunnerSpec?
 param enableStatefulDeleteLocks bool = environmentName == 'prd'
@@ -28,18 +36,38 @@ var isApnMode = runnerMode == 'apnHosted'
   : (acaJob != null && apnHosted == null && (!empty(existingEnvironmentId) || !empty(workspaceId))
       ? false
       : fail('acaJob requires only the acaJob spec and an existing environment ID or Log Analytics workspace ID.'))
-var runnerSubnetPrefix = carveRunnerSubnet.?runnerSubnetPrefix ?? ''
-var shouldCarve = empty(runnerSubnetResourceId) == (carveRunnerSubnet != null)
-  ? (carveRunnerSubnet == null
-      ? false
-      : (empty(trim(runnerSubnetPrefix)) ? fail('carveRunnerSubnet.runnerSubnetPrefix must not be empty.') : true))
-  : fail('Provide exactly one of runnerSubnetResourceId or carveRunnerSubnet.')
+var networkModeCount = (empty(runnerSubnetResourceId) ? 0 : 1) + (carveRunnerSubnet == null ? 0 : 1) + (createRunnerVnet == null
+  ? 0
+  : 1)
+var validNetworkMode = networkModeCount == 1
+  ? true
+  : fail('Provide exactly one of runnerSubnetResourceId, carveRunnerSubnet, or createRunnerVnet.')
+var shouldCarve = validNetworkMode && carveRunnerSubnet != null
+var shouldCreateVnet = validNetworkMode && createRunnerVnet != null
+var carvedPrefix = carveRunnerSubnet.?runnerSubnetPrefix ?? ''
+var requestedVnetPrefix = trim(createRunnerVnet.?vnetAddressPrefix ?? '')
+var vnetAddressPrefix = shouldCreateVnet && empty(requestedVnetPrefix)
+  ? fail('createRunnerVnet.vnetAddressPrefix must not be empty.')
+  : requestedVnetPrefix
+var requestedSubnetPrefix = trim(createRunnerVnet.?runnerSubnetPrefix ?? '')
+var createdSubnetPrefix = shouldCreateVnet && empty(requestedSubnetPrefix)
+  ? fail('createRunnerVnet.runnerSubnetPrefix must not be empty.')
+  : requestedSubnetPrefix
+var runnerSubnetPrefix = shouldCreateVnet
+  ? (parseCidr(createdSubnetPrefix).cidr >= parseCidr(vnetAddressPrefix).cidr && parseCidr('${parseCidr(createdSubnetPrefix).network}/${parseCidr(vnetAddressPrefix).cidr}').network == parseCidr(vnetAddressPrefix).network
+      ? createdSubnetPrefix
+      : fail('createRunnerVnet.runnerSubnetPrefix must be contained within vnetAddressPrefix.'))
+  : (shouldCarve && empty(trim(carvedPrefix))
+      ? fail('carveRunnerSubnet.runnerSubnetPrefix must not be empty.')
+      : carvedPrefix)
 var createEnvironment = !isApnMode && empty(existingEnvironmentId)
 var keyUrl = acaJob.?githubAppKeyVaultSecretUrl ?? ''
 var deployJob = !isApnMode && !empty(keyUrl)
 var regionShort = resolveRegionShort(location, locationShortOverride)
 var tags = union(governanceTags, { DateModified: dateModified, ModifiedBy: modifiedBy })
-var configuredNsgId = carveRunnerSubnet.?networkSecurityGroupResourceId ?? ''
+var configuredNsgId = shouldCreateVnet
+  ? (createRunnerVnet.?networkSecurityGroupResourceId ?? '')
+  : (carveRunnerSubnet.?networkSecurityGroupResourceId ?? '')
 var acaInboundRules = createEnvironment
   ? [
       {
@@ -70,7 +98,7 @@ var acaInboundRules = createEnvironment
       }
     ]
   : []
-resource runnerNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = if (shouldCarve && empty(configuredNsgId)) {
+resource runnerNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = if ((shouldCarve || shouldCreateVnet) && empty(configuredNsgId)) {
   name: cafResourceName('nsg', orgPrefix, workloadName, environmentName, regionShort)
   location: location
   tags: tags
@@ -93,6 +121,7 @@ resource runnerNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = if (sh
     ]
   }
 }
+var effectiveNsgId = empty(configuredNsgId) ? runnerNsg.id : configuredNsgId
 module carve './modules/spoke-subnets.bicep' = if (shouldCarve) {
   scope: resourceGroup(carveRunnerSubnet.?vnetResourceGroupName ?? resourceGroup().name)
   params: {
@@ -100,11 +129,78 @@ module carve './modules/spoke-subnets.bicep' = if (shouldCarve) {
     subnetName: carveRunnerSubnet.?runnerSubnetName ?? 'snet-runners-${environmentName}'
     subnetPrefix: runnerSubnetPrefix
     delegation: isApnMode ? 'GitHub.Network/networkSettings' : (createEnvironment ? 'Microsoft.App/environments' : '')
-    networkSecurityGroupResourceId: empty(configuredNsgId) ? runnerNsg.id : configuredNsgId
+    networkSecurityGroupResourceId: effectiveNsgId
     routeTableResourceId: carveRunnerSubnet.?routeTableResourceId ?? ''
   }
 }
-var effectiveRunnerSubnetId = shouldCarve ? (carve.?outputs.resourceId ?? '') : runnerSubnetResourceId
+var configuredFirewallIp = trim(createRunnerVnet.?firewallNextHopIpAddress ?? '')
+var configuredRouteTableId = trim(createRunnerVnet.?routeTableResourceId ?? '')
+var firewallNextHopIp = !empty(configuredFirewallIp) && !empty(configuredRouteTableId)
+  ? fail('Specify at most one of firewallNextHopIpAddress or routeTableResourceId in createRunnerVnet.')
+  : configuredFirewallIp
+resource runnerRouteTable 'Microsoft.Network/routeTables@2025-05-01' = if (shouldCreateVnet && !empty(firewallNextHopIp)) {
+  name: cafResourceName('rt', orgPrefix, workloadName, environmentName, regionShort)
+  location: location
+  tags: tags
+  properties: {
+    disableBgpRoutePropagation: false
+    routes: [
+      {
+        name: 'DefaultToHubFirewall'
+        properties: {
+          addressPrefix: '0.0.0.0/0'
+          nextHopType: 'VirtualAppliance'
+          nextHopIpAddress: firewallNextHopIp
+        }
+      }
+    ]
+  }
+}
+var effectiveRouteTableId = !empty(firewallNextHopIp)
+  ? runnerRouteTable.id
+  : (empty(configuredRouteTableId) ? null : configuredRouteTableId)
+var createdSubnetName = createRunnerVnet.?runnerSubnetName ?? 'snet-runners-${environmentName}'
+var hubPeering = createRunnerVnet.?hubPeering
+module createdVnet 'br/public:avm/res/network/virtual-network:0.10.2' = if (shouldCreateVnet) {
+  params: {
+    name: createRunnerVnet.?vnetName ?? cafResourceName('vnet', orgPrefix, workloadName, environmentName, regionShort)
+    location: location
+    tags: tags
+    enableTelemetry: false
+    addressPrefixes: [vnetAddressPrefix]
+    dnsServers: createRunnerVnet.?dnsServers
+    lock: enableStatefulDeleteLocks ? { kind: 'CanNotDelete' } : null
+    peerings: hubPeering == null
+      ? []
+      : [
+          {
+            name: 'to-hub'
+            remoteVirtualNetworkResourceId: hubPeering.?hubVirtualNetworkResourceId ?? ''
+            allowForwardedTraffic: hubPeering.?allowForwardedTraffic ?? false
+            useRemoteGateways: hubPeering.?useRemoteGateways ?? false
+            remotePeeringEnabled: hubPeering.?remotePeeringEnabled ?? false
+            remotePeeringAllowGatewayTransit: hubPeering.?useRemoteGateways ?? false
+          }
+        ]
+    subnets: [
+      {
+        name: createdSubnetName
+        addressPrefix: runnerSubnetPrefix
+        delegation: isApnMode
+          ? 'GitHub.Network/networkSettings'
+          : (createEnvironment ? 'Microsoft.App/environments' : null)
+        privateEndpointNetworkPolicies: 'Enabled'
+        defaultOutboundAccess: false
+        networkSecurityGroupResourceId: effectiveNsgId
+        routeTableResourceId: effectiveRouteTableId
+      }
+    ]
+  }
+}
+var runnerVnetId = createdVnet.?outputs.resourceId ?? ''
+var effectiveRunnerSubnetId = shouldCreateVnet
+  ? '${runnerVnetId}/subnets/${createdSubnetName}'
+  : (shouldCarve ? (carve.?outputs.resourceId ?? '') : runnerSubnetResourceId)
 var defaultSettingsName = cafResourceName('ghns', orgPrefix, workloadName, environmentName, regionShort)
 var resolvedNetworkSettingsName = apnHosted.?networkSettingsName ?? defaultSettingsName
 
@@ -260,6 +356,7 @@ module runnerJob 'br/public:avm/res/app/job:0.7.2' = if (deployJob) {
 }
 output runnerStamp RunnerStampOutputs = {
   runnerMode: runnerMode
+  runnerVnetResourceId: runnerVnetId
   runnerSubnetResourceId: effectiveRunnerSubnetId
   githubNetworkSettingsResourceId: isApnMode ? (networkSettings.?outputs.resourceId ?? '') : ''
   githubNetworkSettingsId: isApnMode ? (networkSettings.?outputs.githubId ?? '') : ''

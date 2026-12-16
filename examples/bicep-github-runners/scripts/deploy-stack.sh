@@ -2,15 +2,16 @@
 # Dry-run by default; apply only from an approved deployment job.
 set -euo pipefail
 scope=rg subscription='' resource_group='' location=eastus stack='' parameters=''
-deny_mode='' apply=false skip_branch_guard=false allow_offline_no_origin=false validation=ProviderNoRbac
+deny_mode='' apply=false allow_owned_vnet=false skip_branch_guard=false allow_offline_no_origin=false validation=ProviderNoRbac
 guard=() extra=() branch_guard=()
 usage() {
-  echo "Usage: $0 --subscription ID --resource-group RUNNER_RG --stack-name NAME --parameters FILE [--scope rg|sub] [--location REGION] [--approved-supernet CIDR] [--reserved-cidrs-file FILE] [--apply --deny-mode MODE]" >&2
+  echo "Usage: $0 --subscription ID --resource-group RUNNER_RG --stack-name NAME --parameters FILE [--scope rg|sub] [--location REGION] [--allow-owned-vnet] [--approved-supernet CIDR] [--reserved-cidrs-file FILE] [--apply --deny-mode MODE]" >&2
   exit 2
 }
 while (($#)); do
   case "$1" in
     --apply) apply=true; shift; continue ;;
+    --allow-owned-vnet) allow_owned_vnet=true; shift; continue ;;
     --skip-branch-guard) skip_branch_guard=true; shift; continue ;;
     --allow-offline-no-origin) allow_offline_no_origin=true; shift; continue ;;
     --help) usage ;;
@@ -34,10 +35,13 @@ done
 case "$deny_mode" in ''|none|denyDelete|denyWriteAndDelete) ;; *) usage ;; esac
 case "$scope" in
   rg) deploy_scope=group; target=(--resource-group "$resource_group"); template=resources ;;
-  sub) deploy_scope=sub; target=(--location "$location"); template=main
-       guard+=(--owned-rg-id "/subscriptions/$subscription/resourceGroups/$resource_group") ;;
+  sub) deploy_scope=sub; target=(--location "$location"); template=main ;;
   *) usage ;;
 esac
+if [[ "$scope" == sub || "$allow_owned_vnet" == true ]]; then
+  guard+=(--owned-rg-id "/subscriptions/$subscription/resourceGroups/$resource_group")
+fi
+[[ "$allow_owned_vnet" != true ]] || guard+=(--allow-owned-vnet)
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [[ "$allow_offline_no_origin" != true ]] || branch_guard+=(--allow-offline-no-origin)
 if [[ "$apply" == true && "$skip_branch_guard" != true ]]; then
@@ -49,8 +53,10 @@ bicep="${BICEP_BIN:-$HOME/.azure/bin/bicep}"
 "$bicep" build-params "$parameters" --stdout >/dev/null
 args=(--subscription "$subscription" "${target[@]}" --template-file "$root/$template.bicep" --parameters "$parameters")
 [[ "$apply" != true ]] || validation=Provider
+# Preserve ARM IDs when Git Bash invokes a native Windows Python.
 az deployment "$deploy_scope" what-if "${args[@]}" --validation-level "$validation" --result-format FullResourcePayloads --no-pretty-print --output json |
-  "${PYTHON_BIN:-python3}" "$root/scripts/guard_whatif.py" ${guard[@]+"${guard[@]}"}
+  MSYS2_ARG_CONV_EXCL="${MSYS2_ARG_CONV_EXCL:+$MSYS2_ARG_CONV_EXCL;}/subscriptions/" \
+    "${PYTHON_BIN:-python3}" "$root/scripts/guard_whatif.py" ${guard[@]+"${guard[@]}"}
 if [[ "$apply" != true ]]; then
   echo 'Dry run complete; no Azure resources changed.'
   exit 0

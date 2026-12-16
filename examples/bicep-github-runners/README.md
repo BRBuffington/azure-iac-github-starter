@@ -11,7 +11,15 @@ Use [`resources.bicep`](resources.bicep) with a platform-owned runner resource g
 
 ## Network, identity, and image ownership
 
-Supply either an existing subnet ID or an approved child subnet to carve from an existing spoke. The stamp never modifies the parent VNet. Carving disables default outbound access and creates a deny-inbound NSG unless an existing one is supplied. The network owner must approve CIDR allocation, route tables, controlled egress, DNS, and private endpoint reachability. Only one stack should own each subnet.
+Supply exactly one network input:
+
+| Input | Ownership |
+|---|---|
+| `runnerSubnetResourceId` | Use an existing subnet without managing its VNet or subnet. |
+| `carveRunnerSubnet` | Manage a child subnet on an existing spoke without modifying the parent VNet. |
+| `createRunnerVnet` | Manage a dedicated VNet and subnet in the runner RG. See the [RG](configs/runners-apn-vnet-eus-prd.bicepparam) and [subscription](configs/runners-apn-vnet-eus-prd.sub.bicepparam) examples. |
+
+Carving or creating a subnet disables default outbound access and supplies a deny-inbound NSG unless you provide one. For a dedicated VNet, choose either `firewallNextHopIpAddress` (create a default route to the firewall) or `routeTableResourceId` (reuse an existing route table), not both. Optional custom DNS and hub peering do not provision the hub or firewall. Verify reachability and arrange reciprocal peering with the hub owner; enable `remotePeeringEnabled` only with their approval and the required permissions. Treat the example CIDRs and DNS/firewall IPs as placeholders. Only one stack should own each subnet.
 
 - **APN:** Confirm the GitHub plan, region, quota, and `GitHub.Network` provider registration. Use an empty, dedicated subnet delegated to `GitHub.Network/networkSettings` and the numeric GitHub organization or enterprise `databaseId`. The post-deploy `GitHubId` comes from the provider-stamped `tags.GitHubId` value.
 - **ACA:** Use an organization, a restricted runner group, and explicit repository basenames. A new internal environment needs an exclusive `Microsoft.App/environments` subnet and a reviewed Log Analytics workspace ID (`acaJob.logAnalyticsWorkspaceResourceId`). It uses `azure-monitor` with a diagnostic setting that sends `ContainerAppConsoleLogs`, `ContainerAppSystemLogs`, and supported platform metrics to that workspace without fetching its keys. The stamp does not change logging when it reuses an existing environment. The created NSG allows Azure Load Balancer probes and required intra-infrastructure-subnet traffic before denying other inbound traffic. Set `containerRegistryServer` explicitly for a nonstandard registry login server.
@@ -31,7 +39,7 @@ The runner identity and private network are privileged surfaces. Never run untru
 
 ## Guarded Azure deployment toolchain
 
-This toolchain requires Azure CLI 2.76.0 or newer. Carving or resizing a subnet prefix requires an explicit `--approved-supernet` / `-ApprovedSupernet` CIDR boundary; existing-subnet deployments without prefix changes do not require it.
+This toolchain requires Azure CLI 2.76.0 or newer. Carving or resizing a subnet prefix and creating or modifying a dedicated VNet require an explicit `--approved-supernet` / `-ApprovedSupernet` CIDR boundary; existing-subnet deployments without prefix changes do not require it. To allow changes to a dedicated VNet in the named runner RG, pass `--allow-owned-vnet` or `-AllowOwnedVNet`.
 
 [`scripts/deploy-stack.sh`](scripts/deploy-stack.sh) is the Bash entrypoint. It is dry-run by default, lints the selected Bicep root, compiles the parameter file, runs a full-payload `what-if`, and pipes the preview to `guard_whatif.py`. Apply mode requires an explicit deny mode and creates a Deployment Stack with `detachAll` unmanage behavior.
 
@@ -49,7 +57,9 @@ Add `--apply --deny-mode denyDelete` (or `denyWriteAndDelete`) only in an approv
 
 PowerShell 7 users can run [`scripts/Deploy-GitHubRunnerStack.ps1`](scripts/Deploy-GitHubRunnerStack.ps1). It is also dry-run by default and requires `-Apply` plus an explicit `-DenySettingsMode` for mutation. Before apply it performs the tool, identity, scope, template, and parameter preflight checks, checks `GitHub.Network` registration for APN mode and registers it only with `-Apply` when its state is not `Registered`, invokes the `what-if` guard, and creates the stack without unmanaged-resource deletion. After apply it reads the provisioned NetworkSettings resource with a full reference and verifies the non-empty RP-stamped `tags.GitHubId` needed by the GitHub control-plane step.
 
-[`scripts/guard_whatif.py`](scripts/guard_whatif.py) fails closed on malformed or incomplete previews. It blocks deletes and unevaluated deployments, unsupported changes, parent VNet edits, foreign resource-group changes, and subnet Creates or nested prefix Modifies outside the approved supernet or overlapping a reserved CIDR. The reservation file is either a JSON array or one CIDR per line with `#` comments. The guard validates visible preview CIDRs only; the network owner must still verify live IPAM reservations and peering.
+Use `-FallbackCreateVNetParametersFile` with `-ParametersFile`, `-ExistingVNetName`, and optionally `-ExistingSubnetName` to select the dedicated-VNet config only when the VNet or named subnet is missing. Both parameter files must match the chosen scope. Fallback enables `-AllowOwnedVNet`; if the runner RG is missing, use `-Scope sub`. Permission and other probe errors stop deployment rather than selecting fallback. Review `effectiveParametersFile` in the dry-run result; after apply the wrapper also returns `runnerVnetResourceId` (empty for attach or carve) and `runnerSubnetResourceId`. Use fallback for initial placement, not to switch an existing stack between networks: pin the selected config for subsequent runs.
+
+[`scripts/guard_whatif.py`](scripts/guard_whatif.py) fails closed on malformed or incomplete previews. It blocks deletes and unevaluated deployments, unsupported changes, foreign resource-group changes, and all parent VNet changes by default. When explicitly enabled, it allows VNet Create/Modify only in the named runner RG and checks visible VNet, inline subnet, and standalone subnet prefixes against the approved supernet and reserved CIDRs. The reservation file is either a JSON array or one CIDR per line with `#` comments. The guard validates visible preview CIDRs only; the network owner must still verify live IPAM reservations and peering.
 
 ## GitHub control plane
 

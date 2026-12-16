@@ -24,6 +24,27 @@ type CarvedRunnerSubnetSpec = {
 }
 @export()
 @sealed()
+type RunnerHubPeeringSpec = {
+  hubVirtualNetworkResourceId: string
+  allowForwardedTraffic: bool?
+  useRemoteGateways: bool?
+  remotePeeringEnabled: bool?
+}
+@export()
+@sealed()
+type CreatedRunnerVnetSpec = {
+  vnetName: string?
+  vnetAddressPrefix: string
+  runnerSubnetName: string?
+  runnerSubnetPrefix: string
+  dnsServers: string[]?
+  firewallNextHopIpAddress: string?
+  routeTableResourceId: string?
+  networkSecurityGroupResourceId: string?
+  hubPeering: RunnerHubPeeringSpec?
+}
+@export()
+@sealed()
 type ApnHostedRunnerSpec = {
   @description('GitHub organization or enterprise numeric databaseId, as a string.')
   @minLength(1)
@@ -66,6 +87,7 @@ type AcaJobRunnerSpec = {
 @sealed()
 type RunnerStampOutputs = {
   runnerMode: 'apnHosted' | 'acaJob'
+  runnerVnetResourceId: string
   runnerSubnetResourceId: string
   githubNetworkSettingsResourceId: string
   githubNetworkSettingsId: string

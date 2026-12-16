@@ -26,6 +26,7 @@
   "outputs": {
     "runnerStamp": {
       "runnerMode": "apnHosted",
+      "runnerVnetResourceId": "",
       "runnerSubnetResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-network-prd-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus/subnets/snet-runners-prd",
       "githubNetworkSettingsResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/GitHub.Network/networkSettings/ghns-coe-runners-prd-eus",
       "githubNetworkSettingsId": "",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject destructive runner-stack previews and validate visible subnet prefixes."""
+"""Reject destructive runner-stack previews and validate visible network prefixes."""
 
 import argparse
 import ipaddress
@@ -12,36 +12,48 @@ RG = r'/subscriptions/[^/]+/resourcegroups/[^/]+'
 VNET = rf'{RG}/providers/microsoft\.network/virtualnetworks/[^/]+'
 SUBNET = rf'{VNET}/subnets/[^/]+'
 PREFIX = re.compile(r'(?:^|\.)addressprefix(?:es)?(?:\[|\.|$)')
+ADDRESS_SPACE = re.compile(r'(?:^|\.)addressspace(?:\.|$)')
+INLINE_SUBNETS = re.compile(r'(?:^|\.)subnets(?:\[|\.|$)')
 
 
-def prefixes(node, selected=False):
+def prefixes(node, selected=False, *, inline_subnets=False, vnet_prefix_only=False):
     if node is None:
         return
     if isinstance(node, dict):
         for key, value in node.items():
-            if key.lower() in {'properties', 'addressprefix', 'addressprefixes'}:
-                yield from prefixes(value, key.lower() != 'properties')
+            key = key.lower()
+            if not vnet_prefix_only and key in {'addressprefix', 'addressprefixes'}:
+                yield from prefixes(value, True, inline_subnets=inline_subnets)
+            elif key in {'properties', 'addressspace'} or (inline_subnets and key == 'subnets'):
+                yield from prefixes(value, inline_subnets=inline_subnets,
+                                    vnet_prefix_only=vnet_prefix_only and key != 'addressspace')
     elif isinstance(node, list):
         for value in node:
-            yield from prefixes(value, selected)
+            yield from prefixes(value, selected, inline_subnets=inline_subnets, vnet_prefix_only=vnet_prefix_only)
     elif selected:
         yield node
 
 
-def delta_prefixes(deltas, selected=False):
+def delta_prefixes(deltas, selected=False, *, inline_subnets=False, vnet_prefix_only=False):
     for item in deltas:
-        on_prefix = selected or bool(PREFIX.search(item['path'].lower()))
-        yield from prefixes(item.get('after'), on_prefix)
-        yield from delta_prefixes(item.get('children') or [], on_prefix)
+        path = item['path'].lower()
+        if vnet_prefix_only and INLINE_SUBNETS.search(path):
+            continue
+        need_address_space = vnet_prefix_only and not ADDRESS_SPACE.search(path)
+        on_prefix = not need_address_space and (selected or bool(PREFIX.search(path)))
+        options = dict(inline_subnets=inline_subnets, vnet_prefix_only=need_address_space)
+        yield from prefixes(item.get('after'), on_prefix, **options)
+        yield from delta_prefixes(item.get('children') or [], on_prefix, **options)
 
 
-def evaluate_whatif(raw, *, owned_rg_id='', approved_supernet=None, reserved_cidrs=()):
+def evaluate_whatif(raw, *, allow_owned_vnet=False, owned_rg_id='', approved_supernet=None, reserved_cidrs=()):
     try:
         payload = json.loads(raw)
         if payload.get('status', 'Succeeded') != 'Succeeded' or payload.get('error') or payload.get('diagnostics'):
             raise ValueError('ARM what-if did not produce a complete preview')
         if not isinstance(payload['changes'], list):
             raise ValueError('Expected a changes list')
+        owned_rg_id = owned_rg_id.lower()
         approved = ipaddress.ip_network(approved_supernet) if approved_supernet else None
         reserved = tuple(map(ipaddress.ip_network, reserved_cidrs))
         violations, material = [], []
@@ -54,6 +66,8 @@ def evaluate_whatif(raw, *, owned_rg_id='', approved_supernet=None, reserved_cid
                 continue
             material.append(dict(resourceId=rid, changeType=kind))
             rid_lower = rid.lower()
+            is_vnet = bool(re.fullmatch(VNET, rid_lower))
+            owns_vnet = is_vnet and allow_owned_vnet and owned_rg_id == rid_lower.split('/providers/', 1)[0]
             deltas = change.get('delta') or []
 
             def block(rule, **details):
@@ -62,24 +76,29 @@ def evaluate_whatif(raw, *, owned_rg_id='', approved_supernet=None, reserved_cid
             if kind == 'Unsupported':
                 unsupported += 1
                 block('unsupported_whatif_change')
-            elif re.fullmatch(VNET, rid_lower):
+            elif is_vnet and not owns_vnet:
                 block('protected_parent_vnet')
             elif re.fullmatch(RG, rid_lower):
                 tag_update = kind == 'Modify' and deltas and all(
                     re.match(r'^tags(?:\.|\[|$)', d['path'].lower()) for d in deltas
                 )
-                if rid_lower != owned_rg_id.lower() or not (kind == 'Create' or tag_update):
+                if rid_lower != owned_rg_id or not (kind == 'Create' or tag_update):
                     block('protected_resource_group')
             elif kind in {'Delete', 'Deploy'}:
                 block('delete_or_unevaluated_change')
             elif kind not in {'Create', 'Modify'}:
                 raise ValueError(f'Unexpected change type: {kind}')
-            elif re.fullmatch(SUBNET, rid_lower):
-                visible = set(prefixes(change.get('after'))) | set(delta_prefixes(deltas))
-                if (kind == 'Create' or visible) and approved is None:
+            elif is_vnet or re.fullmatch(SUBNET, rid_lower):
+                after = change.get('after')
+                visible = set(prefixes(after, inline_subnets=is_vnet)) | set(delta_prefixes(deltas, inline_subnets=is_vnet))
+                if (is_vnet or kind == 'Create' or visible) and approved is None:
                     block('missing_approved_supernet')
-                if kind == 'Create' and not visible:
-                    block('missing_subnet_prefix')
+                if kind == 'Create':
+                    if is_vnet and not (any(prefixes(after, vnet_prefix_only=True)) or
+                                        any(delta_prefixes(deltas, vnet_prefix_only=True))):
+                        block('missing_vnet_prefix')
+                    elif not is_vnet and not visible:
+                        block('missing_subnet_prefix')
                 for value in sorted(visible):
                     cidr = ipaddress.ip_network(value)
                     if approved and (cidr.version != approved.version or not cidr.subnet_of(approved)):
@@ -96,6 +115,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--input', type=Path)
     parser.add_argument('--owned-rg-id', default='')
+    parser.add_argument('--allow-owned-vnet', action='store_true')
     parser.add_argument('--approved-supernet')
     parser.add_argument('--reserved-cidrs-file', type=Path)
     flags = vars(parser.parse_args())

@@ -66,6 +66,7 @@ $cli = {
         'az login *' { }
         'az ad app federated-credential list *' { $behavior['AppCredentials'] ?? '[]' }
         'az ad app federated-credential *' { }
+        'az identity federated-credential list *' { '[]' }
         'az network firewall policy rule-collection-group list *' { '[{"terminateTls":false}]' }
         'az network vnet show *' { 'Succeeded' }
         'az network private-dns link vnet list *' { 'linked' }
@@ -74,6 +75,7 @@ $cli = {
         'gh auth refresh *' { }
         'gh auth token *' { 'offline-fixture-credential' }
         'gh api * -X *' { break }
+        'gh api * users/release-reviewer' { '{"id":42,"type":"User"}'; break }
         'gh api */rulesets?*' { "[[{`"name`":`"protect-default-branch`",`"enforcement`":`"$($behavior.RulesetEnforcement)`"}]]"; break }
         'gh api */environments/*' { $behavior['Environment'] ?? '{}'; break }
         'gh api * repos/*' {
@@ -410,9 +412,14 @@ try {
     $tests++
 
     $calls.Clear(); $behavior.Repo = 'private'; $app = [guid]::NewGuid().ToString()
-    Write-Fixture @{ scope = 'rg'; resourceGroupName = 'rg-runners'; bootstrapOidc = $true; existingApplyClientId = $app
+    $appFixture = @{ scope = 'rg'; resourceGroupName = 'rg-runners'; bootstrapOidc = $true; existingApplyClientId = $app
         existingSubnetResourceId = ''; existingVNetName = 'vnet-spoke'; existingVNetResourceGroupName = $networkRg
         carveRunnerSubnetPrefix = $fixture.createRunnerSubnetPrefix }
+    Write-Fixture $appFixture
+    Assert-Throws "*requires 'dev-apply' environment protection*" { & $wizard @common -Phase All -NonInteractive -AutoApprove }
+    Assert-True (-not ((Get-Calls cli).Text -like 'az ad app federated-credential create *')) 'No first trust on an unprotected environment'
+    $appFixture.applyApprovers = @('release-reviewer')
+    Write-Fixture $appFixture
     $null = & $wizard @common -Phase All -NonInteractive -AutoApprove
     $built = (az bicep build-params --file (Read-Fixture).effectiveParametersFile --stdout --only-show-errors) | ConvertFrom-Json -AsHashtable
     Assert-Equal $LASTEXITCODE 0 'Compile carve / Entra App parameters'
@@ -420,21 +427,50 @@ try {
     Assert-Equal $params.carveRunnerSubnet.value.runnerSubnetPrefix $fixture.createRunnerSubnetPrefix 'Compiled carve prefix'
     Assert-Equal $params.workflowOidc.value.createApplyManagedIdentity $false 'Compiled Plan-only identity'
     Assert-True (-not (@(Get-Calls deploy)[0].Options.ContainsKey('ExistingSubnetName'))) 'Probe only the parent VNet'
-    $created = (Get-Calls cli | Where-Object Text -Like 'az ad app federated-credential create *').Body | ConvertFrom-Json
+    $create = Get-Calls cli | Where-Object Text -Like 'az ad app federated-credential create *'
+    $put = Get-Calls cli | Where-Object Text -Like '* -X PUT */environments/dev-apply *'
+    Assert-True ($put -and $calls.IndexOf($put) -lt $calls.IndexOf($create)) 'Set protection before creating first App credential'
+    Assert-Equal ($put.Body | ConvertFrom-Json).reviewers[0].id 42 'Resolve reviewer to numeric GitHub ID'
+    $created = $create.Body | ConvertFrom-Json
     Assert-Equal $created.subject 'repo:contoso-org/runner-check:environment:dev-apply' 'Federate exact Apply subject'
-    $envWrites = (Get-Calls cli).Text -match '^gh variable set.*--env '
-    Assert-Equal (($envWrites -replace '^.*--env ') -join ',') 'dev,dev-apply' 'Only two environment variables'
+    foreach ($name in 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'RUNNER_LABELS', 'BICEP_APPROVED_SUPERNET') {
+        $envWrites = (Get-Calls cli).Text -like "gh variable set $name *"
+        Assert-Equal (($envWrites -replace '^.*--env ') -join ',') 'dev,dev-apply' "$name is scoped to both environments"
+    }
     $tests++
 
-    $behavior.AppCredentials = ConvertTo-Json @($created, @{ name = 'gh-stale'; subject = 'repo:contoso-org/removed:environment:uat-apply'; issuer = $created.issuer })
-    Write-Fixture @{ bootstrapOidc = $true; targetEnvironment = 'uat'; existingApplyClientId = $app
-        gitHubId = 'example-ghid'; planManagedIdentityClientId = $planId; tenantId = $tenant }
+    $removedSubject = 'repo:contoso-org/removed:environment:uat-apply'
+    $ownedName = "gh-$(Get-ShortHash $removedSubject 24)"
+    $behavior.AppCredentials = ConvertTo-Json @($created,
+        @{ name = $ownedName; subject = $removedSubject; issuer = $created.issuer },
+        @{ name = 'gh-stale'; subject = 'repo:contoso-org/unowned:environment:uat-apply'; issuer = $created.issuer })
+    $appFixture = @{ bootstrapOidc = $true; targetEnvironment = 'uat'; existingApplyClientId = $app
+        gitHubId = 'example-ghid'; planManagedIdentityClientId = $planId; tenantId = $tenant; oidcRepositories = @('removed', 'unowned') }
+    Write-Fixture $appFixture
+    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","id":42}]}]}'
     Assert-Throws "*requires 'uat-apply' environment protection*" { & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove }
-    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User"}]}],"deployment_branch_policy":{"protected_branches":true}}'
+    $appFixture.applyApprovers = @('release-reviewer')
+    Write-Fixture $appFixture
     $calls.Clear()
     $null = & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove
+    $put = Get-Calls cli | Where-Object Text -Like '* -X PUT */environments/uat-apply *'
+    $policy = ($put.Body | ConvertFrom-Json).deployment_branch_policy
+    Assert-True ($policy.protected_branches -and $policy.custom_branch_policies -eq $false) 'UAT requires protected branches'
     $deletes = @(Get-Calls cli | Where-Object Text -Like 'az ad app federated-credential delete *')
-    Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like '* gh-stale') 'Only stale credentials in the selected tier are removed'
+    Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like "* $ownedName") 'Delete only the recorded, exact hashed name; retain gh-stale'
+    Assert-Equal ((Read-Fixture).oidcRepositories -join ',') 'runner-check' 'Persist ownership after OIDC sync'
+    $tests++
+
+    $behavior.Environment = '{}'
+    Write-Fixture @{ bootstrapOidc = $true; targetEnvironment = 'dev'; gitHubId = 'example-ghid'
+        planManagedIdentityClientId = $planId; applyManagedIdentityClientId = $app; tenantId = $tenant }
+    $calls.Clear()
+    Assert-Throws "*requires 'dev-apply' environment protection*" { & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove }
+    Assert-True ((Get-Calls cli).Text -like 'az identity federated-credential list *') 'Standalone UAMI sync probes Azure trust'
+    Assert-True (-not ((Get-Calls cli).Text -like 'gh variable set AZURE_CD_CLIENT_ID *')) 'No Apply Client ID exposed without protection'
+    $behavior.Environment = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","id":42}]}]}'
+    $null = & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove
+    Assert-True ((Get-Calls cli).Text -like 'gh variable set AZURE_CD_CLIENT_ID *--env dev-apply') 'Existing reviewers allow UAMI sync'
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport

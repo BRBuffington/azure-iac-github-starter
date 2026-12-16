@@ -1,0 +1,199 @@
+{
+  "predictedResources": [
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-runners-prd-eus",
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "name": "nsg-coe-runners-prd-eus",
+      "apiVersion": "2025-05-01",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "Platform Engineering",
+        "CostCenter": "example",
+        "ApplicationName": "Private GitHub Runners",
+        "Owner": "platform@example.org",
+        "Maintainer": "platform@example.org",
+        "CreatedBy": "platform@example.org",
+        "DateCreated": "2026-12-08",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/platform-infra",
+        "Environment": "Prod",
+        "DateModified": "2026-12-08",
+        "ModifiedBy": "platform@example.org"
+      },
+      "properties": {
+        "securityRules": [
+          {
+            "name": "DenyAllInBound",
+            "properties": {
+              "priority": 4096,
+              "direction": "Inbound",
+              "access": "Deny",
+              "protocol": "*",
+              "sourceAddressPrefix": "*",
+              "sourcePortRange": "*",
+              "destinationAddressPrefix": "*",
+              "destinationPortRange": "*"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/Microsoft.Network/routeTables/rt-coe-runners-prd-eus",
+      "type": "Microsoft.Network/routeTables",
+      "name": "rt-coe-runners-prd-eus",
+      "apiVersion": "2025-05-01",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "Platform Engineering",
+        "CostCenter": "example",
+        "ApplicationName": "Private GitHub Runners",
+        "Owner": "platform@example.org",
+        "Maintainer": "platform@example.org",
+        "CreatedBy": "platform@example.org",
+        "DateCreated": "2026-12-08",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/platform-infra",
+        "Environment": "Prod",
+        "DateModified": "2026-12-08",
+        "ModifiedBy": "platform@example.org"
+      },
+      "properties": {
+        "disableBgpRoutePropagation": false,
+        "routes": [
+          {
+            "name": "DefaultToHubFirewall",
+            "properties": {
+              "addressPrefix": "0.0.0.0/0",
+              "nextHopType": "VirtualAppliance",
+              "nextHopIpAddress": "10.240.0.68"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-runners-prd-eus",
+      "type": "Microsoft.Network/virtualNetworks",
+      "name": "vnet-coe-runners-prd-eus",
+      "apiVersion": "2025-05-01",
+      "location": "eastus",
+      "tags": {
+        "Department Name": "Platform Engineering",
+        "CostCenter": "example",
+        "ApplicationName": "Private GitHub Runners",
+        "Owner": "platform@example.org",
+        "Maintainer": "platform@example.org",
+        "CreatedBy": "platform@example.org",
+        "DateCreated": "2026-12-08",
+        "DataClassification": "ReviewRequired",
+        "DeployedByRepo": "example-org/platform-infra",
+        "Environment": "Prod",
+        "DateModified": "2026-12-08",
+        "ModifiedBy": "platform@example.org"
+      },
+      "properties": {
+        "ipAllocations": null,
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.240.26.0/23"
+          ],
+          "ipamPoolPrefixAllocations": null
+        },
+        "bgpCommunities": null,
+        "ddosProtectionPlan": null,
+        "dhcpOptions": {
+          "dnsServers": [
+            "10.240.0.4",
+            "10.240.0.5"
+          ]
+        },
+        "enableDdosProtection": false,
+        "encryption": null,
+        "flowTimeoutInMinutes": null,
+        "enableVmProtection": null,
+        "privateEndpointVNetPolicies": "Disabled"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-runners-prd-eus/providers/Microsoft.Authorization/locks/lock-vnet-coe-runners-prd-eus",
+      "type": "Microsoft.Authorization/locks",
+      "name": "lock-vnet-coe-runners-prd-eus",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete",
+        "notes": "Cannot delete resource or child resources."
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-runners-prd-eus/subnets/snet-runners-prd",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "name": "vnet-coe-runners-prd-eus/snet-runners-prd",
+      "apiVersion": "2025-05-01",
+      "properties": {
+        "serviceEndpoints": [],
+        "addressPrefix": "10.240.26.0/24",
+        "addressPrefixes": null,
+        "ipamPoolPrefixAllocations": null,
+        "ipAllocations": null,
+        "serviceGateway": null,
+        "networkSecurityGroup": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/Microsoft.Network/networkSecurityGroups/nsg-coe-runners-prd-eus"
+        },
+        "routeTable": {
+          "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/Microsoft.Network/routeTables/rt-coe-runners-prd-eus"
+        },
+        "natGateway": null,
+        "delegations": [
+          {
+            "name": "GitHub.Network/networkSettings",
+            "properties": {
+              "serviceName": "GitHub.Network/networkSettings"
+            }
+          }
+        ],
+        "privateEndpointNetworkPolicies": "Enabled",
+        "privateLinkServiceNetworkPolicies": null,
+        "applicationGatewayIPConfigurations": null,
+        "serviceEndpointPolicies": null,
+        "defaultOutboundAccess": false,
+        "sharingScope": null
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/GitHub.Network/networkSettings/ghns-coe-runners-prd-eus",
+      "type": "GitHub.Network/networkSettings",
+      "name": "ghns-coe-runners-prd-eus",
+      "apiVersion": "2024-04-02",
+      "location": "eastus",
+      "tags": "[if(empty(coalesce(tryGet(tryGet(reference('/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/GitHub.Network/networkSettings/ghns-coe-runners-prd-eus', '2024-04-02', 'full'), 'tags'), 'GitHubId'), '')), parameters('baseTags'), union(parameters('baseTags'), createObject('GitHubId', parameters('existingGitHubId'))))]",
+      "properties": {
+        "businessId": "904827163",
+        "subnetId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-runners-prd-eus/subnets/snet-runners-prd"
+      }
+    },
+    {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/GitHub.Network/networkSettings/ghns-coe-runners-prd-eus/providers/Microsoft.Authorization/locks/protect-network-settings",
+      "type": "Microsoft.Authorization/locks",
+      "name": "protect-network-settings",
+      "apiVersion": "2020-05-01",
+      "properties": {
+        "level": "CanNotDelete"
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": {
+    "runnerStamp": {
+      "runnerMode": "apnHosted",
+      "runnerVnetResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-runners-prd-eus",
+      "runnerSubnetResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/Microsoft.Network/virtualNetworks/vnet-coe-runners-prd-eus/subnets/snet-runners-prd",
+      "githubNetworkSettingsResourceId": "/subscriptions/00000000-0000-0000-0000-000000000103/resourceGroups/rg-coe-runners-prd-eus/providers/GitHub.Network/networkSettings/ghns-coe-runners-prd-eus",
+      "githubNetworkSettingsId": "",
+      "runnerManagedIdentityResourceId": "",
+      "runnerManagedIdentityPrincipalId": "",
+      "containerAppsEnvironmentResourceId": "",
+      "containerAppsJobResourceId": ""
+    }
+  }
+}

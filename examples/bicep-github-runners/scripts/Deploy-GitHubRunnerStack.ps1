@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $ResourceGroupName,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $StackName,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $ParametersFile,
+    [string] $FallbackCreateVNetParametersFile = '', [switch] $AllowOwnedVNet,
     [ValidateSet('rg', 'sub')][string] $Scope = 'rg',
     [ValidateSet('apnHosted', 'acaJob')][string] $RunnerMode = 'apnHosted',
     [ValidateNotNullOrEmpty()][string] $Location = 'eastus',
@@ -47,10 +48,55 @@ function Assert-Resolved {
     param([AllowNull()][object] $Value, [string] $Description)
     if ([string]::IsNullOrWhiteSpace([string]$Value)) { throw "$Description did not resolve." }
 }
+function Find-ExistingNetworkId {
+    param([string[]] $Arguments)
+    $ErrorActionPreference = 'Continue'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $response = & az network @Arguments --subscription $SubscriptionId --query id --output tsv --only-show-errors 2>&1
+    $exitCode = $LASTEXITCODE
+    $detail = ($response -join [Environment]::NewLine).Trim()
+    if ($exitCode -eq 0) { return $detail }
+    if ($detail -match '(?m)^\s*(?:ERROR:\s*)?(?:\(|Code:\s*)(ResourceNotFound|ParentResourceNotFound|ResourceGroupNotFound|NotFound)\b') { return '' }
+    throw "Azure CLI network probe failed with exit code ${exitCode}: $detail"
+}
 
 if (-not (Test-Path -LiteralPath $ParametersFile -PathType Leaf)) { throw "ParametersFile '$ParametersFile' does not exist." }
 if ($Apply -and [string]::IsNullOrWhiteSpace($DenySettingsMode)) { throw '-DenySettingsMode is required with -Apply.' }
 if ($ExistingSubnetName -and -not $ExistingVNetName) { throw '-ExistingVNetName is required with -ExistingSubnetName.' }
+if ($FallbackCreateVNetParametersFile) {
+    if (-not $ExistingVNetName) { throw '-ExistingVNetName is required with -FallbackCreateVNetParametersFile.' }
+    if (-not (Test-Path -LiteralPath $FallbackCreateVNetParametersFile -PathType Leaf)) {
+        throw "FallbackCreateVNetParametersFile '$FallbackCreateVNetParametersFile' does not exist."
+    }
+}
+
+$effectiveParametersFile = $ParametersFile
+$usingFallback = $false
+Invoke-AzureCli account set --subscription $SubscriptionId
+$networkRg = if ($ExistingVNetResourceGroupName) { $ExistingVNetResourceGroupName } else { $ResourceGroupName }
+$vnetArgs = @('vnet', 'show', '--resource-group', $networkRg, '--name', $ExistingVNetName)
+$subnetArgs = @('vnet', 'subnet', 'show', '--resource-group', $networkRg, '--vnet-name', $ExistingVNetName, '--name', $ExistingSubnetName)
+if ($FallbackCreateVNetParametersFile) {
+    $usingFallback = -not (Find-ExistingNetworkId $vnetArgs) -or ($ExistingSubnetName -and -not (Find-ExistingNetworkId $subnetArgs))
+    if ($usingFallback) {
+        if ($Scope -eq 'rg' -and [string](Invoke-AzureCli group exists --subscription $SubscriptionId --name $ResourceGroupName --output tsv) -ne 'true') {
+            throw "Runner resource group '$ResourceGroupName' does not exist. Use -Scope sub with a subscription-scoped fallback parameter file."
+        }
+        $effectiveParametersFile = $FallbackCreateVNetParametersFile
+        $AllowOwnedVNet = $true
+    }
+}
+else {
+    if ($ExistingVNetName) {
+        Assert-Resolved (Invoke-AzureCli network @vnetArgs --query id --output tsv) 'Existing VNet'
+    }
+    if ($ExistingSubnetName) {
+        Assert-Resolved (Invoke-AzureCli network @subnetArgs --query id --output tsv) 'Existing subnet'
+    }
+}
+if ($ExistingNsgName -and -not $usingFallback) {
+    Assert-Resolved (Invoke-AzureCli network nsg show --resource-group $networkRg --name $ExistingNsgName --query id --output tsv) 'Existing NSG'
+}
 
 $templateName = if ($Scope -eq 'rg') { '../resources.bicep' } else { '../main.bicep' }
 $templateFile = (Resolve-Path (Join-Path $PSScriptRoot $templateName)).Path
@@ -58,20 +104,8 @@ $python = if ($env:PYTHON_BIN) { $env:PYTHON_BIN } elseif (Get-Command python3 -
 if ($Apply -and -not $SkipBranchGuard) {
     $repositoryRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
     $branchGuard = Join-Path $repositoryRoot '.github/scripts/_guard_branch.py'
-    $null = & $python $branchGuard --entrypoint $templateFile --parameters $ParametersFile --apply
+    $null = & $python $branchGuard --entrypoint $templateFile --parameters $effectiveParametersFile --apply
     if ($LASTEXITCODE -ne 0) { throw "_guard_branch.py failed with exit code $LASTEXITCODE." }
-}
-
-Invoke-AzureCli account set --subscription $SubscriptionId
-$networkRg = if ($ExistingVNetResourceGroupName) { $ExistingVNetResourceGroupName } else { $ResourceGroupName }
-if ($ExistingVNetName) {
-    Assert-Resolved (Invoke-AzureCli network vnet show --resource-group $networkRg --name $ExistingVNetName --query id --output tsv) 'Existing VNet'
-}
-if ($ExistingSubnetName) {
-    Assert-Resolved (Invoke-AzureCli network vnet subnet show --resource-group $networkRg --vnet-name $ExistingVNetName --name $ExistingSubnetName --query id --output tsv) 'Existing subnet'
-}
-if ($ExistingNsgName) {
-    Assert-Resolved (Invoke-AzureCli network nsg show --resource-group $networkRg --name $ExistingNsgName --query id --output tsv) 'Existing NSG'
 }
 
 if ($RunnerMode -eq 'apnHosted') {
@@ -87,18 +121,19 @@ if ($RunnerMode -eq 'apnHosted') {
 }
 
 Invoke-Bicep lint $templateFile
-Invoke-Bicep build-params $ParametersFile
+Invoke-Bicep build-params $effectiveParametersFile
 $scopeArgs = if ($Scope -eq 'rg') { @('--resource-group', $ResourceGroupName) } else { @('--location', $Location) }
 $cliScope = if ($Scope -eq 'rg') { 'group' } else { 'sub' }
 $validationLevel = if ($Apply) { 'Provider' } else { 'ProviderNoRbac' }
-$deploymentArgs = @($cliScope, 'what-if', '--name', $StackName, '--subscription', $SubscriptionId) + $scopeArgs + @('--template-file', $templateFile, '--parameters', $ParametersFile,
+$deploymentArgs = @($cliScope, 'what-if', '--name', $StackName, '--subscription', $SubscriptionId) + $scopeArgs + @('--template-file', $templateFile, '--parameters', $effectiveParametersFile,
     '--validation-level', $validationLevel, '--result-format', 'FullResourcePayloads', '--no-pretty-print', '--output', 'json')
 $whatIfPath = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 try {
     $whatIf = Invoke-AzureCli deployment @deploymentArgs
     Set-Content -LiteralPath $whatIfPath -Value $whatIf -Encoding utf8
     $guardArgs = @((Join-Path $PSScriptRoot 'guard_whatif.py'), '--input', $whatIfPath)
-    if ($Scope -eq 'sub') { $guardArgs += @('--owned-rg-id', "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName") }
+    if ($Scope -eq 'sub' -or $AllowOwnedVNet) { $guardArgs += @('--owned-rg-id', "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName") }
+    if ($AllowOwnedVNet) { $guardArgs += '--allow-owned-vnet' }
     if ($ApprovedSupernet) { $guardArgs += @('--approved-supernet', $ApprovedSupernet) }
     if ($ReservedCidrsFile) { $guardArgs += @('--reserved-cidrs-file', $ReservedCidrsFile) }
     $null = & $python @guardArgs
@@ -109,8 +144,10 @@ finally {
 }
 
 $gitHubId = ''
+$runnerVnetResourceId = ''
+$runnerSubnetResourceId = ''
 if ($Apply) {
-    $createArgs = @('stack', $cliScope, 'create', '--name', $StackName, '--subscription', $SubscriptionId) + $scopeArgs + @('--template-file', $templateFile, '--parameters', $ParametersFile,
+    $createArgs = @('stack', $cliScope, 'create', '--name', $StackName, '--subscription', $SubscriptionId) + $scopeArgs + @('--template-file', $templateFile, '--parameters', $effectiveParametersFile,
         '--action-on-unmanage', 'detachAll', '--deny-settings-mode', $DenySettingsMode)
     if ($DenySettingsMode -ne 'none') { $createArgs += '--deny-settings-apply-to-child-scopes' }
     $createArgs += @('--yes', '--output', 'json')
@@ -118,8 +155,10 @@ if ($Apply) {
     $stack = if ($stackRaw.Count -eq 1 -and $stackRaw[0] -isnot [string]) { $stackRaw[0] } else { ($stackRaw -join [Environment]::NewLine) | ConvertFrom-Json }
     $runnerStamp = Get-Prop (Get-Prop $stack 'outputs') 'runnerStamp'
     $runnerValue = Get-Prop $runnerStamp 'value'
+    $runnerOutput = if ($runnerValue) { $runnerValue } else { $runnerStamp }
+    $runnerVnetResourceId = [string](Get-Prop $runnerOutput 'runnerVnetResourceId')
+    $runnerSubnetResourceId = [string](Get-Prop $runnerOutput 'runnerSubnetResourceId')
     if ($RunnerMode -eq 'apnHosted') {
-        $runnerOutput = if ($runnerValue) { $runnerValue } else { $runnerStamp }
         $networkSettingsResourceId = [string](Get-Prop $runnerOutput 'githubNetworkSettingsResourceId')
         if (-not [string]::IsNullOrWhiteSpace($networkSettingsResourceId)) {
             $gitHubId = [string](Invoke-AzureCli resource show --ids $networkSettingsResourceId.Trim() `
@@ -148,4 +187,7 @@ if ($Apply) {
     whatIfGuarded = $true
     applied = [bool]$Apply
     gitHubId = $gitHubId
+    effectiveParametersFile = $effectiveParametersFile
+    runnerVnetResourceId = $runnerVnetResourceId
+    runnerSubnetResourceId = $runnerSubnetResourceId
 }

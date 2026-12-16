@@ -1,6 +1,13 @@
 targetScope = 'subscription'
 
-import { AcaJobRunnerSpec, ApnHostedRunnerSpec, CarvedRunnerSubnetSpec, GovernanceTags, RunnerStampOutputs } from './types.bicep'
+import {
+  AcaJobRunnerSpec
+  ApnHostedRunnerSpec
+  CarvedRunnerSubnetSpec
+  CreatedRunnerVnetSpec
+  GovernanceTags
+  RunnerStampOutputs
+} from './types.bicep'
 import { cafResourceName, resolveRegionShort } from './functions.bicep'
 param location string = deployment().location
 param locationShortOverride string = ''
@@ -13,6 +20,7 @@ param modifiedBy string
 param runnerMode 'apnHosted' | 'acaJob' = 'apnHosted'
 param runnerSubnetResourceId string = ''
 param carveRunnerSubnet CarvedRunnerSubnetSpec?
+param createRunnerVnet CreatedRunnerVnetSpec?
 param apnHosted ApnHostedRunnerSpec?
 param acaJob AcaJobRunnerSpec?
 param enableStatefulDeleteLocks bool = environmentName == 'prd'
@@ -60,6 +68,7 @@ module runners './resources.bicep' = {
     runnerMode: runnerMode
     runnerSubnetResourceId: runnerSubnetResourceId
     carveRunnerSubnet: carveRunnerSubnet
+    createRunnerVnet: createRunnerVnet
     apnHosted: apnHosted
     acaJob: acaJob
     enableStatefulDeleteLocks: enableStatefulDeleteLocks

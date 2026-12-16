@@ -19,6 +19,7 @@ assert SPEC and SPEC.loader
 guard = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(guard)
 APN = 'runners-apn-eus-prd'
+APN_VNET = 'runners-apn-vnet-eus-prd'
 ACA = 'runners-aca-eus-dev'
 ACA_PREFIX = '10.240.24.0/23'
 PRD_SUB = '00000000-0000-0000-0000-000000000103'
@@ -27,6 +28,7 @@ TENANT = '00000000-0000-0000-0000-000000000001'
 RG = f'/subscriptions/{PRD_SUB}/resourceGroups/rg-coe-network-prd-eus'
 RUNNER_RG = f'/subscriptions/{PRD_SUB}/resourceGroups/rg-coe-runners-prd-eus'
 VNET = f'{RG}/providers/Microsoft.Network/virtualNetworks/vnet-coe-spoke-prd-eus'
+OWNED_VNET = f'{RUNNER_RG}/providers/Microsoft.Network/virtualNetworks/vnet-coe-runners-prd-eus'
 SUBNET = f'{VNET}/subnets/snet-runners-prd'
 
 
@@ -56,6 +58,45 @@ class GuardTests(unittest.TestCase):
                 self.assertEqual(result.get('ok', False), allowed)
         self.assertEqual(violations(guard.evaluate_whatif(preview(RUNNER_RG, 'Delete'), owned_rg_id=RUNNER_RG)),
                          {'protected_resource_group'})
+
+    def test_owned_vnet_requires_opt_in_and_exact_rg(self):
+        create = {'properties': {'addressSpace': {'addressPrefixes': ['10.240.26.0/23']}}}
+        cases = ((OWNED_VNET, True, RUNNER_RG.upper(), True),
+                 (OWNED_VNET, False, RUNNER_RG, False),
+                 (OWNED_VNET, True, '', False),
+                 (VNET, True, RUNNER_RG, False),
+                 (OWNED_VNET.replace('-prd-eus/', '-prd-eus-other/', 1), True, RUNNER_RG, False))
+        for rid, opt_in, owner, allowed in cases:
+            with self.subTest(rid=rid, opt_in=opt_in, owner=owner):
+                result = guard.evaluate_whatif(preview(rid, 'Create', after=create),
+                                               allow_owned_vnet=opt_in, owned_rg_id=owner,
+                                               approved_supernet='10.240.16.0/20')
+                if allowed:
+                    self.assertTrue(result['ok'])
+                else:
+                    self.assertEqual(violations(result), {'protected_parent_vnet'})
+
+    def test_owned_vnet_lifecycle_and_nested_cidrs(self):
+        def evaluate(kind, *, approved='10.240.16.0/20', **content):
+            return guard.evaluate_whatif(preview(OWNED_VNET, kind, **content),
+                                         allow_owned_vnet=True, owned_rg_id=RUNNER_RG,
+                                         approved_supernet=approved, reserved_cidrs=['10.240.28.0/24'])
+
+        for kind in ('Delete', 'Deploy'):
+            self.assertEqual(violations(evaluate(kind)), {'delete_or_unevaluated_change'})
+        self.assertEqual(violations(evaluate('Modify', approved=None)), {'missing_approved_supernet'})
+
+        after = {'properties': {'subnets': [{'properties': {'addressPrefix': '10.240.28.0/24'}}]}}
+        self.assertEqual(violations(evaluate('Create', after=after)), {'missing_vnet_prefix', 'reserved_cidr_overlap'})
+        after['properties']['addressSpace'] = {'addressPrefixes': ['10.240.32.0/23']}
+        self.assertEqual(violations(evaluate('Create', after=after)),
+                         {'cidr_outside_approved_supernet', 'reserved_cidr_overlap'})
+        delta = [{'path': 'properties.addressSpace', 'children': [
+                     {'path': 'addressPrefixes', 'children': [{'path': '[0]', 'after': '10.240.26.0/23'}]}]},
+                 {'path': 'properties.subnets[0]', 'after': {'properties': {'addressPrefixes': ['fd01::/64']}}}]
+        self.assertEqual(violations(evaluate('Modify', delta=delta)), {'cidr_outside_approved_supernet'})
+        delta[1] = {'path': 'properties.subnets[0].properties.addressPrefix', 'after': '10.240.26.0/24'}
+        self.assertTrue(evaluate('Modify', delta=delta)['ok'])
 
     def test_subnet_create_and_nested_modify_check_prefixes(self):
         after = {'properties': {'addressPrefix': '10.240.20.0/23'}}
@@ -141,9 +182,13 @@ class GuardTests(unittest.TestCase):
         """
         clean = '{"status":"Succeeded","changes":[]}'
         denied = preview(VNET, 'Modify')
-        for raw, flags, status, applied in ((clean, (), 0, False),
-                                             (clean, ('--apply', '--deny-mode', 'none', '--allow-offline-no-origin'), 0, True),
-                                             (denied, ('--apply', '--deny-mode', 'none', '--allow-offline-no-origin'), 1, False)):
+        owned = preview(OWNED_VNET, 'Create', after={'properties': {'addressSpace': {'addressPrefixes': ['10.240.26.0/23']}}})
+        vnet_flags = ('--allow-owned-vnet', '--approved-supernet', '10.240.16.0/20')
+        apply_flags = ('--apply', '--deny-mode', 'none', '--allow-offline-no-origin')
+        for raw, flags, status, applied in ((clean, (), 0, False), (clean, apply_flags, 0, True),
+                                            (denied, apply_flags, 1, False), (denied, vnet_flags, 1, False),
+                                            (owned, (), 1, False), (owned, vnet_flags, 0, False),
+                                            (owned, (*vnet_flags, '--scope', 'sub'), 0, False)):
             with self.subTest(flags=flags, status=status):
                 result = self.wrapper(*flags, command=mock_az, PREVIEW=raw, BICEP_BIN='true', PYTHON_BIN=sys.executable)
                 self.assertEqual(result.returncode, status, result.stderr)
@@ -186,21 +231,23 @@ class SnapshotTests(unittest.TestCase):
         (configs / f'{name}.bicepparam').write_text(edit((configs / f'{base}.bicepparam').read_text(encoding='utf-8')),
                                                    encoding='utf-8')
 
-    def test_validate_both_checked_in_snapshots(self):
-        for name in (APN, ACA):
+    def test_validate_checked_in_snapshots(self):
+        for name in (APN, ACA, APN_VNET):
             with self.subTest(name=name):
                 relative = f'{name}.snapshot.json'
                 shutil.copyfile(ROOT / 'tests' / relative, self.stamp / 'configs' / relative)
                 self.assert_snapshot_ok(self.snapshot(name, 'Validate', aca=name == ACA))
 
     def test_subscription_wrapper_owns_only_runner_rg_and_same_apn(self):
-        name = f'{APN}.sub'
-        self.assert_snapshot_ok(self.snapshot(name, 'Overwrite', sub_scope=True))
-        self.assert_snapshot_ok(self.snapshot(name, 'Validate', sub_scope=True))
-        snapshot, resources = self.load(name)
-        baseline, _ = self.load(APN, baseline=True)
-        self.assertEqual(resources['microsoft.resources/resourcegroups']['name'], 'rg-coe-runners-prd-eus')
-        self.assertEqual(snapshot['outputs'], baseline['outputs'])
+        for base in (APN, APN_VNET):
+            with self.subTest(base=base):
+                name = f'{base}.sub'
+                self.assert_snapshot_ok(self.snapshot(name, 'Overwrite', sub_scope=True))
+                self.assert_snapshot_ok(self.snapshot(name, 'Validate', sub_scope=True))
+                snapshot, resources = self.load(name)
+                baseline, _ = self.load(base, baseline=True)
+                self.assertEqual(resources['microsoft.resources/resourcegroups']['id'], RUNNER_RG)
+                self.assertEqual(snapshot['outputs'], baseline['outputs'])
 
     def test_apn_uses_existing_subnet_and_retains_provider_tag(self):
         snapshot, resources = self.load(APN, baseline=True)
@@ -212,6 +259,77 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn('union(', settings['tags'])
         self.assertEqual(resources['microsoft.authorization/locks']['properties']['level'], 'CanNotDelete')
         self.assertEqual(snapshot['outputs']['runnerStamp']['githubNetworkSettingsResourceId'], settings['id'])
+        self.assertEqual(snapshot['outputs']['runnerStamp']['runnerVnetResourceId'], '')
+
+    def test_apn_creates_owned_vnet_subnet_and_firewall_route(self):
+        snapshot, resources = self.load(APN_VNET, baseline=True)
+        vnet = resources['microsoft.network/virtualnetworks']
+        self.assertEqual(vnet['id'], OWNED_VNET)
+        self.assertEqual(vnet['properties']['addressSpace']['addressPrefixes'], ['10.240.26.0/23'])
+        self.assertEqual(vnet['properties']['dhcpOptions']['dnsServers'], ['10.240.0.4', '10.240.0.5'])
+        self.assertTrue(any(r['id'].startswith(vnet['id'] + '/providers/Microsoft.Authorization/locks/')
+                            and r['properties']['level'] == 'CanNotDelete' for r in snapshot['predictedResources']))
+        subnet = resources['microsoft.network/virtualnetworks/subnets']
+        props = subnet['properties']
+        self.assertEqual(props['addressPrefix'], '10.240.26.0/24')
+        self.assertFalse(props['defaultOutboundAccess'])
+        self.assertEqual(props['privateEndpointNetworkPolicies'], 'Enabled')
+        self.assertEqual(props['delegations'][0]['properties']['serviceName'], 'GitHub.Network/networkSettings')
+        nsg = resources['microsoft.network/networksecuritygroups']
+        self.assertEqual(props['networkSecurityGroup']['id'], nsg['id'])
+        self.assertEqual([r['name'] for r in nsg['properties']['securityRules']], ['DenyAllInBound'])
+        table = resources['microsoft.network/routetables']
+        self.assertEqual(props['routeTable']['id'], table['id'])
+        self.assertFalse(table['properties']['disableBgpRoutePropagation'])
+        self.assertEqual(table['properties']['routes'], [{'name': 'DefaultToHubFirewall', 'properties': {
+            'addressPrefix': '0.0.0.0/0', 'nextHopType': 'VirtualAppliance', 'nextHopIpAddress': '10.240.0.68',
+        }}])
+        self.assertEqual(resources['github.network/networksettings']['properties']['subnetId'], subnet['id'])
+        self.assertEqual(snapshot['outputs']['runnerStamp']['runnerVnetResourceId'], vnet['id'])
+        self.assertEqual(snapshot['outputs']['runnerStamp']['runnerSubnetResourceId'], subnet['id'])
+
+    def test_apn_reuses_network_controls_and_peers_to_hub(self):
+        name = 'apn-owned-vnet-with-hub'
+        route = f'{RG}/providers/Microsoft.Network/routeTables/rt-existing'
+        nsg = f'{RG}/providers/Microsoft.Network/networkSecurityGroups/nsg-existing'
+        self.variant(APN_VNET, name, lambda s: s.replace("firewallNextHopIpAddress: '10.240.0.68'", f"""routeTableResourceId: '{route}'
+  networkSecurityGroupResourceId: '{nsg}'
+  hubPeering: {{
+    hubVirtualNetworkResourceId: '{VNET}'
+    allowForwardedTraffic: true
+    useRemoteGateways: true
+  }}"""))
+        self.assert_snapshot_ok(self.snapshot(name, 'Overwrite'))
+        _, resources = self.load(name)
+        self.assertNotIn('microsoft.network/routetables', resources)
+        self.assertNotIn('microsoft.network/networksecuritygroups', resources)
+        subnet = resources['microsoft.network/virtualnetworks/subnets']['properties']
+        self.assertEqual(subnet['routeTable']['id'], route)
+        self.assertEqual(subnet['networkSecurityGroup']['id'], nsg)
+        peering = resources['microsoft.network/virtualnetworks/virtualnetworkpeerings']
+        self.assertEqual(peering['id'], f'{OWNED_VNET}/virtualNetworkPeerings/to-hub')
+        self.assertEqual(peering['properties']['remoteVirtualNetwork']['id'], VNET)
+        self.assertTrue(peering['properties']['allowForwardedTraffic'])
+        self.assertTrue(peering['properties']['useRemoteGateways'])
+
+    def test_aca_creates_owned_vnet_subnet_for_internal_environment(self):
+        name = 'aca-created-vnet'
+        self.variant(ACA, name, lambda s: s.replace('param carveRunnerSubnet', 'param createRunnerVnet')
+                     .replace("vnetResourceGroupName: 'rg-coe-network-dev-eus'", "vnetAddressPrefix: '10.240.24.0/22'")
+                     .replace("vnetName: 'vnet-coe-spoke-dev-eus'", "vnetName: 'vnet-coe-runners-custom'"))
+        self.assert_snapshot_ok(self.snapshot(name, 'Overwrite', aca=True))
+        _, resources = self.load(name)
+        vnet = resources['microsoft.network/virtualnetworks']
+        subnet = resources['microsoft.network/virtualnetworks/subnets']
+        self.assertEqual(vnet['name'], 'vnet-coe-runners-custom')
+        self.assertEqual(subnet['id'], f"{vnet['id']}/subnets/snet-runners-aca-dev")
+        self.assertEqual(subnet['properties']['delegations'][0]['properties']['serviceName'], 'Microsoft.App/environments')
+        env = resources['microsoft.app/managedenvironments']
+        self.assertEqual(env['properties']['vnetConfiguration']['infrastructureSubnetId'], subnet['id'])
+        rules = resources['microsoft.network/networksecuritygroups']['properties']['securityRules']
+        self.assertEqual([r['name'] for r in rules],
+                         ['AllowAzureLoadBalancerProbeInBound', 'AllowAcaInfraSubnetInBound', 'DenyAllInBound'])
+        self.assertNotIn('microsoft.network/routetables', resources)
 
     def test_apn_github_id_reads_provisioned_resource(self):
         result = subprocess.run([self.bicep, 'build', 'modules/apn-network-settings.bicep', '--stdout'],
@@ -378,7 +496,20 @@ class SnapshotTests(unittest.TestCase):
                                                           if 'logAnalyticsWorkspaceResourceId:' not in line),
              'existing environment ID or Log Analytics workspace ID'),
             (ACA, 'aca-two-subnets', lambda s: s + f"\nparam runnerSubnetResourceId = '{SUBNET}'\n",
-             'Provide exactly one of runnerSubnetResourceId or carveRunnerSubnet'),
+             'Provide exactly one of runnerSubnetResourceId, carveRunnerSubnet, or createRunnerVnet.'),
+            (APN_VNET, 'apn-two-network-modes', lambda s: s + f"\nparam runnerSubnetResourceId = '{SUBNET}'\n",
+             'Provide exactly one of runnerSubnetResourceId, carveRunnerSubnet, or createRunnerVnet.'),
+            (APN_VNET, 'apn-vnet-empty', lambda s: s.replace("'10.240.26.0/23'", "' '"),
+             'createRunnerVnet.vnetAddressPrefix must not be empty.'),
+            (APN_VNET, 'apn-subnet-empty', lambda s: s.replace("'10.240.26.0/24'", "' '"),
+             'createRunnerVnet.runnerSubnetPrefix must not be empty.'),
+            (APN_VNET, 'apn-subnet-outside-vnet', lambda s: s.replace("'10.240.26.0/24'", "'10.240.28.0/24'"),
+             'createRunnerVnet.runnerSubnetPrefix must be contained within vnetAddressPrefix.'),
+            (APN_VNET, 'apn-subnet-wider-than-vnet', lambda s: s.replace("'10.240.26.0/24'", "'10.240.24.0/22'"),
+             'createRunnerVnet.runnerSubnetPrefix must be contained within vnetAddressPrefix.'),
+            (APN_VNET, 'apn-vnet-two-routes', lambda s: s.replace('  firewallNextHopIpAddress:',
+              f"  routeTableResourceId: '{RG}/providers/Microsoft.Network/routeTables/existing'\n  firewallNextHopIpAddress:"),
+             'Specify at most one of firewallNextHopIpAddress or routeTableResourceId in createRunnerVnet.'),
             (ACA, 'aca-empty-subnet-prefix', lambda s: s.replace(f"runnerSubnetPrefix: '{ACA_PREFIX}'", "runnerSubnetPrefix: ' '"),
              'carveRunnerSubnet.runnerSubnetPrefix must not be empty'),
             (ACA, 'aca-bad-repos', lambda s: s.replace("'ai-platform-infra'", "'example-org/ai-platform-infra'"),

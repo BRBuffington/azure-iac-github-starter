@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 
 $scriptPath = Join-Path $PSScriptRoot '../scripts/Deploy-GitHubRunnerStack.ps1'
 $parametersFile = Join-Path $PSScriptRoot '../configs/runners-apn-eus-prd.bicepparam'
+$createdParametersFile = Join-Path $PSScriptRoot '../configs/runners-apn-vnet-eus-prd.bicepparam'
 $subscriptionId = '11111111-1111-1111-1111-111111111111'
 $base = @{
     SubscriptionId = $subscriptionId
@@ -20,6 +21,8 @@ $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsI
 $global:resourceGitHubId = 'github-id-from-resource'
 $global:providerRegistrationState = 'Registered'
 $global:blankNetworkCommand = ''
+$global:networkProbeError = ''
+$global:resourceGroupExists = 'true'
 $oldPythonBin = $env:PYTHON_BIN
 $oldBicepBin = $env:BICEP_BIN
 $env:PYTHON_BIN = 'python'
@@ -39,6 +42,7 @@ function Reset-Mocks {
     $global:azCalls.Clear(); $global:bicepCalls.Clear(); $global:guardArgs=$null; $global:branchGuardArgs=$null; $global:guardInput=''; $global:guardExitCode=0
     $global:stackJson='{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123","githubNetworkSettingsResourceId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-runners-eus/providers/GitHub.Network/networkSettings/network-settings"}}}}'
     $global:resourceGitHubId='github-id-from-resource'; $global:providerRegistrationState='Registered'; $global:blankNetworkCommand=''; $env:BICEP_BIN='bicep'
+    $global:networkProbeError=''; $global:resourceGroupExists='true'
 }
 function az {
     $arguments = [string[]]$args
@@ -50,8 +54,15 @@ function az {
         '^bicep (lint|build-params) ' { return }
         '^provider show ' { return $global:providerRegistrationState }
         '^provider register ' { return }
+        '^group exists ' { return $global:resourceGroupExists }
         '^network (vnet show|vnet subnet show|nsg show) ' {
-            if ($blankNetworkCommand -and $command.StartsWith($blankNetworkCommand)) { return '' }
+            if ($blankNetworkCommand -and $command.StartsWith($blankNetworkCommand)) {
+                if ($networkProbeError) {
+                    $global:LASTEXITCODE = 3
+                    Write-Error "ERROR: ($networkProbeError) Azure network probe error" -ErrorAction Continue
+                }
+                return ''
+            }
             if ($command -match '^network vnet show ') { return 'vnet-id' }
             if ($command -match 'nsg show') { return 'nsg-id' }
             return 'subnet-id'
@@ -89,6 +100,9 @@ try {
     Assert-Equal $result.dryRun $true 'Dry-run summary'
     Assert-Equal $result.whatIfGuarded $true 'Guarded summary'
     Assert-Equal $result.applied $false 'Not applied'
+    Assert-Equal $result.effectiveParametersFile $parametersFile 'Summary returns the original parameters'
+    Assert-Equal $result.runnerVnetResourceId '' 'Dry-run does not return a VNet ID'
+    Assert-Equal $result.runnerSubnetResourceId '' 'Dry-run does not return a subnet ID'
     Assert-True ((Get-Call '^account set ') -ne $null) 'Select subscription'
     Assert-True ((Get-Call '^provider show --namespace GitHub\.Network ') -ne $null) 'Check provider in dry-run'
     $whatIf = Get-Call '^deployment group what-if '
@@ -96,6 +110,7 @@ try {
     Assert-ContainsPair $whatIf '--template-file' ((Resolve-Path (Join-Path $PSScriptRoot '../resources.bicep')).Path) 'RG what-if uses resource-group template'
     Assert-ContainsPair $whatIf '--subscription' $subscriptionId 'RG what-if explicitly selects subscription'
     Assert-True ($guardArgs -contains '--input') 'Invoke guard with temp file'
+    Assert-True (-not ($guardArgs -contains '--owned-rg-id')) 'RG mode does not opt in to VNet ownership by default'
     Assert-True (-not (Test-Path -LiteralPath $guardInput)) 'Clean temp file after guard'
     Assert-True (-not (Get-Call '^stack .* create ')) 'Never create stack during dry-run'
     Assert-Equal $bicepCalls.Count 2 'Lint and build params'
@@ -204,6 +219,59 @@ try {
         $extra = $case.Args
         Assert-Throws -Pattern '*did not resolve*' -Action { & $scriptPath @base @extra }
     }
+
+    # 10. Explicit owned-VNet mode forwards the guard flags in subscription scope.
+    Reset-Mocks
+    $subBase = $base.Clone()
+    $subBase.ParametersFile = Join-Path $PSScriptRoot '../configs/runners-apn-vnet-eus-prd.sub.bicepparam'
+    $direct = & $scriptPath @subBase -Scope sub -AllowOwnedVNet -ApprovedSupernet '10.240.16.0/20'
+    Assert-Equal $direct.effectiveParametersFile $subBase.ParametersFile 'Direct create uses the selected subscription config'
+    Assert-True ($guardArgs -contains '--allow-owned-vnet') 'Forward explicit VNet ownership'
+    $ownedRg = "/subscriptions/$subscriptionId/resourceGroups/rg-runners-eus"
+    Assert-ContainsPair $guardArgs '--owned-rg-id' $ownedRg 'Forward owned RG to guard'
+    Assert-ContainsPair $guardArgs '--approved-supernet' '10.240.16.0/20' 'Forward approved CIDR'
+
+    # 11. Probe the subnet only if the VNet exists; healthy existing networks use the original config.
+    $fallback = @{
+        ExistingVNetName = 'vnet-existing'
+        ExistingSubnetName = 'snet-existing'
+        FallbackCreateVNetParametersFile = $createdParametersFile
+    }
+    Reset-Mocks
+    $existing = & $scriptPath @base @fallback
+    Assert-Equal $existing.effectiveParametersFile $parametersFile 'Existing VNet and subnet use original config'
+    Assert-True ((Get-CallIndex '^network vnet subnet show ') -ge 0) 'Probe a specified subnet'
+    Assert-True (-not ($guardArgs -contains '--allow-owned-vnet')) 'Existing path does not automatically allow VNet changes'
+    Assert-True (-not (Get-Call '^group exists ')) 'Check runner RG only on RG fallback'
+    foreach ($missing in 'network vnet show ', 'network vnet subnet show ') {
+        Reset-Mocks
+        $global:blankNetworkCommand = $missing
+        $global:networkProbeError = 'ResourceNotFound'
+        $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"runnerVnetResourceId":"vnet-id","runnerSubnetResourceId":"subnet-id","githubNetworkSettingsResourceId":"settings-id"}}}}'
+        $created = & $scriptPath @base @fallback -Apply -DenySettingsMode none
+        Assert-Equal $created.effectiveParametersFile $createdParametersFile 'Missing network selects fallback config'
+        Assert-Equal $created.runnerVnetResourceId 'vnet-id' 'Return applied VNet output'
+        Assert-Equal $created.runnerSubnetResourceId 'subnet-id' 'Return applied subnet output'
+        Assert-Equal $bicepCalls[1][1] $createdParametersFile 'Compile the fallback config'
+        Assert-ContainsPair $branchGuardArgs '--parameters' $createdParametersFile 'Branch-guard the fallback config'
+        Assert-ContainsPair (Get-Call '^deployment group what-if ') '--parameters' $createdParametersFile 'Preview the fallback config'
+        Assert-ContainsPair (Get-Call '^stack group create ') '--parameters' $createdParametersFile 'Apply the previewed config'
+        Assert-ContainsPair $guardArgs '--owned-rg-id' $ownedRg 'Set owned RG on fallback'
+        Assert-True ($guardArgs -contains '--allow-owned-vnet') 'Enable VNet ownership on fallback'
+        Assert-True ((Get-Call '^group exists ') -ne $null) 'Check that the fallback target RG exists'
+    }
+
+    # 12. Do not select fallback on permission errors or preview against a missing RG.
+    Reset-Mocks
+    $global:blankNetworkCommand = 'network vnet show '
+    $global:networkProbeError = 'AuthorizationFailed'
+    Assert-Throws -Pattern '*network probe failed*AuthorizationFailed*' -Action { & $scriptPath @base @fallback }
+    Assert-True (-not (Get-Call '^deployment ')) 'Do not preview on authorization failure'
+    Reset-Mocks
+    $global:blankNetworkCommand = 'network vnet show '
+    $global:resourceGroupExists = 'false'
+    Assert-Throws -Pattern '*Use -Scope sub*' -Action { & $scriptPath @base @fallback }
+    Assert-True (-not (Get-Call '^deployment ')) 'Require subscription scope before a missing RG can be created'
 }
 finally {
     $env:PYTHON_BIN = $oldPythonBin

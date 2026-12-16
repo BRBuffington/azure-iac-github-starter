@@ -5,8 +5,9 @@ param(
     [string] $Phase = 'Interactive',
     [string] $ConfigPath = '',
     [switch] $NonInteractive, [switch] $AutoApprove, [switch] $PreviewOnly, [switch] $BootstrapRepositories,
-    [scriptblock] $DeployStackInvoker, [scriptblock] $SyncRunnerInvoker, [scriptblock] $CliInvoker,
-    [scriptblock] $PromptReader, [scriptblock] $ConfirmInvoker
+    [scriptblock] $DeployStackInvoker,
+    [scriptblock] $SyncRunnerInvoker = { param($Options) (& (Join-Path $PSScriptRoot 'Sync-GitHubPrivateRunner.ps1') @Options | Out-String) | ConvertFrom-Json },
+    [scriptblock] $CliInvoker, [scriptblock] $PromptReader, [scriptblock] $ConfirmInvoker
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -52,6 +53,9 @@ function Invoke-BootstrapCli {
         throw "$Tool $($Arguments[0]) failed (exit $($result.ExitCode)). Check CLI access and permissions."
     }
     return $result
+}
+function Invoke-SyncRunner($Options) {
+    $raw = & $SyncRunnerInvoker $Options; if ($raw -is [string] -or $raw -is [object[]]) { return ($raw -join "`n") | ConvertFrom-Json }; return $raw
 }
 function Save-Inputs {
     $cfg | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ConfigPath -Encoding utf8
@@ -162,7 +166,10 @@ function Invoke-RepositoryBootstrap {
         }
     }
     foreach ($op in $operations) { Write-Host "  $($op.Method) $($op.Path) $($op.Body | ConvertTo-Json -Depth 8 -Compress)" }
-    if (-not $operations -or -not (Confirm-Action 'Confirm repository guardrails' 'Apply the repository changes listed above?')) { return $false }
+    if (-not $operations -or -not (Confirm-Action 'Confirm repository guardrails' 'Apply the repository changes listed above?')) {
+        $script:pendingRepositories = $operations -and @($operations | Where-Object { $_.Method -eq 'POST' -and $_.Path -like 'orgs/*/repos' }).Count -gt 0
+        return $false
+    }
     foreach ($op in $operations) {
         $null = Invoke-BootstrapCli gh @('api', '--hostname', 'github.com', '-X', $op.Method, $op.Path, '--input', '-') ($op.Body | ConvertTo-Json -Depth 8 -Compress)
     }
@@ -203,6 +210,7 @@ if (Test-Path -LiteralPath $ConfigPath) {
     }
 }
 $savedOrg = $cfg.organization
+$savedTarget = "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)"
 $azure = $Phase -in 'All', 'AzureStack'
 $orgPhase = $Phase -in 'All', 'ResolveOrg', 'GitHubSync'
 $sync = $Phase -in 'All', 'GitHubSync'
@@ -213,7 +221,6 @@ if ($savedOrg -and $cfg.organization -ne $savedOrg) {
     $cfg.gitHubId = ''
     $cfg.effectiveParametersFile = ''
 }
-$pinned = $azure -and $cfg.effectiveParametersFile -and (Test-Path -LiteralPath $cfg.effectiveParametersFile -PathType Leaf)
 if ($orgPhase) {
     if ($BootstrapRepositories) { $cfg.bootstrapRepositories = $true } else { Read-Fields bootstrapRepositories }
     if ($sync -or $cfg.bootstrapRepositories) { Read-Fields selectedRepositories }
@@ -221,6 +228,10 @@ if ($orgPhase) {
 }
 if ($azure) {
     Read-Fields subscriptionId, resourceGroupName, stackName, location, scope, approvedSupernet, hubFirewallResourceGroup, hubFirewallPolicyName, privateDnsResourceGroup
+    if ($savedTarget -ne '||||' -and $savedTarget -ne "$($cfg.subscriptionId)|$($cfg.resourceGroupName)|$($cfg.stackName)|$($cfg.location)|$($cfg.scope)") {
+        $cfg.effectiveParametersFile = ''; $cfg.gitHubId = ''
+    }
+    $pinned = $azure -and $cfg.effectiveParametersFile -and (Test-Path -LiteralPath $cfg.effectiveParametersFile -PathType Leaf)
     if ($cfg.privateDnsResourceGroup) { Read-Fields privateDnsZoneName }
     if (-not $pinned) {
         Read-Fields existingSubnetResourceId, createVNetAddressPrefix
@@ -261,6 +272,7 @@ if ($azure -or $Phase -eq 'SmokeVerify' -or ($smoke -and $cfg.smokeAcrName)) {
 }
 $oldGhToken = $env:GH_TOKEN
 $applied = $false
+$script:pendingRepositories = $false
 $effective = $cfg.effectiveParametersFile
 try {
     if ($orgPhase -or $smoke) {
@@ -279,9 +291,8 @@ try {
         }
     }
     Write-StageBanner 2 'Resolve GitHub Organization ID & Optional Hub Firewall Pre-Check'
-    if (-not $SyncRunnerInvoker) { $SyncRunnerInvoker = { param($Options) & (Join-Path $PSScriptRoot 'Sync-GitHubPrivateRunner.ps1') @Options } }
     if ($orgPhase -and ($Phase -eq 'ResolveOrg' -or -not $cfg.githubBusinessId)) {
-        $cfg.githubBusinessId = [string](& $SyncRunnerInvoker @{ Mode = 'ResolveOrg'; Organization = $cfg.organization }).githubBusinessId
+        $cfg.githubBusinessId = [string](Invoke-SyncRunner @{ Mode = 'ResolveOrg'; Organization = $cfg.organization }).githubBusinessId
         if ($cfg.githubBusinessId -notmatch '^[0-9]+$') { throw 'GitHub organization ID did not resolve to a numeric value.' }
         Save-Inputs
     }
@@ -351,15 +362,16 @@ try {
     }
     Write-StageBanner 4 'Optional Repository Guardrails & GitHub Runner Group Sync'
     if ($orgPhase -and $cfg.bootstrapRepositories -and (Invoke-RepositoryBootstrap)) { $applied = $true }
-    if ($sync -and -not $cfg.gitHubId) { Write-Warning 'Runner sync requires gitHubId from an approved Azure deployment; run GitHubSync once available.' }
+    if ($sync -and $script:pendingRepositories) { Write-Warning 'Runner sync deferred until pending private repositories are created.' }
+    elseif ($sync -and -not $cfg.gitHubId) { Write-Warning 'Runner sync requires gitHubId from an approved Azure deployment; run GitHubSync once available.' }
     elseif ($sync) {
         $options = @{ Mode = 'Ensure'; NetworkSettingsId = $cfg.gitHubId }
         foreach ($name in 'runnerMode', 'organization', 'runnerGroupName', 'selectedRepositories', 'selectedWorkflows', 'networkConfigurationName', 'runnerName', 'runnerSize', 'maximumRunners') { $options[$name] = $cfg[$name] }
-        $preview = & $SyncRunnerInvoker $options
+        $preview = Invoke-SyncRunner $options
         foreach ($action in $preview.plannedActions) { Write-Host "  $action" }
         if (Confirm-Action 'Confirm runner group sync' 'Apply the GitHub runner changes listed above?') {
             $options.Apply = $true
-            $result = & $SyncRunnerInvoker $options
+            $result = Invoke-SyncRunner $options
             foreach ($name in 'runnerGroupId', 'networkConfigurationId', 'hostedRunnerId') { $cfg[$name] = $result.$name }
             Save-Inputs
             $applied = $true

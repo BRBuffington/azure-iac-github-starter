@@ -97,12 +97,12 @@ $sync = {
     param($Options)
     $calls.Add(@{ Kind = 'sync'; Options = $Options.Clone() })
     Assert-Equal $env:GH_TOKEN $behavior.ExpectedToken 'Token is available only in the wizard session'
-    if ($Options.Mode -eq 'ResolveOrg') {
+    $result = if ($Options.Mode -eq 'ResolveOrg') {
         $id = if ($Options.Organization -eq 'example-replay-org') { '1004' } else { '1003' }
-        return [pscustomobject]@{ githubBusinessId = $id }
-    }
-    if (-not $Options['Apply']) { return [pscustomobject]@{ plannedActions = @('ensure a private runner') } }
-    [pscustomobject]@{ runnerGroupId = 42; networkConfigurationId = 'net-42'; hostedRunnerId = 73 }
+        @{ githubBusinessId = $id }
+    } elseif (-not $Options['Apply']) { @{ plannedActions = @('ensure a private runner') } }
+    else { @{ runnerGroupId = 42; networkConfigurationId = 'net-42'; hostedRunnerId = 73 } }
+    $result | ConvertTo-Json -Depth 10
 }
 $behavior = @{ Version = '2.100.0'; AcrAccess = 'Disabled'; Repo = 'missing'; Guarded = $true; NeedsLogin = $false; NeedsRefresh = $false }
 $behavior.ExpectedToken = 'offline-fixture-credential'
@@ -116,13 +116,15 @@ $env:GH_TOKEN = $null
 $env:GITHUB_TOKEN = $null
 $tests = 0
 try {
-    # 1. Import seam does not trigger prompts, auth, or writes; test prompt parsing in isolation.
+    # 1. Import without side effects; exercise parsers.
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = 'true'
     . $wizard
-    Assert-True (Get-Command Write-StageBanner) 'Import exposes the helper functions'
-    Assert-True (-not (Test-Path $inputs)) 'Import performs no work'
+    Assert-True (Get-Command Write-StageBanner) 'Helpers imported'
+    Assert-True (-not (Test-Path $inputs)) 'Import does not write inputs'
     Assert-PromptParsing
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $null
+    $org = & { $PSScriptRoot = Split-Path $wizard; & $SyncRunnerInvoker @{ Mode = 'ResolveOrg'; Organization = 'org'; ApiInvoker = { [pscustomobject]@{ id = 1003 } } } }
+    Assert-Equal $org.githubBusinessId '1003' 'Default parses JSON'
     $tests++
 
     # 2. Interactive ResolveOrg only prompts for fields it uses; refresh and credentials stay separate.
@@ -176,7 +178,7 @@ try {
     }
     $tests++
 
-    # 4. Approved mock apply reuses the guarded selection, then persists IDs for a pinned replay.
+    # 4. Apply the guarded selection and replay the pin.
     $calls.Clear()
     $applied = & $wizard @common -Phase All -NonInteractive -AutoApprove
     $deploys = @(Get-Calls deploy)
@@ -185,17 +187,17 @@ try {
     Assert-Equal $applied.Mode 'Applied' 'Applied summary'
     Assert-Equal $deploys.Count 2 'Preview then apply'
     Assert-Equal $deploys[1].Options.ParametersFile $deploys[0].Options.FallbackCreateVNetParametersFile 'Apply cannot reselect fallback'
-    Assert-True ($deploys[1].Options.AllowOwnedVNet -and -not $deploys[1].Options.ContainsKey('ExistingVNetName')) 'Fallback removes attach probe and enables ownership'
+    Assert-True ($deploys[1].Options.AllowOwnedVNet -and -not $deploys[1].Options.ContainsKey('ExistingVNetName')) 'Fallback owns the VNet'
     Assert-Equal $deploys[1].Options.DenySettingsMode 'denyDelete' 'Apply deny mode'
-    Assert-Equal $syncs[0].Options.NetworkSettingsId 'example-ghid' 'Sync preview takes direct Azure handoff'
-    Assert-True $syncs[1].Options.Apply 'Sync application follows preview'
+    Assert-Equal $syncs[0].Options.NetworkSettingsId 'example-ghid' 'Sync receives Azure ID'
+    Assert-True $syncs[1].Options.Apply 'Sync applies after preview'
     Assert-Equal $saved.hostedRunnerId 73 'Sync IDs persisted'
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *--ref main').Count 1 'Dispatch requests main'
     $calls.Clear()
     $null = & $wizard @common -Phase AzureStack -NonInteractive
-    Assert-Equal (Get-Calls deploy).Options.ParametersFile $saved.effectiveParametersFile 'Replay pinned to applied path'
-    Assert-True ((Get-Calls deploy).Options.AllowOwnedVNet) 'Replay preserves owned-VNet opt-in'
-    Assert-True (-not (Get-Calls deploy).Options.ContainsKey('FallbackCreateVNetParametersFile')) 'Replay does not probe fallback'
+    Assert-Equal (Get-Calls deploy).Options.ParametersFile $saved.effectiveParametersFile 'Replay uses pin'
+    Assert-True ((Get-Calls deploy).Options.AllowOwnedVNet) 'Replay keeps VNet ownership'
+    Assert-True (-not (Get-Calls deploy).Options.ContainsKey('FallbackCreateVNetParametersFile')) 'Replay skips fallback'
     $tests++
 
     # 5. Declining a confirmation, or a failed guard, blocks Azure action.
@@ -208,34 +210,41 @@ try {
     $behavior.Guarded = $true
     $tests++
 
-    # 6. A declined apply only permits All to preview sync when the preview matched the saved pin.
+    # 6. Only a matching pin permits sync after declining Azure apply.
+    $behavior.Repo = 'private'
     $calls.Clear()
     $null = & $wizard @common -Phase All -NonInteractive -PreviewOnly
-    Assert-Equal (Get-Calls sync).Options.NetworkSettingsId $saved.gitHubId 'Matching pin allows a runner sync preview'
-    Assert-True (-not (Get-Calls sync).Options['Apply']) 'PreviewOnly prevents runner sync writes'
+    Assert-Equal (Get-Calls sync).Options.NetworkSettingsId $saved.gitHubId 'Matching pin allows sync preview'
+    Assert-True (-not (Get-Calls sync).Options['Apply']) 'Preview does not apply sync'
     $calls.Clear()
     $behavior.PreviewParametersFile = $saved.effectiveParametersFile -replace '-vnet\.', '-existing.'
     $declined = & $wizard @common -Phase All -NonInteractive -ConfirmInvoker { $false }
-    Assert-Equal @(Get-Calls deploy).Count 1 'Mismatched preview was not applied'
-    Assert-Equal @(Get-Calls sync).Count 0 'Mismatched preview cannot pass the saved ID to sync'
-    Assert-Equal $declined.'Azure GitHubId Tag' '(pending Azure apply)' 'Declined preview does not report the stale ID'
+    Assert-Equal @(Get-Calls deploy).Count 1 'Preview only'
+    Assert-Equal @(Get-Calls sync).Count 0 'Mismatched pin blocks sync'
+    Assert-Equal $declined.'Azure GitHubId Tag' '(pending Azure apply)' 'No stale ID in summary'
     $behavior.PreviewParametersFile = $null
     $tests++
 
-    # 7. Azure sign-in validates the version, requires a GUID for device login and permits RG scope.
-    Write-Fixture @{ scope = 'rg'; githubBusinessId = '1003'; existingSubnetResourceId = ''; existingVNetName = 'vnet-spoke' }
+    # 7. Azure sign-in and RG replay to a new subscription.
+    Write-Fixture @{ scope = 'rg'; githubBusinessId = '1003'; existingSubnetResourceId = ''; existingVNetName = 'vnet-spoke'
+        gitHubId = $saved.gitHubId; effectiveParametersFile = $saved.effectiveParametersFile -replace '\.sub\.', '.' }
     $behavior.Version = '2.75.9'
     Assert-Throws '*2.76.0*' { & $wizard @common -Phase AzureStack -NonInteractive }
     $behavior.Version = '2.76.0'
     $behavior.NeedsLogin = $true
     Assert-Throws '*sign-in*' { & $wizard @common -Phase AzureStack -NonInteractive }
     $calls.Clear()
+    $newSub = $sub -replace '103$', '104'
     $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
         param($Label)
-        if ($Label -like 'Tenant ID*') { '00000000-0000-0000-0000-000000000001' } else { '' }
+        if ($Label -like 'Tenant ID*') { '00000000-0000-0000-0000-000000000001' }
+        elseif ($Label -like 'subscriptionId *') { $newSub }
     }
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'az login --use-device-code --tenant *').Count 1 'Device-code sign-in'
-    Assert-True ((Get-Calls deploy).Options.ParametersFile -like '*-existing.bicepparam') 'RG preview selects RG parameter file'
+    $target = Read-Fixture
+    Assert-Equal "$($target.effectiveParametersFile)|$($target.gitHubId)" '|' 'Target change clears pin and ID'
+    $file = (Get-Calls deploy).Options.ParametersFile
+    Assert-True ($file -like '*-existing.bicepparam' -and (Get-Content -LiteralPath $file -Raw).Contains("/subscriptions/$newSub/")) 'New subscription in RG parameters'
     $behavior.NeedsLogin = $false
     $tests++
 
@@ -277,16 +286,20 @@ try {
     Assert-True ((Get-Content -LiteralPath $wizard -Raw) -notmatch 'Local Azure apply is disabled') 'Native Day-0 confirmed apply path remains wired to Deploy-GitHubRunnerStack.ps1'
     $tests++
 
-    # 11. A GitHub-only admin can apply the sync without Azure tooling or smoke dispatch.
+    # 11. GitHub-only preview and apply.
     Write-Fixture @{ githubBusinessId = '1003'; gitHubId = 'example-ghid' }
     $calls.Clear()
+    $behavior.Repo = 'missing'
+    $preview = & $wizard @common -Phase GitHubSync -NonInteractive -PreviewOnly -BootstrapRepositories
+    Assert-Equal $preview.Mode 'PreviewOnly' 'Missing repository preview'
+    Assert-Equal @(Get-Calls sync).Count 0 'No Ensure for missing repositories'
     $null = & $wizard @common -Phase GitHubSync -NonInteractive -AutoApprove
-    Assert-Equal (Read-Fixture).hostedRunnerId 73 'Standalone GitHub sync applied with saved smoke settings'
-    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'az *').Count 0 'GitHubSync must not invoke Azure CLI'
-    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *').Count 0 'GitHubSync must not dispatch smoke'
+    Assert-Equal (Read-Fixture).hostedRunnerId 73 'Standalone sync applied'
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'az *').Count 0 'No Azure CLI'
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *').Count 0 'No smoke dispatch'
     $tests++
 
-    # 12. Changing the organization invalidates an applied pin and regenerates parameters for the new ID.
+    # 12. Changing the organization invalidates the pin.
     Write-Fixture @{
         resourceGroupName = $saved.resourceGroupName; scope = $saved.scope; createVNetAddressPrefix = ''
         githubBusinessId = $saved.githubBusinessId; gitHubId = $saved.gitHubId; effectiveParametersFile = $saved.effectiveParametersFile
@@ -299,13 +312,13 @@ try {
         else { '' }
     }
     $syncs = @(Get-Calls sync)
-    Assert-Equal $syncs.Count 1 'Replay resolves the organization without syncing a stale Azure ID'
-    Assert-Equal $syncs[0].Options.Mode 'ResolveOrg' 'Replay resolves the new organization'
-    Assert-Equal $syncs[0].Options.Organization 'example-replay-org' 'Resolver receives the edited organization'
+    Assert-Equal $syncs.Count 1 'No sync with a stale Azure ID'
+    Assert-Equal $syncs[0].Options.Mode 'ResolveOrg' 'Resolve only'
+    Assert-Equal $syncs[0].Options.Organization 'example-replay-org' 'Resolve the new org'
     $updated = Read-Fixture
-    Assert-Equal $updated.githubBusinessId '1004' 'Replay persists the new organization ID'
-    Assert-Equal $updated.gitHubId '' 'Organization change clears the saved Azure ID'
-    Assert-Equal $updated.effectiveParametersFile '' 'Organization change clears the saved pin'
+    Assert-Equal $updated.githubBusinessId '1004' 'New org ID saved'
+    Assert-Equal $updated.gitHubId '' 'Org change clears Azure ID'
+    Assert-Equal $updated.effectiveParametersFile '' 'Org change clears pin'
     $generated = (Get-Calls deploy).Options.ParametersFile
     Assert-True ($generated -ne $saved.effectiveParametersFile) 'Replay does not reuse the old pin'
     $base = $generated -replace '\.sub\.bicepparam$', '.bicepparam'

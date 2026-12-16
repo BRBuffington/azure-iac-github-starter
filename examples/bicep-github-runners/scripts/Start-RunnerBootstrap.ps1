@@ -236,7 +236,7 @@ function Set-OidcEnvironments($Environments) {
 function Invoke-OidcVariableBootstrap {
     if (-not ($cfg.planManagedIdentityClientId -and $cfg.applyManagedIdentityClientId -and $cfg.tenantId -and $cfg.subscriptionId)) { Write-Warning 'OIDC sync requires tenant, subscription, and both client IDs.'; return $false }
     if ($cfg.planManagedIdentityClientId -eq $cfg.applyManagedIdentityClientId) { throw 'Plan and Apply managed identity client IDs must be distinct.' }
-    $vars = @{ AZURE_TENANT_ID = $cfg.tenantId; AZURE_SUBSCRIPTION_ID = $cfg.subscriptionId; RUNNER_LABELS = (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress) }
+    $vars = @{ AZURE_TENANT_ID = $cfg.tenantId; AZURE_SUBSCRIPTION_ID = $cfg.subscriptionId }
     if ($cfg.approvedSupernet) { $vars.BICEP_APPROVED_SUPERNET = $cfg.approvedSupernet }
     $appId = $cfg.existingApplyClientId; $appArgs = @('ad', 'app', 'federated-credential')
     $credentials = if ($appId) { Get-ApplyCredentials } else { ,@() }
@@ -256,11 +256,13 @@ function Invoke-OidcVariableBootstrap {
         $null = Invoke-BootstrapCli az ($appArgs + @('create', '--id', $appId, '-o', 'none')) $body
     }
     foreach ($repo in $cfg.selectedRepositories) {
+        $target = @('--repo', "github.com/$($cfg.organization)/$repo")
+        if ($cfg.runnerName) { $null = Invoke-BootstrapCli gh (@('variable', 'set', 'RUNNER_LABELS') + $target) (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress) }
         foreach ($environment in $planEnv, $applyEnv) {
-            $target = @('--repo', "github.com/$($cfg.organization)/$repo", '--env', $environment)
-            foreach ($name in $vars.Keys) { $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $target) $vars[$name] }
+            $envTarget = $target + @('--env', $environment)
+            foreach ($name in $vars.Keys) { $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $envTarget) $vars[$name] }
             $name, $id = if ($environment -eq $planEnv) { 'AZURE_CI_CLIENT_ID', $cfg.planManagedIdentityClientId } else { 'AZURE_CD_CLIENT_ID', $cfg.applyManagedIdentityClientId }
-            $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $target) $id
+            $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $envTarget) $id
         }
     }
     $cfg.oidcRepositories = @($cfg.selectedRepositories)
@@ -345,6 +347,9 @@ if (Test-Path -LiteralPath $ConfigPath) {
         }
         if ($null -ne $value) { $cfg[$key] = if ($cfg[$key] -is [string]) { ([string]$value).Trim() } elseif ($cfg[$key] -is [array]) { ,$value } else { $value } }
     }
+}
+if ($null -eq $saved['targetEnvironment'] -and $cfg.resourceGroupName -match '^rg-[a-z0-9-]+-[a-z0-9-]+-(?<env>dev|uat|prd)-[a-z0-9]+$') {
+    $cfg.targetEnvironment = $Matches.env.ToLowerInvariant()
 }
 $hadRecordedOidcIdentity = $saved['applyManagedIdentityClientId'] -or $saved['planManagedIdentityClientId']
 $savedOrg = $cfg.organization
@@ -526,6 +531,7 @@ try {
         if ($script:pendingRepositories) { Write-Warning 'Azure apply deferred until pending private repositories are created.' }
         if (-not $script:pendingRepositories -and (Confirm-Action 'Confirm Azure Deployment Stack' "Apply Deployment Stack '$($cfg.stackName)' with denyDelete protection?")) {
             if ($cfg.bootstrapOidc -and $cfg.applyApprovers.Count) { Set-OidcEnvironments $oidcEnvironments }
+            if ($cfg.bootstrapOidc -and -not $cfg.existingApplyClientId) { $deploy.ConfirmApplyEnvironmentProtected = $true }
             if ($fallback -and $deploy.ContainsKey('FallbackCreateVNetParametersFile') -and $effective -eq $fallback) {
                 $deploy.AllowOwnedVNet = $true
                 foreach ($name in 'ExistingVNetResourceGroupName', 'ExistingVNetName', 'ExistingSubnetName') { $deploy.Remove($name) }

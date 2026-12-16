@@ -14,7 +14,7 @@ param(
     [string] $ExistingSubnetName = '', [string] $ExistingNsgName = '',
     [string] $ApprovedSupernet = '', [string] $ReservedCidrsFile = '',
     [ValidateSet('', 'none', 'denyDelete', 'denyWriteAndDelete')][string] $DenySettingsMode = '',
-    [string] $NetworkSettingsName = '', [switch] $Apply, [switch] $SkipBranchGuard
+    [string] $NetworkSettingsName = '', [switch] $Apply, [switch] $SkipBranchGuard, [switch] $ConfirmApplyEnvironmentProtected
 )
 
 Set-StrictMode -Version Latest
@@ -124,6 +124,16 @@ if ($Apply -and -not $SkipBranchGuard) {
     if ($LASTEXITCODE -ne 0) { throw "_guard_branch.py failed with exit code $LASTEXITCODE." }
 }
 
+Invoke-Bicep lint $templateFile
+$compiled = Invoke-Bicep build-params $effectiveParametersFile
+if ($Apply) {
+    $compiled = ($compiled -join "`n") | ConvertFrom-Json -AsHashtable
+    if ($compiled['parametersJson']) { $compiled = $compiled['parametersJson'] | ConvertFrom-Json -AsHashtable }
+    $workflowOidc = ($compiled['parameters']['workflowOidc'] ?? @{})['value']
+    if ($null -ne $workflowOidc -and $workflowOidc['createApplyManagedIdentity'] -ne $false -and -not $ConfirmApplyEnvironmentProtected) {
+        throw 'Standalone Apply UAMI federation requires -ConfirmApplyEnvironmentProtected after verifying GitHub <tier>-apply required reviewers.'
+    }
+}
 if ($RunnerMode -eq 'apnHosted') {
     $state = ([string](Invoke-AzureCli provider show --namespace GitHub.Network --query registrationState --output tsv)).Trim()
     if ($state -ne 'Registered') {
@@ -136,13 +146,6 @@ if ($RunnerMode -eq 'apnHosted') {
     }
 }
 
-Invoke-Bicep lint $templateFile
-$compiled = Invoke-Bicep build-params $effectiveParametersFile
-if ($Apply) {
-    $compiled = ($compiled -join "`n") | ConvertFrom-Json -AsHashtable
-    if ($compiled['parametersJson']) { $compiled = $compiled['parametersJson'] | ConvertFrom-Json -AsHashtable }
-    $workflowOidc = ($compiled['parameters']['workflowOidc'] ?? @{})['value']
-}
 $scopeArgs = if ($Scope -eq 'rg') { @('--resource-group', $ResourceGroupName) } else { @('--location', $Location) }
 $cliScope = if ($Scope -eq 'rg') { 'group' } else { 'sub' }
 $validationLevel = if ($Apply) { 'Provider' } else { 'ProviderNoRbac' }

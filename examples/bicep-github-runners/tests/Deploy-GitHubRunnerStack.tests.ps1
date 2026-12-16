@@ -174,6 +174,13 @@ try {
     Assert-True ((Get-CallIndex '^identity federated-credential list ') -gt (Get-CallIndex '^stack group create ')) 'Reconcile only after stack create'
     $deletes = @($azCalls | Where-Object { $_[0] -eq 'identity' -and $_[2] -eq 'delete' })
     Assert-True ($deletes.Count -eq 1 -and $deletes[0] -contains 'gh-0123456789abc') 'Prune only stale generated names; preserve gh-custom-manual'
+    $global:providerRegistrationState = 'NotRegistered'
+    $global:compiledParams = $global:compiledParams -replace '("createApplyManagedIdentity":\s*)false', '${1}true'
+    $azCalls.Clear()
+    Assert-Throws -Pattern '*requires -ConfirmApplyEnvironmentProtected*' -Action { & $scriptPath @base -Apply -DenySettingsMode denyDelete }
+    Assert-True (-not (Get-Call '^stack |^provider register ')) 'No Azure mutation without reviewer confirmation'
+    $result = & $scriptPath @base -Apply -DenySettingsMode denyDelete -ConfirmApplyEnvironmentProtected
+    Assert-True $result.applied 'Confirmed Apply UAMI deployment succeeds'
     Reset-Mocks
     $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
     $resourceApplied = & $scriptPath @base -Apply -DenySettingsMode denyDelete -NetworkSettingsName 'network-settings'

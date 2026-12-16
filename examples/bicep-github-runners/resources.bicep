@@ -238,12 +238,6 @@ func invalidGithubSegment(value string) bool =>
     i => empty(trim(substring(value, i, 1)))
   ))
 
-func invalidOidcEnvironment(value string) bool =>
-  empty(value) || !empty(filter(
-    range(0, length(value)),
-    i => !contains('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-', substring(value, i, 1))
-  ))
-
 @sealed()
 type WorkflowCredential = {
   issuer: string
@@ -252,25 +246,19 @@ type WorkflowCredential = {
   subject: string
 }
 
-func workflowCredentials(org string, repositories string[], environments string[]) WorkflowCredential[] =>
-  flatten(map(
-    repositories,
-    repo =>
-      map(environments, envName => {
-        issuer: 'https://token.actions.githubusercontent.com'
-        audiences: ['api://AzureADTokenExchange']
-        name: 'gh-${uniqueString(toLower(org), toLower(repo), toLower(envName))}'
-        subject: 'repo:${org}/${repo}:environment:${envName}'
-      })
-  ))
+func workflowCredentials(org string, repositories string[], envName string) WorkflowCredential[] =>
+  map(repositories, repo => {
+    issuer: 'https://token.actions.githubusercontent.com'
+    audiences: ['api://AzureADTokenExchange']
+    name: 'gh-${uniqueString(toLower(org), toLower(repo), envName)}'
+    subject: 'repo:${org}/${repo}:environment:${envName}'
+  })
 
 var oidcOrg = workflowOidc.?githubOrganization ?? ''
 var oidcRepos = workflowOidc.?repositories ?? []
-var previewEnvironments = workflowOidc.?previewEnvironments ?? ['dev-pilot', 'dev', 'uat', 'prd']
-var applyEnvironments = workflowOidc.?applyEnvironments ?? ['dev-pilot-apply', 'dev-apply', 'uat-apply', 'prd-apply']
+var oidcTier = workflowOidc.?targetEnvironment ?? environmentName
+var createApplyOidc = (workflowOidc != null) && (workflowOidc.?createApplyManagedIdentity ?? true)
 var repoKeys = map(oidcRepos, repo => toLower(repo))
-var oidcEnvironments = concat(previewEnvironments, applyEnvironments)
-var environmentKeys = map(oidcEnvironments, envName => toLower(envName))
 var planUamiName = workflowOidc.?planManagedIdentityName ?? cafResourceName(
   'id',
   orgPrefix,
@@ -285,24 +273,20 @@ var applyUamiName = workflowOidc.?applyManagedIdentityName ?? cafResourceName(
   environmentName,
   regionShort
 )
-var identityNames = isApnMode
-  ? [toLower(planUamiName), toLower(applyUamiName)]
-  : [toLower(planUamiName), toLower(applyUamiName), toLower(uamiName)]
-var deployWorkflowOidc = workflowOidc == null
-  ? false
-  : invalidGithubSegment(oidcOrg)
-      ? fail('workflowOidc.githubOrganization must be non-empty and contain no slash, comma, or whitespace.')
-      : !empty(filter(oidcRepos, repo => invalidGithubSegment(repo) || contains(['.', '..'], repo))) || length(union(
-            repoKeys,
-            []
-          )) != length(repoKeys)
-          ? fail('workflowOidc.repositories must contain unique repository basenames.')
-          : !empty(filter(oidcEnvironments, envName => invalidOidcEnvironment(envName))) || length(union(
-                environmentKeys,
-                []
-              )) != length(environmentKeys)
-              ? fail('workflowOidc environments must use only letters, digits, underscores, and hyphens, with no duplicates or overlap between preview and apply.')
-              : length(union(identityNames, [])) != length(identityNames) ? fail('workflowOidc requires distinct Plan, Apply, and ACA runner identity names.') : true
+var identityNames = map(
+  concat([planUamiName], createApplyOidc ? [applyUamiName] : [], isApnMode ? [] : [uamiName]),
+  name => toLower(name)
+)
+var validRepositories = length(union(repoKeys, [])) == length(repoKeys) && empty(filter(
+  oidcRepos,
+  repo => invalidGithubSegment(repo) || contains(['.', '..'], repo)
+))
+var deployWorkflowOidc = workflowOidc != null && (!invalidGithubSegment(oidcOrg) && validRepositories && length(union(
+    identityNames,
+    []
+  )) == length(identityNames)
+  ? true
+  : fail('workflowOidc requires a GitHub organization, unique repository basenames, and distinct identity names.'))
 
 module planOidcUami 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = if (deployWorkflowOidc) {
   params: {
@@ -310,16 +294,16 @@ module planOidcUami 'br/public:avm/res/managed-identity/user-assigned-identity:0
     location: location
     tags: tags
     enableTelemetry: false
-    federatedIdentityCredentials: workflowCredentials(oidcOrg, oidcRepos, previewEnvironments)
+    federatedIdentityCredentials: workflowCredentials(oidcOrg, oidcRepos, oidcTier)
   }
 }
-module applyOidcUami 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = if (deployWorkflowOidc) {
+module applyOidcUami 'br/public:avm/res/managed-identity/user-assigned-identity:0.6.0' = if (deployWorkflowOidc && createApplyOidc) {
   params: {
     name: applyUamiName
     location: location
     tags: tags
     enableTelemetry: false
-    federatedIdentityCredentials: workflowCredentials(oidcOrg, oidcRepos, applyEnvironments)
+    federatedIdentityCredentials: workflowCredentials(oidcOrg, oidcRepos, '${oidcTier}-apply')
   }
 }
 

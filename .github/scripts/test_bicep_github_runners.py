@@ -250,47 +250,31 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(snapshot['outputs'], baseline['outputs'])
 
     def test_workflow_oidc_creates_distinct_plan_and_apply_uamis(self):
-        oidc = "\nparam workflowOidc = { githubOrganization: 'example-org', repositories: ['example-app'] }\n"
-        for sub_scope in (False, True):
-            with self.subTest(sub_scope=sub_scope):
-                name = 'oidc-sub' if sub_scope else 'oidc-rg'
-                self.variant(f'{APN}.sub' if sub_scope else APN, name, lambda s: s + oidc)
-                self.assert_snapshot_ok(self.snapshot(name, 'Overwrite', sub_scope=sub_scope))
-                snapshot, _ = self.load(name)
-                identities = {r['name']: r['id'] for r in snapshot['predictedResources']
-                              if r['type'].lower() == 'microsoft.managedidentity/userassignedidentities'}
-                self.assertEqual(set(identities), {'id-coe-runners-plan-prd-eus', 'id-coe-runners-apply-prd-eus'})
-                credentials = [r for r in snapshot['predictedResources']
-                               if r['type'].endswith('/federatedIdentityCredentials')]
-                self.assertEqual(len(credentials), 8)
-                for identity, suffix in (('plan', ''), ('apply', '-apply')):
-                    parent = identities[f'id-coe-runners-{identity}-prd-eus']
-                    actual = [r for r in credentials if r['id'].startswith(f'{parent}/')]
-                    names = {r['id'].rsplit('/', 1)[-1] for r in actual}
-                    self.assertEqual(len(names), len(actual))
-                    self.assertTrue(all(name.startswith('gh-') for name in names))
-                    self.assertEqual({r['properties']['subject'] for r in actual}, {
-                        f'repo:example-org/example-app:environment:{env}{suffix}'
-                        for env in ('dev-pilot', 'dev', 'uat', 'prd')
-                    })
-                    for r in actual:
-                        self.assertEqual(r['properties']['issuer'], 'https://token.actions.githubusercontent.com')
-                        self.assertEqual(r['properties']['audiences'], ['api://AzureADTokenExchange'])
-
-        by_order = []
-        for name, repos in (('oidc-ab', "['example-a', 'example-b']"), ('oidc-ba', "['example-b', 'example-a']")):
-            self.variant(APN, name, lambda s: s + oidc.replace("['example-app']", repos))
+        def verify(name, repos, plan_only=False):
+            extra = ", targetEnvironment: 'dev', createApplyManagedIdentity: false" if plan_only else ''
+            oidc = f"\nparam workflowOidc = {{ githubOrganization: 'example-org', repositories: [{repos}]{extra} }}\n"
+            self.variant(APN, name, lambda s: s + oidc)
             self.assert_snapshot_ok(self.snapshot(name, 'Overwrite'))
-            snapshot, _ = self.load(name)
-            by_order.append({(r['id'], r['properties']['subject']) for r in snapshot['predictedResources']
-                             if r['type'].endswith('/federatedIdentityCredentials')})
-        self.assertEqual(len(by_order[0]), 16)
-        self.assertEqual(*by_order)
+            stamp, _ = self.load(name)
+            resources = stamp['predictedResources']
+            names = {'id-coe-runners-plan-prd-eus': 'dev' if plan_only else 'prd'}
+            if not plan_only:
+                names['id-coe-runners-apply-prd-eus'] = 'prd-apply'
+            self.assertEqual({r['name'] for r in resources if r['type'].endswith('/userAssignedIdentities')}, names.keys())
+            credentials = {r['id']: r['properties']['subject'] for r in resources
+                           if r['type'].endswith('/federatedIdentityCredentials')}
+            self.assertEqual(len(credentials), 2 * len(names))
+            for cred_id, subject in credentials.items():
+                parent, _, name = cred_id.rsplit('/', 3)[1:]
+                self.assertTrue(name.startswith('gh-'))
+                self.assertIn(subject, {f'repo:example-org/example-{repo}:environment:{names[parent]}' for repo in ('a', 'b')})
+            if plan_only:
+                for key in ('applyManagedIdentityResourceId', 'applyManagedIdentityClientId'):
+                    self.assertIn(f"'{key}', ''", stamp['outputs']['runnerStamp'])
+            return credentials
 
-        self.variant(APN, 'oidc-overlap', lambda s: s + oidc.replace("['example-app']", "['example-app'], applyEnvironments: ['DEV']"))
-        result = self.snapshot('oidc-overlap', 'Overwrite')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('no duplicates or overlap', result.stderr)
+        self.assertEqual(verify('oidc-ab', "'example-a', 'example-b'"), verify('oidc-ba', "'example-b', 'example-a'"))
+        verify('oidc-plan', "'example-a', 'example-b'", plan_only=True)
 
     def test_apn_uses_existing_subnet_and_retains_provider_tag(self):
         snapshot, resources = self.load(APN, baseline=True)

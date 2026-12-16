@@ -43,8 +43,7 @@ function Reset-Mocks {
     $global:stackJson='{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123","githubNetworkSettingsResourceId":"/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-runners-eus/providers/GitHub.Network/networkSettings/network-settings"}}}}'
     $global:resourceGitHubId='github-id-from-resource'; $global:providerRegistrationState='Registered'; $global:blankNetworkCommand=''; $env:BICEP_BIN='bicep'
     $global:networkProbeError=''; $global:resourceGroupExists='true'
-    $global:compiledParams='{"parameters":{}}'; $global:credentials=@{}
-    $global:whatIfJson='{"changes":[]}'; $global:credentialProbeErrors=@{}; $global:postStackCredentials=@{}
+    $global:compiledParams='{"parameters":{}}'
 }
 function az {
     $arguments = [string[]]$args
@@ -70,28 +69,10 @@ function az {
             if ($command -match 'nsg show') { return 'nsg-id' }
             return 'subnet-id'
         }
-        '^deployment (group|sub) what-if ' { return $global:whatIfJson }
-        '^stack (group|sub) create ' {
-            $global:credentialProbeErrors.Clear()
-            foreach ($id in $global:postStackCredentials.Keys) { $global:credentials[$id] += $global:postStackCredentials[$id] }
-            return $stackJson
-        }
-        '^identity federated-credential list ' {
-            $id = $arguments[[Array]::IndexOf($arguments, '--identity-name') + 1]
-            if ($global:credentialProbeErrors[$id]) {
-                $global:LASTEXITCODE = 3
-                Write-Error "ERROR: ($($global:credentialProbeErrors[$id])) Azure federated credential list error" -ErrorAction Continue
-                return
-            }
-            return (ConvertTo-Json -InputObject ($global:credentials[$id] ?? @()) -Compress)
-        }
-        '^identity federated-credential delete ' {
-            $id = $arguments[[Array]::IndexOf($arguments, '--identity-name') + 1]
-            $name = $arguments[[Array]::IndexOf($arguments, '--name') + 1]
-            if ($name -eq 'gh-removed-apply' -and -not (Get-Call '^stack .* create ')) { $global:LASTEXITCODE = 3; Write-Error 'ERROR: (DenyAssignmentAuthorizationFailed) credential delete denied' -ErrorAction Continue; return }
-            $global:credentials[$id] = @($global:credentials[$id] | Where-Object { $_.name -cne $name })
-            return
-        }
+        '^deployment (group|sub) what-if ' { return '{"changes":[]}' }
+        '^stack (group|sub) create ' { return $stackJson }
+        '^identity federated-credential list ' { return $global:credentials }
+        '^identity federated-credential delete ' { return }
         '^resource show ' { return $resourceGitHubId }
         default { throw "Unexpected Azure CLI command: $command" }
     }
@@ -160,12 +141,7 @@ try {
     # 5. Case A: an already Registered provider is never registered again during apply.
     Reset-Mocks
     $global:providerRegistrationState = 'Registered'
-    $stack = $global:stackJson | ConvertFrom-Json -AsHashtable
-    $oidcNames = foreach ($tier in 'plan', 'apply') { foreach ($suffix in 'ResourceId', 'ClientId', 'PrincipalId') { "${tier}ManagedIdentity$suffix" } }
-    foreach ($name in $oidcNames) { $stack.outputs.runnerStamp.value[$name] = "example-$name" }
-    $global:stackJson = $stack | ConvertTo-Json -Depth 6
     $applied = & $scriptPath @base -Apply -DenySettingsMode denyDelete
-    foreach ($name in $oidcNames) { Assert-Equal $applied.$name "example-$name" "Propagates $name from stack outputs" }
     Assert-Equal $applied.applied $true 'Applied summary'
     Assert-Equal $applied.gitHubId $resourceGitHubId 'Return live resource GitHubId'
     Assert-True ($branchGuardArgs -contains '--apply') 'Apply invokes the stale-checkout guard'
@@ -184,71 +160,20 @@ try {
         Assert-True ($create -contains $expected) "Stack create must include $expected"
     }
     Assert-True (-not (Get-Call '^identity ')) 'No credential reconciliation without workflowOidc'
-    $env:BICEP_BIN = ''
-    $global:compiledParams = @{
-        parametersJson = '{"parameters":{"orgPrefix":{"value":"example"},"environmentName":{"value":"prd"},"workflowOidc":{"value":{"githubOrganization":"example-org","repositories":["current"],"applyEnvironments":["prod-apply"],"applyManagedIdentityName":"id-custom-apply"}}}}'
-    } | ConvertTo-Json
-    $names = @{ plan = 'id-example-runners-plan-prd-eus'; apply = 'id-custom-apply' }
-    $identityScope = "/subscriptions/$subscriptionId/resourceGroups/rg-runners-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities"
-    foreach ($tier in 'plan', 'apply') {
-        $stack.outputs.runnerStamp.value["${tier}ManagedIdentityResourceId"] = "$identityScope/$($names[$tier])"
-        $environment = if ($tier -eq 'plan') { 'uat' } else { 'prod-apply' }
-        $global:credentials[$names[$tier]] = @(
-            @{ name = "gh-current-$tier"; subject = "repo:example-org/current:environment:$environment" }
-            @{ name = "gh-removed-$tier"; subject = "repo:example-org/removed:environment:$environment" }
-            @{ name = "other-$tier"; subject = "repo:example-org/removed:environment:$environment" }
-        )
-    }
-    $global:credentials[$names.plan] += @{ name = 'gh-wrong-case'; subject = 'repo:Example-Org/current:environment:uat' }
-    $global:postStackCredentials[$names.apply] = @{ name = 'gh-detached'; subject = 'repo:example-org/removed:environment:prod-apply' }
-    $changes = @(
-        @{ changeType = 'NoChange'; resourceId = "$identityScope/$($names.plan)" }
-        @{ changeType = 'Modify'; resourceId = "$identityScope/$($names.apply)" }
-        @{ changeType = 'Ignore'; resourceId = "$identityScope/id-example-runners-plan-prd-wus" }
-        @{ changeType = 'NoChange'; resourceId = "$identityScope/id-example-runners-prd-eus" }
-    )
-    $global:whatIfJson = @{ changes = $changes } | ConvertTo-Json -Depth 4
+    $oidc = @{ githubOrganization = 'example-org'; repositories = @('current'); createApplyManagedIdentity = $false }
+    $global:compiledParams = @{ parameters = @{ environmentName = @{ value = 'dev' }; workflowOidc = @{ value = $oidc } } } | ConvertTo-Json -Depth 6
+    $stack = $global:stackJson | ConvertFrom-Json -AsHashtable
+    $stack.outputs.runnerStamp.value.planManagedIdentityResourceId = "/subscriptions/$subscriptionId/resourceGroups/rg-runners-eus/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-plan"
     $global:stackJson = $stack | ConvertTo-Json -Depth 6
+    $global:credentials = '[{"name":"gh-current","subject":"repo:example-org/current:environment:dev"},{"name":"gh-stale","subject":"repo:example-org/current:environment:uat"},{"name":"other","subject":"unrelated"}]'
     $azCalls.Clear()
-    & $scriptPath @base | Out-Null
-    Assert-True (-not (Get-Call '^identity ')) 'Preview never reconciles credentials'
-    $global:guardExitCode = 9
-    Assert-Throws -Pattern '*guard_whatif.py failed*' -Action { & $scriptPath @base -Apply -DenySettingsMode denyDelete }
-    Assert-True (-not (Get-Call '^identity ')) 'A rejected what-if prevents credential reconciliation'
-    $global:guardExitCode = 0
-    $global:credentialProbeErrors[$names.apply] = 'AuthorizationFailed'
-    Assert-Throws -Pattern '*AuthorizationFailed*' -Action { & $scriptPath @base -Apply -DenySettingsMode denyDelete }
-    Assert-True (-not (Get-Call '^identity federated-credential delete ')) 'An unexpected list failure prevents pruning either identity'
-    Assert-True (-not (Get-Call '^stack .* create ')) 'An unexpected list failure blocks deployment'
-    $global:credentialProbeErrors.Clear()
-    $azCalls.Clear()
-    & $scriptPath @base -Apply -DenySettingsMode denyDelete | Out-Null
+    $result = & $scriptPath @base -Apply -DenySettingsMode denyDelete
+    Assert-Equal $result.planManagedIdentityResourceId $stack.outputs.runnerStamp.value.planManagedIdentityResourceId 'Handoff retains Plan resource ID'
     Assert-ContainsPair (Get-Call '^stack group create ') '--deny-settings-excluded-actions' `
         'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete' 'Permit only FIC delete through the inherited stack deny'
-    $deletes = @($azCalls | Where-Object { ($_ -join ' ') -match '^identity federated-credential delete ' })
-    Assert-Equal $deletes.Count 5 'Only stale GitHub credentials are deleted, with one retry for the old deny assignment'
-    $stackIndex = Get-CallIndex '^stack group create '
-    $whatIfIndex = Get-CallIndex '^deployment group what-if '
-    foreach ($tier in 'plan', 'apply') {
-        $deleteIndex = Get-CallIndex "^identity federated-credential delete .*--identity-name $($names[$tier]) --name gh-removed-$tier --yes"
-        Assert-True ($deleteIndex -gt $whatIfIndex -and $deleteIndex -lt $stackIndex) "Prune stale credentials on $tier before the stack update"
-        Assert-Equal (($global:credentials[$names[$tier]].name | Sort-Object) -join ',') "gh-current-$tier,other-$tier" "Preserve current and non-gh credentials on $tier"
-    }
-    Assert-True ((Get-CallIndex '^identity federated-credential delete .*--name gh-detached ') -gt $stackIndex) 'Reconcile stale credentials after the stack update too'
-    Assert-True ($azCalls | Select-Object -Skip ($stackIndex + 1) | Where-Object { $_ -contains 'gh-removed-apply' }) 'Retry the denied Apply credential during post-stack reconciliation'
-
-    $azCalls.Clear()
-    $global:credentials.Clear()
-    $global:postStackCredentials.Clear()
-    $global:credentialProbeErrors = @{ $names.plan = 'ResourceNotFound'; $names.apply = 'ParentResourceNotFound' }
-    $global:whatIfJson = @{ changes = @($changes[0..1] | ForEach-Object { @{ changeType = 'Create'; resourceId = $_.resourceId } }) } | ConvertTo-Json -Depth 4
-    & $scriptPath @base -Scope sub -Apply -DenySettingsMode denyDelete | Out-Null
-    $stackIndex = Get-CallIndex '^stack sub create '
-    foreach ($tier in 'plan', 'apply') {
-        $listIndex = Get-CallIndex "^identity federated-credential list .*--identity-name $($names[$tier]) "
-        Assert-True ($listIndex -ge 0 -and $listIndex -lt $stackIndex) "Day-0 missing $tier identity does not prevent stack creation"
-    }
-    Assert-True (-not (Get-Call '^identity federated-credential delete ')) 'Day-0 has nothing to prune'
+    Assert-True ((Get-CallIndex '^identity federated-credential list ') -gt (Get-CallIndex '^stack group create ')) 'Reconcile only after stack create'
+    $deletes = @($azCalls | Where-Object { $_[0] -eq 'identity' -and $_[2] -eq 'delete' })
+    Assert-True ($deletes.Count -eq 1 -and $deletes[0] -contains 'gh-stale') 'Only stale managed subjects are pruned'
     Reset-Mocks
     $global:stackJson = '{"outputs":{"runnerStamp":{"value":{"githubNetworkSettingsId":"github-id-123"}}}}'
     $resourceApplied = & $scriptPath @base -Apply -DenySettingsMode denyDelete -NetworkSettingsName 'network-settings'

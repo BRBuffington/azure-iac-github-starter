@@ -17,9 +17,7 @@ sentences of *why*.
 
 ### 2026-12-16 — Separate runner workflow identities from runner execution
 
-`workflowOidc`/`bootstrapOidc` uses separate Plan and Apply identities, eight environments, and non-secret variables. Verify subjects and protections before RBAC: Plan `Reader` and `deployments/whatIf/action`, Apply stack write and `manageDenySetting`. ACR is optional for `SmokeVerify`.
-
-OIDC-enabled `bicep-cd.yml` runs must set `deny_settings_excluded_actions` to `Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete`; update existing stacks with that exemption before revoking `gh-*` credentials. Bicep CD detaches stale credentials without deleting them, so revoke them before promotion or use `Start-RunnerBootstrap.ps1` or `Deploy-GitHubRunnerStack.ps1 -Apply` to reconcile them.
+Bootstrap one tier: `<tier>` uses the Plan UAMI; `<tier>-apply` uses a separate UAMI or `existingApplyClientId`. Prune stale UAMI credentials after stack apply. `carveRunnerSubnetPrefix` owns only the delegated subnet, not the parent VNet.
 
 ### 2026-12-16 — Keep private runner bootstrap inputs local and replayable
 

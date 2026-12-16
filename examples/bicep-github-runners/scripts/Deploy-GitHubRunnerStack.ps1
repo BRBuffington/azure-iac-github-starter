@@ -60,76 +60,19 @@ function Find-ExistingNetworkId {
     if ($detail -match '(?m)^\s*(?:ERROR:\s*)?(?:\(|Code:\s*)(ResourceNotFound|ParentResourceNotFound|ResourceGroupNotFound|NotFound)\b') { return '' }
     throw "Azure CLI network probe failed with exit code ${exitCode}: $detail"
 }
-function Get-WorkflowIdentityIds {
-    param($Changes, $Parameters, $Oidc)
-    $scopeId = [regex]::Escape("/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName")
-    $ids = @{}
+function Remove-StaleWorkflowCredentials($Outputs, $Oidc, [string] $TargetEnv) {
     foreach ($tier in 'plan', 'apply') {
-        $explicitName = $Oidc["${tier}ManagedIdentityName"]
-        $namePattern = if ($null -ne $explicitName) { [regex]::Escape($explicitName) }
-        else {
-            # Match the Bicep naming stem but let what-if resolve the actual region suffix.
-            $workload = if ($Parameters['workloadName']) { $Parameters['workloadName']['value'] } else { 'runners' }
-            $prefix = "id-$($Parameters['orgPrefix']['value'])-$workload-$tier-$($Parameters['environmentName']['value'])-"
-            [regex]::Escape($prefix) + '[^/]+'
-        }
-        $matchesForTier = @(foreach ($change in $Changes) {
-            if ($change['changeType'] -in 'Create', 'Modify', 'NoChange' -and
-                $change['resourceId'] -match "^$scopeId/providers/Microsoft\.ManagedIdentity/userAssignedIdentities/$namePattern$") {
-                $change['resourceId']
-            }
-        })
-        if ($matchesForTier.Count -ne 1) { throw "What-if did not resolve exactly one $tier workflow managed identity in '$ResourceGroupName'." }
-        $ids[$tier] = $matchesForTier[0]
-    }
-    if ($ids.plan -eq $ids.apply) { throw 'What-if must resolve distinct Plan and Apply workflow managed identities.' }
-    return $ids
-}
-function Remove-StaleWorkflowCredentials {
-    param([hashtable] $IdentityIds, $Oidc, [switch] $PreStack)
-    $ErrorActionPreference = 'Continue'; $PSNativeCommandUseErrorActionPreference = $false
-    $environments = @{
-        plan = $Oidc['previewEnvironments'] ?? @('dev-pilot', 'dev', 'uat', 'prd')
-        apply = $Oidc['applyEnvironments'] ?? @('dev-pilot-apply', 'dev-apply', 'uat-apply', 'prd-apply')
-    }
-    # Read both identities before deleting anything. Fail closed on unexpected probe errors.
-    $stale = foreach ($tier in 'plan', 'apply') {
-        $uamiResourceId = $IdentityIds[$tier]
-        if ([string]::IsNullOrWhiteSpace($uamiResourceId)) { continue }
-        if ($uamiResourceId -notmatch '^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\.ManagedIdentity/userAssignedIdentities/([^/]+)$') {
-            throw "Invalid $tier managed identity resource ID."
-        }
+        $id = Get-Prop $Outputs "${tier}ManagedIdentityResourceId"
+        if (-not $id -or ($tier -eq 'apply' -and $Oidc['createApplyManagedIdentity'] -eq $false)) { continue }
+        if ($id -notmatch '^/subscriptions/([^/]+)/resourceGroups/([^/]+)/providers/Microsoft\.ManagedIdentity/userAssignedIdentities/([^/]+)$') { throw "Invalid $tier identity resource ID." }
         $identityArgs = @('--subscription', $Matches[1], '--resource-group', $Matches[2], '--identity-name', $Matches[3])
-        $expectedSubjects = foreach ($repo in $Oidc['repositories']) {
-            foreach ($envName in $environments[$tier]) { "repo:$($Oidc['githubOrganization'])/${repo}:environment:$envName" }
-        }
-        $existing = & az identity federated-credential list @identityArgs --output json --only-show-errors 2>&1
-        $exitCode = $LASTEXITCODE
-        $detail = ($existing -join "`n").Trim()
-        if ($exitCode -ne 0) {
-            if ($PreStack -and $detail -match '(?m)^\s*(?:ERROR:\s*)?(?:\(|Code:\s*)(ResourceNotFound|ParentResourceNotFound|ResourceGroupNotFound)\b') { continue }
-            throw "Azure CLI federated credential list for the $tier managed identity failed with exit code ${exitCode}: $detail"
-        }
-        $credentials = ConvertFrom-Json -InputObject $detail -AsHashtable -NoEnumerate -ErrorAction Stop
+        $envName = if ($tier -eq 'plan') { $TargetEnv } else { "$TargetEnv-apply" }
+        $expectedSubjects = $Oidc['repositories'] | ForEach-Object { "repo:$($Oidc['githubOrganization'])/${_}:environment:$envName" }
+        $credentials = ConvertFrom-Json -InputObject ((Invoke-AzureCli identity federated-credential list @identityArgs --output json) -join "`n") -AsHashtable -NoEnumerate
         if ($credentials -isnot [array]) { throw "Expected a federated credential list for the $tier managed identity." }
-        $presentSubjects = @($credentials | Where-Object { $_['name'] -like 'gh-*' } | ForEach-Object { $_['subject'] })
-        $canDeferDelete = ($credentials.Count + @($expectedSubjects | Where-Object { $_ -cnotin $presentSubjects }).Count) -le 20
-        foreach ($cred in $credentials) {
-            if ($cred['name'] -like 'gh-*' -and $cred['subject'] -cnotin $expectedSubjects) {
-                @{ IdentityArgs = $identityArgs; Name = $cred['name']; CanDeferDelete = $canDeferDelete }
-            }
+        foreach ($cred in $credentials | Where-Object { $_['name'] -like 'gh-*' -and $_['subject'] -cnotin $expectedSubjects }) {
+            $null = Invoke-AzureCli identity federated-credential delete @identityArgs --name $cred['name'] --yes
         }
-    }
-    foreach ($cred in $stale) {
-        $identityArgs = $cred.IdentityArgs
-        $response = & az identity federated-credential delete @identityArgs --name $cred.Name --yes --only-show-errors 2>&1
-        if ($LASTEXITCODE -eq 0) { continue }
-        $detail = ($response -join "`n").Trim()
-        if ($PreStack -and $detail -match '(?m)^\s*(?:ERROR:\s*)?(?:\(|Code:\s*)?DenyAssignmentAuthorizationFailed\b') {
-            if ($cred.CanDeferDelete) { continue }
-            throw 'Update the stack to exclude Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete before rotating credentials that would exceed 20 per identity.'
-        }
-        throw "Azure CLI federated credential delete failed (exit ${LASTEXITCODE}): $detail"
     }
 }
 
@@ -195,12 +138,10 @@ if ($RunnerMode -eq 'apnHosted') {
 
 Invoke-Bicep lint $templateFile
 $compiled = Invoke-Bicep build-params $effectiveParametersFile
-$workflowOidc = $null
 if ($Apply) {
-    $compiled = ConvertFrom-Json -InputObject ($compiled -join "`n") -AsHashtable
-    if ($compiled['parametersJson']) { $compiled = ConvertFrom-Json -InputObject $compiled['parametersJson'] -AsHashtable }
-    $oidcParameter = $compiled['parameters']['workflowOidc']
-    if ($oidcParameter) { $workflowOidc = $oidcParameter['value'] }
+    $compiled = ($compiled -join "`n") | ConvertFrom-Json -AsHashtable
+    if ($compiled['parametersJson']) { $compiled = $compiled['parametersJson'] | ConvertFrom-Json -AsHashtable }
+    $workflowOidc = ($compiled['parameters']['workflowOidc'] ?? @{})['value']
 }
 $scopeArgs = if ($Scope -eq 'rg') { @('--resource-group', $ResourceGroupName) } else { @('--location', $Location) }
 $cliScope = if ($Scope -eq 'rg') { 'group' } else { 'sub' }
@@ -223,25 +164,14 @@ finally {
     if (Test-Path -LiteralPath $whatIfPath) { Remove-Item -LiteralPath $whatIfPath }
 }
 
-$gitHubId = ''
-$runnerVnetResourceId = ''
-$runnerSubnetResourceId = ''
+$gitHubId = ''; $runnerVnetResourceId = ''; $runnerSubnetResourceId = ''
 $runnerOutput = $null
 if ($Apply) {
-    if ($null -ne $workflowOidc) {
-        # Free capacity for replacement credentials before the stack writes any new ones.
-        $preview = ConvertFrom-Json -InputObject ($whatIf -join "`n") -AsHashtable
-        $identityIds = Get-WorkflowIdentityIds $preview['changes'] $compiled['parameters'] $workflowOidc
-        Remove-StaleWorkflowCredentials $identityIds $workflowOidc -PreStack
-    }
     $createArgs = @('stack', $cliScope, 'create', '--name', $StackName, '--subscription', $SubscriptionId) + $scopeArgs + @('--template-file', $templateFile, '--parameters', $effectiveParametersFile,
         '--action-on-unmanage', 'detachAll', '--deny-settings-mode', $DenySettingsMode)
     if ($DenySettingsMode -ne 'none') {
         $createArgs += '--deny-settings-apply-to-child-scopes'
-        if ($null -ne $workflowOidc) {
-            # The managed UAMI's deny assignment would otherwise cover detached credentials too.
-            $createArgs += '--deny-settings-excluded-actions', 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete'
-        }
+        if ($null -ne $workflowOidc) { $createArgs += '--deny-settings-excluded-actions', 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete' }
     }
     $createArgs += @('--yes', '--output', 'json')
     $stackRaw = @(Invoke-AzureCli @createArgs)
@@ -249,13 +179,7 @@ if ($Apply) {
     $runnerStamp = Get-Prop (Get-Prop $stack 'outputs') 'runnerStamp'
     $runnerValue = Get-Prop $runnerStamp 'value'
     $runnerOutput = if ($runnerValue) { $runnerValue } else { $runnerStamp }
-    if ($null -ne $workflowOidc) {
-        # Check again against the identities returned by the stack.
-        Remove-StaleWorkflowCredentials @{
-            plan = [string](Get-Prop $runnerOutput 'planManagedIdentityResourceId')
-            apply = [string](Get-Prop $runnerOutput 'applyManagedIdentityResourceId')
-        } $workflowOidc
-    }
+    if ($null -ne $workflowOidc) { Remove-StaleWorkflowCredentials $runnerOutput $workflowOidc ($workflowOidc['targetEnvironment'] ?? $compiled['parameters']['environmentName']['value']) }
     $runnerVnetResourceId = [string](Get-Prop $runnerOutput 'runnerVnetResourceId')
     $runnerSubnetResourceId = [string](Get-Prop $runnerOutput 'runnerSubnetResourceId')
     if ($RunnerMode -eq 'apnHosted') {
@@ -279,7 +203,7 @@ if ($Apply) {
     }
 }
 
-[pscustomobject]@{
+$result = [ordered]@{
     stackName = $StackName
     scope = $Scope
     runnerMode = $RunnerMode
@@ -290,10 +214,6 @@ if ($Apply) {
     effectiveParametersFile = $effectiveParametersFile
     runnerVnetResourceId = $runnerVnetResourceId
     runnerSubnetResourceId = $runnerSubnetResourceId
-    planManagedIdentityResourceId = [string](Get-Prop $runnerOutput 'planManagedIdentityResourceId')
-    planManagedIdentityClientId = [string](Get-Prop $runnerOutput 'planManagedIdentityClientId')
-    planManagedIdentityPrincipalId = [string](Get-Prop $runnerOutput 'planManagedIdentityPrincipalId')
-    applyManagedIdentityResourceId = [string](Get-Prop $runnerOutput 'applyManagedIdentityResourceId')
-    applyManagedIdentityClientId = [string](Get-Prop $runnerOutput 'applyManagedIdentityClientId')
-    applyManagedIdentityPrincipalId = [string](Get-Prop $runnerOutput 'applyManagedIdentityPrincipalId')
 }
+foreach ($tier in 'plan', 'apply') { foreach ($suffix in 'ResourceId', 'ClientId', 'PrincipalId') { $key = "${tier}ManagedIdentity$suffix"; $result[$key] = [string](Get-Prop $runnerOutput $key) } }
+[pscustomobject]$result

@@ -55,11 +55,11 @@ Teams that skip local Day-0 apply can pass `-PreviewOnly` and promote the genera
 
 The default workflow also supports Day-2 updates on an existing subnet, but its runner guard rejects dedicated VNet (`createRunnerVnet`) changes. For dedicated VNets on both Day 0 and Day 2, use `Start-RunnerBootstrap.ps1` (which opts in for the dedicated VNet) or `Deploy-GitHubRunnerStack.ps1 -AllowOwnedVNet`; to deploy through Bicep CD instead, add `--allow-owned-vnet` (plus `--owned-rg-id "/subscriptions/<subId>/resourceGroups/<rgName>"` at resource-group scope) to the runner guard step in your private copy of `bicep-cd.yml`.
 
-- `-BootstrapRepositories` saves guardrail opt-in for private repos. Writes require confirmation or `-AutoApprove`; `-PreviewOnly` wins.
-- `bootstrapOidc` defaults on (`-BootstrapOidc` forces on; `n` or `false` opts out). `workflowOidc` creates Plan and Apply identities. Stage 4 confirms eight environments and non-secret variables: `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `RUNNER_LABELS`, optional `BICEP_APPROVED_SUPERNET`, `AZURE_CI_CLIENT_ID` on `dev-pilot`/`dev`/`uat`/`prd`, and `AZURE_CD_CLIENT_ID` on their `-apply` counterparts.
-- **Remove or rotate OIDC repositories:** OIDC-enabled `bicep-cd.yml` runs must set `deny_settings_excluded_actions` to `Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/delete`. Update existing stacks with that exemption before revoking `gh-*` credentials. Bicep CD detaches but does not delete stale credentials; revoke them with `az identity federated-credential delete` before promotion, or use `Start-RunnerBootstrap.ps1` or `Deploy-GitHubRunnerStack.ps1 -Apply` to reconcile them. A failed stack update does not restore credentials already deleted.
-- **Before granting RBAC**, set required reviewers and branch rules on `-apply` environments. Each federated credential binds GitHub's default environment subject (`repo:ORG/REPO:environment:ENV`). Grant Plan's principal ID `Reader` and `deployments/whatIf/action`; grant Apply's principal ID scoped stack write, `manageDenySetting`, and required resource writes.
-- `SmokeVerify` dispatches on `main` without ACR or Azure CLI. A supplied ACR must have `publicNetworkAccess: Disabled`.
+Repository guardrails are opt-in (`-BootstrapRepositories`) and only target selected private repositories. When the wizard saves its inputs, it records the `bootstrapRepositories` setting in `configs/runner-bootstrap.inputs.json` for replay. GitHub changes and smoke dispatch require confirmation or `-AutoApprove`; `-PreviewOnly` suppresses them regardless. Smoke dispatch requires an existing workflow on `main` and an ACR with public network access disabled.
+
+- `targetEnvironment` selects `<tier>` for Plan and `<tier>-apply` for Apply. It defaults to `dev` unless inferred from the RG name.
+- Set `existingApplyClientId` to reuse an Entra App and create only the Plan UAMI. GitHubSync needs Azure sign-in and permission to manage App credentials. Day-2 expansion requires reviewers and, for UAT/PRD, branch policy. Verify protections before granting RBAC. Revoke obsolete trust before switching identity types; CD does not prune detached credentials.
+- To carve a child subnet, set `carveRunnerSubnetPrefix`, `existingVNetName`, and `approvedSupernet`; leave `existingSubnetResourceId` blank.
 
 This toolchain requires Azure CLI 2.76.0 or newer. Carving or resizing a subnet prefix and creating or modifying a dedicated VNet require an explicit `--approved-supernet` / `-ApprovedSupernet` CIDR boundary; existing-subnet deployments without prefix changes do not require it. To allow changes to a dedicated VNet in the named runner RG, pass `--allow-owned-vnet` or `-AllowOwnedVNet`.
 
@@ -97,7 +97,7 @@ For APN, pass the verified post-deploy `GitHubId` as `NetworkSettingsId`. For AC
 
 ## Validate and deploy
 
-CI installs Bicep CLI 0.49.2, formats and compiles the runner stamp, checks `bash -n scripts/deploy-stack.sh`, runs three PowerShell 7 contract suites (including five generated parameter compiles), and validates the checked-in offline snapshots. It does not authenticate or deploy.
+CI installs Bicep CLI 0.49.2, formats and compiles the runner stamp, checks `bash -n scripts/deploy-stack.sh`, runs three PowerShell 7 contract suites (including four generated parameter compiles), and validates the checked-in offline snapshots. It does not authenticate or deploy.
 
 Before go-live, separately verify positive and negative scheduling, image pull by digest, App and Vault access, private DNS and egress, job cleanup and scale-to-zero, APN tag retention after redeploy, and least-privilege Plan/Apply authorization. Offline validation cannot exercise those service interactions.
 

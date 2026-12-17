@@ -59,7 +59,7 @@ $cli = {
     param($Tool, $Arguments, $Body)
     $text = "$Tool $($Arguments -join ' ')"
     $calls.Add(@{ Kind = 'cli'; Text = $text; Body = $Body })
-    if ($text -like 'gh variable set *') {
+    if ($text -like 'gh variable set *' -and $text -notlike 'gh variable set RUNNER_LABELS_*') {
         Assert-True ($Arguments[3] -ceq '--body' -and $Arguments[4] -and -not $Body) 'Variable writes use --body without stdin'
     }
     $exitCode = 0
@@ -67,7 +67,7 @@ $cli = {
         'az version *' { "{`"azure-cli`":`"$($behavior.Version)`"}" }
         'az account show --query tenantId *' { $tenant; break }
         'az account show --query id *' { $behavior['CurrentSubscription']; break }
-        'az account show --query user.name *' { 'deployer@example.org'; break }
+        'az account show --query user.name *' { $behavior['SignedInUser'] ?? 'deployer@example.org'; break }
         'az account show *' { if ($behavior.NeedsLogin) { $exitCode = 1 } }
         'az account set *' { }
         'az login *' { }
@@ -558,7 +558,7 @@ try {
     Write-Fixture $devFixture
     $calls.Clear(); $null = & $wizard @common @approve -Phase GitHubSync
     $labels = Get-CliCalls 'gh variable set RUNNER_LABELS*'
-    Assert-Equal $labels.Text 'gh variable set RUNNER_LABELS_DEV --body ["private-linux"] --repo github.com/contoso-org/runner-check' 'DEV runner labels'
+    Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS_DEV --repo github.com/contoso-org/runner-check|["private-linux"]' 'DEV runner labels via stdin'
     $tests++
 
     # Recorded trust blocks a tier edit, including on a legacy handoff and in preview.
@@ -652,7 +652,7 @@ try {
     $release = Get-CliCalls 'gh variable set RELEASE_BRANCH *'
     Assert-Equal $release.Text 'gh variable set RELEASE_BRANCH --body trunk --repo github.com/contoso-org/runner-check' 'Seed release branch'
     $labels = Get-CliCalls 'gh variable set RUNNER_LABELS*'
-    Assert-Equal $labels.Text 'gh variable set RUNNER_LABELS_UAT --body ["private-linux-uat"] --repo github.com/contoso-org/runner-check' 'UAT runner labels'
+    Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS_UAT --repo github.com/contoso-org/runner-check|["private-linux-uat"]' 'UAT runner labels via stdin'
     $deletes = @(Get-AppCalls delete)
     Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like "* $ownedName" -and
         $calls.IndexOf($deletes[0]) -lt $calls.IndexOf((Get-AppCalls create))) 'Delete owned trust before rotation at capacity'
@@ -760,6 +760,34 @@ try {
         Assert-True (Get-CliCalls "az network $probe *--subscription $hubSub") "Use hub subscription for $probe"
     }
     Assert-Equal (Read-Fixture).createdBy 'deployer@example.org' 'Apply records the original creator'
+    $tests++
+
+    Write-Fixture @{ githubBusinessId = '1003'; owner = 'platform-team@example.org' }
+    $behavior.SignedInUser = 'operator@example.org'; $behavior.NetworkSelection = 'vnet'
+    $null = & $wizard @common @approve
+    $pin = (Read-Fixture).effectiveParametersFile
+    $base = $pin -replace '\.sub\.bicepparam$', '.bicepparam'
+    $original = Get-Content -LiteralPath $base -Raw
+    Assert-True ($original.Contains("  Owner: 'platform-team@example.org'") -and $original.Contains("  CreatedBy: 'operator@example.org'")) 'Team owner and operator creator'
+    $original -replace '(?m)^param dateModified = [^\r\n]*', "param dateModified = '2000-01-01'" | Set-Content -LiteralPath $base -NoNewline
+    $behavior.Remove('SignedInUser'); $behavior.NetworkSelection = 'existing'
+    $null = & $wizard @common @approve
+    Assert-Equal (Read-Fixture).effectiveParametersFile $pin 'Keep the VNet pin on replay'
+    Assert-Equal (Get-Content -LiteralPath $base -Raw) ($original.Replace("param modifiedBy = 'operator@example.org'", "param modifiedBy = 'deployer@example.org'")) 'Refresh modification provenance only'
+    $tests++
+
+    foreach ($field in 'dnsServers', 'firewallNextHopIpAddress') {
+        $record = Read-Fixture
+        $record[$field] = if ($field -eq 'dnsServers') { ,@('10.240.0.7') } else { '10.240.0.8' }
+        Write-Fixture $record
+        $null = & $wizard @common @approve
+        $updated = Read-Fixture
+        $file = $updated.effectiveParametersFile
+        Assert-True ($file -ne $record.effectiveParametersFile -and $file -like '*-vnet.sub.bicepparam') "$field regenerates VNet parameters"
+        Assert-Equal $updated.networkModeSelected 'vnet' 'Keep the VNet selection'
+        $base = $file -replace '\.sub\.bicepparam$', '.bicepparam'
+        Assert-True ((Get-Content -LiteralPath $base -Raw).Contains("'$(@($record[$field])[0])'")) "VNet parameters include the new $field"
+    }
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport

@@ -11,6 +11,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 
 function Write-StageBanner($Number, $Title) { Write-Host "`nSTAGE $Number/5 — $Title" }
 function Read-DefaultPrompt($Name, $Default) {
@@ -123,7 +124,8 @@ function Assert-Inputs {
 
 function Get-BootstrapTarget {
     $keys = @('subscriptionId', 'resourceGroupName', 'stackName', 'location', 'scope', 'githubBusinessId', 'targetEnvironment') + $governanceFields
-    $target = $cfg[$keys] + $cfg.organization + @($cfg.selectedRepositories | Select-Object -First 1)
+    $target = $cfg[$keys] + $cfg.organization + @($cfg.selectedRepositories | Select-Object -First 1) +
+        @($cfg.firewallNextHopIpAddress, @($cfg.dnsServers))
     if ($cfg.bootstrapOidc) { $target += @($cfg.existingApplyClientId) + @($cfg.selectedRepositories | Sort-Object) }
     ConvertTo-Json -InputObject $target -Compress
 }
@@ -293,8 +295,7 @@ function Invoke-OidcVariableBootstrap {
         # Match the GitHub target tier, which can differ from the Azure resource group's tier.
         $tierRunnerVar = "RUNNER_LABELS_$($planEnv.ToUpperInvariant())"
         if ($cfg.runnerName -and @($cfg.selectedWorkflows | Where-Object { $_ -like "$slug/.github/workflows/bicep-cd.yml@*" }).Count) {
-            $val = ConvertTo-Json -InputObject @($cfg.runnerName) -Compress
-            $null = Invoke-BootstrapCli gh (@('variable', 'set', $tierRunnerVar, '--body', $val) + $target)
+            $null = Invoke-BootstrapCli gh (@('variable', 'set', $tierRunnerVar) + $target) (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress)
         } elseif ($null -ne (Get-RepoObject "repos/$slug/actions/variables/$tierRunnerVar")) {
             $null = Invoke-BootstrapCli gh (@('variable', 'delete', $tierRunnerVar) + $target)
         }
@@ -587,7 +588,7 @@ try {
         if ($signedInUser -notmatch $governancePattern) { $signedInUser = '' }
         $effectiveOwner = if ($cfg.owner) { $cfg.owner } elseif ($signedInUser) { $signedInUser } else { 'platform@example.org' }
         $modifiedBy = if ($signedInUser) { $signedInUser } else { $effectiveOwner }
-        $effectiveCreatedBy = if ($cfg.createdBy) { $cfg.createdBy } else { $effectiveOwner }
+        $effectiveCreatedBy = if ($cfg.createdBy) { $cfg.createdBy } elseif ($signedInUser) { $signedInUser } else { $effectiveOwner }
         $todayUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
         $effectiveDateCreated = if ($cfg.dateCreated) { $cfg.dateCreated } else { $todayUtc }
         $deployedByRepo = if ($cfg.organization -and $cfg.selectedRepositories.Count) { "$($cfg.organization)/$($cfg.selectedRepositories[0])" } else { 'example-org/platform-infra' }
@@ -595,6 +596,11 @@ try {
             Location = $cfg.location; Scope = $cfg.scope; RunnerMode = $cfg.runnerMode; ApprovedSupernet = $cfg.approvedSupernet }
         $fallback = $carveFile = ''
         if ($pinned) {
+            $baseFile = $cfg.effectiveParametersFile -replace '\.sub\.bicepparam$', '.bicepparam'
+            $text = Get-Content -LiteralPath $baseFile -Raw
+            $refreshed = $text -creplace '(?m)^param dateModified = [^\r\n]*', { "param dateModified = $(Format-BicepString $todayUtc)" }
+            $refreshed = $refreshed -creplace '(?m)^param modifiedBy = [^\r\n]*', { "param modifiedBy = $(Format-BicepString $modifiedBy)" }
+            if ($refreshed -cne $text) { Set-Content -LiteralPath $baseFile -Value $refreshed -NoNewline -Encoding utf8 }
             $deploy.ParametersFile = $cfg.effectiveParametersFile
             $deploy.AllowOwnedVNet = $cfg.networkModeSelected -eq 'vnet'
         } else {

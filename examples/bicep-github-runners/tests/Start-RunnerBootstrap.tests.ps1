@@ -89,6 +89,11 @@ $cli = {
             break
         }
         'gh api */environments/*' { $behavior['Environment'] ?? '{}'; break }
+        'gh api */actions/variables/RUNNER_LABELS_*' {
+            if ($behavior['HasTierRunnerLabels']) { '{"name":"RUNNER_LABELS_DEV","value":"[\"stale\"]"}' }
+            else { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
+            break
+        }
         'gh api */actions/variables/RELEASE_BRANCH' {
             if ($behavior['ReleaseBranch']) { @{ name = 'RELEASE_BRANCH'; value = $behavior.ReleaseBranch } | ConvertTo-Json }
             else { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
@@ -102,6 +107,7 @@ $cli = {
         'gh workflow run *' { }
         'gh variable set *' { }
         'gh variable delete BICEP_APPROVED_SUPERNET *' { }
+        'gh variable delete RUNNER_LABELS_*' { }
         default { throw "Unmocked invocation: $text" }
     }
     @{ ExitCode = $exitCode; Output = [string]$output }
@@ -532,6 +538,10 @@ try {
     foreach ($name in 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'BICEP_APPROVED_SUPERNET') {
         Assert-Equal (((Get-CliCalls "gh variable set $name *").Text -replace '^.*--env ') -join ',') 'dev,dev-apply' "$name scope"
     }
+    $devFixture = Read-Fixture
+    $devFixture.selectedWorkflows = @($devFixture.selectedWorkflows) + @('contoso-org/runner-check/.github/workflows/bicep-cd.yml@refs/heads/main')
+    Write-Fixture $devFixture
+    $calls.Clear(); $null = & $wizard @common @approve -Phase GitHubSync
     $labels = Get-CliCalls 'gh variable set RUNNER_LABELS*'
     Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS_DEV --repo github.com/contoso-org/runner-check|["private-linux"]' 'Repository DEV runner labels only'
     $tests++
@@ -606,7 +616,10 @@ try {
         @{ name = $ownedName; subject = $removedSubject; issuer = $created.issuer },
         @{ name = 'gh-stale'; subject = 'repo:contoso-org/unowned:environment:uat-apply'; issuer = $created.issuer }) + @(1..17 | ForEach-Object { @{ name = "other-$_" } }))
     $oidc = @{ bootstrapOidc = $true; gitHubId = 'example-ghid'; planManagedIdentityClientId = $planId; tenantId = $tenant }
-    $appFixture = $oidc + @{ targetEnvironment = 'uat'; existingApplyClientId = "$app"; oidcRepositories = @('removed', 'unowned'); runnerName = 'private-linux-uat' }
+    $appFixture = $oidc + @{
+        targetEnvironment = 'uat'; existingApplyClientId = "$app"; oidcRepositories = @('removed', 'unowned'); runnerName = 'private-linux-uat'
+        selectedWorkflows = @('contoso-org/runner-check/.github/workflows/bicep-cd.yml@refs/heads/trunk')
+    }
     Write-Fixture $appFixture; $approve.Phase = 'GitHubSync'
     $reviewed = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","id":42}]}]}'
     foreach ($policy in 'custom_branch_policies', 'protected_branches') {
@@ -632,7 +645,10 @@ try {
     $tests++
 
     $behavior.ReleaseBranch = 'release'
-    $uatFixture = $oidc + @{ targetEnvironment = 'uat'; applyManagedIdentityClientId = "$app"; approvedSupernet = '' }
+    $uatFixture = $oidc + @{
+        targetEnvironment = 'uat'; applyManagedIdentityClientId = "$app"; approvedSupernet = ''; runnerName = 'private-linux-uat'
+        selectedWorkflows = @('contoso-org/runner-check/.github/workflows/smoke.yml@refs/heads/trunk')
+    }
     $behavior.HasSupernet = $true
     Write-Fixture ($uatFixture + @{ applyApprovers = @('release-reviewer') })
     $calls.Clear(); $null = & $wizard @common @approve
@@ -642,14 +658,20 @@ try {
     $deletes = @(Get-CliCalls 'gh variable delete BICEP_APPROVED_SUPERNET *')
     Assert-Equal (($deletes.Text -replace '^.*--env ') -join ',') 'uat,uat-apply' 'Clear stale supernet from both environments'
     Assert-True (-not (Get-CliCalls 'gh variable set BICEP_APPROVED_SUPERNET *')) 'Never set a cleared supernet'
+    Assert-True (-not (Get-CliCalls 'gh variable set RUNNER_LABELS_*')) 'Smoke-only allowlist does not set tier runner labels'
+    Assert-True (-not (Get-CliCalls 'gh variable delete RUNNER_LABELS_*')) 'Missing tier runner labels require no delete'
     $null = $behavior.Remove('HasSupernet')
     $behavior.Environment = $reviewed -replace '}$', ',"deployment_branch_policy":{"custom_branch_policies":true}}'
     $behavior.BranchPolicyPages = '[{"branch_policies":[{"name":"release","type":"branch"}]}]'
+    $behavior.HasTierRunnerLabels = $true
     Write-Fixture $uatFixture
     $calls.Clear(); $null = & $wizard @common @approve
     Assert-True (Get-CliCalls 'gh variable set AZURE_CD_CLIENT_ID *--env uat-apply') 'Existing UAT release branch policy passes preflight'
     Assert-True (-not (Get-CliCalls 'gh variable set RELEASE_BRANCH *')) 'Do not overwrite the release branch on replay'
     Assert-True (-not (Get-CliCalls 'gh variable delete BICEP_APPROVED_SUPERNET *')) 'Missing supernet variables require no deletes'
+    Assert-True (-not (Get-CliCalls 'gh variable set RUNNER_LABELS_*')) 'Smoke-only allowlist does not overwrite stale tier runner labels'
+    Assert-Equal ((Get-CliCalls 'gh variable delete RUNNER_LABELS_*').Text -join ',') 'gh variable delete RUNNER_LABELS_UAT --repo github.com/contoso-org/runner-check' 'Delete only the stale UAT runner labels'
+    $null = $behavior.Remove('HasTierRunnerLabels')
     $null = $behavior.Remove('BranchPolicyPages'); $null = $behavior.Remove('ReleaseBranch')
     $tests++
 

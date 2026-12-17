@@ -267,7 +267,12 @@ function Invoke-OidcVariableBootstrap {
     foreach ($repo in $cfg.selectedRepositories) {
         $slug = "$($cfg.organization)/$repo"; $target = @('--repo', "github.com/$slug")
         # Match the GitHub target tier, which can differ from the Azure resource group's tier.
-        if ($cfg.runnerName) { $null = Invoke-BootstrapCli gh (@('variable', 'set', "RUNNER_LABELS_$($planEnv.ToUpperInvariant())") + $target) (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress) }
+        $tierRunnerVar = "RUNNER_LABELS_$($planEnv.ToUpperInvariant())"
+        if ($cfg.runnerName -and @($cfg.selectedWorkflows | Where-Object { $_ -like "$slug/.github/workflows/bicep-cd.yml@*" }).Count) {
+            $null = Invoke-BootstrapCli gh (@('variable', 'set', $tierRunnerVar) + $target) (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress)
+        } elseif ($null -ne (Get-RepoObject "repos/$slug/actions/variables/$tierRunnerVar")) {
+            $null = Invoke-BootstrapCli gh (@('variable', 'delete', $tierRunnerVar) + $target)
+        }
         $releaseVar = Get-RepoObject "repos/$slug/actions/variables/RELEASE_BRANCH"
         if ($null -eq $releaseVar) {
             $current = Get-RepoObject "repos/$slug"

@@ -1,6 +1,7 @@
 #Requires -Version 7.1
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $wizard = Join-Path $PSScriptRoot '../scripts/Start-RunnerBootstrap.ps1'
 $configs = (Resolve-Path (Join-Path $PSScriptRoot '../configs')).Path
 $stack = "bootstrap-test-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
@@ -9,6 +10,7 @@ $alternateInputs = Join-Path $configs "$stack.alternate.inputs.json"
 $calls = [Collections.Generic.List[hashtable]]::new()
 $choices = [Collections.Generic.List[string]]::new()
 $sub = '00000000-0000-0000-0000-000000000103'
+$tenant = [guid]::NewGuid().ToString(); $planId = [guid]::NewGuid().ToString()
 $networkRg = 'rg-coe-network-prd-eus'
 $subnet = "/subscriptions/$sub/resourceGroups/$networkRg/providers/Microsoft.Network/virtualNetworks/vnet-spoke/subnets/snet-runners"
 $fixture = @{
@@ -51,7 +53,8 @@ function Write-Fixture($Overrides = @{}) {
 }
 function Read-Fixture { Get-Content -LiteralPath $inputs -Raw | ConvertFrom-Json -AsHashtable }
 function Get-Calls($Kind) { $calls | Where-Object Kind -EQ $Kind }
-
+function Get-CliCalls($Pattern) { Get-Calls cli | Where-Object Text -Like $Pattern }
+function Get-AppCalls($Action = '') { Get-CliCalls "az ad app federated-credential $Action*" }
 $cli = {
     param($Tool, $Arguments, $Body)
     $text = "$Tool $($Arguments -join ' ')"
@@ -59,8 +62,14 @@ $cli = {
     $exitCode = 0
     $output = switch -Wildcard ($text) {
         'az version *' { "{`"azure-cli`":`"$($behavior.Version)`"}" }
+        'az account show --query tenantId *' { $tenant; break }
+        'az account show --query id *' { $behavior['CurrentSubscription']; break }
         'az account show *' { if ($behavior.NeedsLogin) { $exitCode = 1 } }
+        'az account set *' { }
         'az login *' { }
+        'az ad app federated-credential list *' { $behavior['AppCredentials'] ?? '[]' }
+        'az ad app federated-credential *' { }
+        'az identity federated-credential list *' { '[]' }
         'az network firewall policy rule-collection-group list *' { '[{"terminateTls":false}]' }
         'az network vnet show *' { 'Succeeded' }
         'az network private-dns link vnet list *' { 'linked' }
@@ -69,14 +78,36 @@ $cli = {
         'gh auth refresh *' { }
         'gh auth token *' { 'offline-fixture-credential' }
         'gh api * -X *' { break }
+        'gh api * users/release-reviewer' { '{"id":42,"type":"User"}'; break }
         'gh api */rulesets?*' { "[[{`"name`":`"protect-default-branch`",`"enforcement`":`"$($behavior.RulesetEnforcement)`"}]]"; break }
-        'gh api */environments/*' { '{}'; break }
+        'gh api */deployment-branch-policies*' { if ($text -like '*--slurp') { $behavior['BranchPolicyPages'] ?? '[{"branch_policies":[]}]' } else { '{"branch_policies":[]}' }; break }
+        'gh api */branches/*/protection' { $exitCode = 1; 'gh: Not Found (HTTP 404)'; break }
+        'gh api */rules/branches/*' { '[]'; break }
+        'gh api */environments/*/variables/BICEP_APPROVED_SUPERNET' {
+            if ($behavior['HasSupernet']) { '{"name":"BICEP_APPROVED_SUPERNET","value":"10.240.0.0/16"}' }
+            else { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
+            break
+        }
+        'gh api */environments/*' { $behavior['Environment'] ?? '{}'; break }
+        'gh api */actions/variables/RUNNER_LABELS_*' {
+            if ($behavior['HasTierRunnerLabels']) { '{"name":"RUNNER_LABELS_DEV","value":"[\"stale\"]"}' }
+            else { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
+            break
+        }
+        'gh api */actions/variables/RELEASE_BRANCH' {
+            if ($behavior['ReleaseBranch']) { @{ name = 'RELEASE_BRANCH'; value = $behavior.ReleaseBranch } | ConvertTo-Json }
+            else { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
+            break
+        }
         'gh api * repos/*' {
             if ($behavior.Repo -eq 'missing') { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
             elseif ($behavior.Repo -eq 'forbidden') { $exitCode = 1; 'gh: Forbidden (HTTP 403)' }
-            else { "{`"visibility`":`"$($behavior.Repo)`",`"delete_branch_on_merge`":true}" }
+            else { @{ visibility = $behavior.Repo; full_name = $behavior['RepoFullName'] ?? ($Arguments[-1] -replace '^repos/'); delete_branch_on_merge = $true; default_branch = 'trunk' } | ConvertTo-Json }
         }
         'gh workflow run *' { }
+        'gh variable set *' { }
+        'gh variable delete BICEP_APPROVED_SUPERNET *' { }
+        'gh variable delete RUNNER_LABELS_*' { }
         default { throw "Unmocked invocation: $text" }
     }
     @{ ExitCode = $exitCode; Output = [string]$output }
@@ -88,6 +119,8 @@ $deploy = {
         return [pscustomobject]@{
             gitHubId = 'example-ghid'; effectiveParametersFile = $Options.ParametersFile
             runnerVnetResourceId = 'example-vnet'; runnerSubnetResourceId = 'example-subnet'
+            planManagedIdentityClientId = $planId; planManagedIdentityPrincipalId = ''
+            applyManagedIdentityClientId = ''; applyManagedIdentityPrincipalId = ''
         }
     }
     $effective = $behavior.PreviewParametersFile ?? $Options['FallbackCreateVNetParametersFile'] ?? $Options.ParametersFile
@@ -143,7 +176,7 @@ try {
     Assert-True (Read-Fixture).bootstrapRepositories 'Repository bootstrap opt-in persisted'
     Assert-True (-not ($choices -match '^subscriptionId')) 'No Azure inputs in ResolveOrg'
     $repoWrites = @((Get-Calls cli) | Where-Object Text -Like '* -X *')
-    Assert-Equal $repoWrites.Count 6 'Create, patch, three environments, and one ruleset'
+    Assert-Equal $repoWrites.Count 5 'Create, patch, two environments, and one ruleset'
     Assert-True (($repoWrites[0].Body | ConvertFrom-Json).private) 'Repo creation is private'
     Assert-Equal (($repoWrites[-1].Body | ConvertFrom-Json).conditions.ref_name.include -join '') '~DEFAULT_BRANCH' 'Ruleset targets default branch'
     Assert-True (@((Get-Calls cli) | Where-Object Text -Like 'gh auth refresh*').Count -eq 1) 'Interactive refresh offered'
@@ -152,12 +185,43 @@ try {
     $behavior.NeedsRefresh = $false
     $tests++
 
+    # Apply approvers accept EMU handles without loosening organization validation.
+    Write-Fixture @{ applyApprovers = @('approver_emu', ('a' + '_' * 62 + 'z')) }
+    $resolved = & $wizard @common -Phase ResolveOrg -NonInteractive
+    Assert-Equal $resolved.Phase 'ResolveOrg' 'Accept EMU and 64-character approver handles'
+    foreach ($invalid in 'reviewer--emu', 'reviewer_', ('a' + '_' * 63 + 'z')) {
+        Write-Fixture @{ applyApprovers = @($invalid) }
+        Assert-Throws 'Invalid GitHub username in applyApprovers.' { & $wizard @common -Phase ResolveOrg -NonInteractive }
+    }
+    Write-Fixture @{ organization = 'contoso_org' }
+    Assert-Throws 'Invalid organization.' { & $wizard @common -Phase ResolveOrg -NonInteractive }
+    $tests++
+
+    # Smoke verification restores the previous CLI subscription on success and failure.
+    Write-Fixture
+    $previousSub = '00000000-0000-0000-0000-000000000104'
+    $behavior.CurrentSubscription = $previousSub
+    foreach ($access in 'Disabled', 'Enabled') {
+        $calls.Clear()
+        $behavior.AcrAccess = $access
+        if ($access -eq 'Enabled') {
+            Assert-Throws 'Smoke dispatch requires ACR publicNetworkAccess to be Disabled.' {
+                & $wizard @common -Phase SmokeVerify -NonInteractive -PreviewOnly
+            }
+        } else { $null = & $wizard @common -Phase SmokeVerify -NonInteractive -PreviewOnly }
+        Assert-Equal ((Get-CliCalls 'az account set --subscription *').Text -join '|') "az account set --subscription $sub|az account set --subscription $previousSub" "Switch then restore subscription with ACR access $access"
+        Assert-Equal $calls[-1].Text "az account set --subscription $previousSub" 'Restore in final CLI call'
+    }
+    $behavior.Remove('CurrentSubscription')
+    $behavior.AcrAccess = 'Disabled'
+    $tests++
+
     # 3. Preview always wins over AutoApprove; compile all generated existing/fallback scope pairs.
     $calls.Clear()
     Write-Fixture @{ resourceGroupName = 'rg-coe-customrunners-dev-eus'; scope = 'sub' }
     $preview = & $wizard @common -Phase All -NonInteractive -PreviewOnly -AutoApprove -BootstrapRepositories
     Assert-Equal $preview.Mode 'PreviewOnly' 'Preview summary'
-    Assert-Equal $preview.PSObject.Properties.Name.Count 8 'Summary field count'
+    Assert-Equal $preview.PSObject.Properties.Name.Count 10 'Summary field count'
     Assert-Equal @(Get-Calls deploy).Count 1 'Only one guarded Azure preview'
     Assert-True ((Get-Calls deploy).Options.FallbackCreateVNetParametersFile -like '*.sub.bicepparam') 'Fallback matches sub scope'
     Assert-Equal (Get-Calls deploy).Options.ExistingVNetResourceGroupName $networkRg 'Explicit subnet ID supplies parent probe scope'
@@ -195,7 +259,7 @@ try {
     Assert-Equal $syncs[0].Options.NetworkSettingsId 'example-ghid' 'Sync receives Azure ID'
     Assert-True $syncs[1].Options.Apply 'Sync applies after preview'
     Assert-Equal $saved.hostedRunnerId 73 'Sync IDs persisted'
-    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *--ref main').Count 1 'Dispatch requests main'
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Match '^gh workflow run (?!.*--ref)').Count 1 'Dispatch uses the default branch'
     $calls.Clear()
     $null = & $wizard @common -Phase AzureStack -NonInteractive
     Assert-Equal (Get-Calls deploy).Options.ParametersFile $saved.effectiveParametersFile 'Replay uses pin'
@@ -292,6 +356,11 @@ try {
     $behavior.AcrAccess = 'Disabled'
     $null = & $wizard @common -Phase SmokeVerify -NonInteractive -ConfirmInvoker { $true }
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *').Count 1 'Confirmed smoke dispatch'
+    Write-Fixture @{ smokeAcrName = '' }
+    $calls.Clear()
+    $null = & $wizard @common -Phase SmokeVerify -NonInteractive -ConfirmInvoker { $true }
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'az *').Count 0 'ACR-free Day-0 smoke skips Azure CLI'
+    Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'gh workflow run *').Count 1 'ACR-free Day-0 smoke dispatches workflow'
     Assert-True ((Get-Content -LiteralPath $wizard -Raw) -notmatch 'Local Azure apply is disabled') 'Native Day-0 confirmed apply path remains wired to Deploy-GitHubRunnerStack.ps1'
     $tests++
 
@@ -395,6 +464,263 @@ try {
     $base = (Get-Calls deploy).Options.ParametersFile -replace '\.sub\.bicepparam$', '.bicepparam'
     Assert-True ((Get-Content -LiteralPath $base -Raw) -match "githubBusinessId: '1005'") 'Regenerated parameters use the new business ID'
     $tests++
+    Write-Fixture @{ scope = 'rg'; githubBusinessId = '1003'; resourceGroupName = 'rg-coe-shared-prd-eus'; gitHubId = 'example-ghid'; effectiveParametersFile = $firstFile }
+    $replay = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader { '' }
+    Assert-Equal "$((Read-Fixture).targetEnvironment)|$($replay.'Azure GitHubId Tag')" 'prd|example-ghid' 'Legacy replay keeps the handoff'
+    $calls.Clear(); $behavior.Repo = 'private'; $app = [guid]::NewGuid()
+    $approve = @{ NonInteractive = $true; AutoApprove = $true }
+    $unprotected = "*requires 'dev-apply' environment protection*"
+    Write-Fixture @{ targetEnvironment = 'dev'; githubBusinessId = '1003' }
+    Assert-Throws $unprotected { & $wizard @common @approve -Phase AzureStack -BootstrapOidc }
+    $appFixture = @{ scope = 'rg'; resourceGroupName = 'rg-runners'; bootstrapOidc = $true; existingApplyClientId = $app
+        existingSubnetResourceId = ''; existingVNetName = 'vnet-spoke'; existingVNetResourceGroupName = $networkRg
+        carveRunnerSubnetPrefix = $fixture.createRunnerSubnetPrefix }
+    Write-Fixture $appFixture
+    Assert-Throws $unprotected { & $wizard @common @approve -Phase All }
+    Assert-True (-not (Get-AppCalls create) -and -not (Get-Calls deploy)) 'No trust without protection'
+
+    $subCarve = $appFixture.Clone()
+    $subCarve.scope = 'sub'
+    $subCarve.githubBusinessId = '1003'
+    $subCarve.subscriptionId = '00000000-0000-0000-0000-000000000101'
+    $subCarve.resourceGroupName = 'rg-coe-runners-dev-eus'
+    $subCarve.existingVNetResourceGroupName = 'rg-spoke-network'
+    $subCarve.carveRunnerSubnetPrefix = '10.240.25.0/24'
+    Write-Fixture $subCarve
+    $calls.Clear()
+    $null = & $wizard @common @approve -Phase AzureStack -PreviewOnly
+    $subPreview = (Get-Calls deploy).Options
+    Assert-Equal $subPreview.Scope 'sub' 'Carve uses subscription scope'
+    Assert-True ($subPreview.ParametersFile -like '*-carve.sub.bicepparam') 'Carve selects the subscription parameter file'
+    $built = az bicep build-params --file $subPreview.ParametersFile --stdout --only-show-errors | ConvertFrom-Json
+    Assert-Equal $LASTEXITCODE 0 'Compile subscription-scope carve parameters'
+    $carve = ($built.parametersJson | ConvertFrom-Json).parameters.carveRunnerSubnet.value
+    Assert-Equal "$($carve.vnetResourceGroupName)/$($carve.vnetName)/$($carve.runnerSubnetName)|$($carve.runnerSubnetPrefix)" `
+        'rg-spoke-network/vnet-spoke/snet-runners-dev|10.240.25.0/24' 'Compiled carve targets the separate spoke'
+    $rgRoot = "/subscriptions/$($subPreview.SubscriptionId)/resourceGroups"
+    $ownedRgId = "$rgRoot/$($subPreview.ResourceGroupName)"
+    $spokeSubnetId = "$rgRoot/$($carve.vnetResourceGroupName)/providers/Microsoft.Network/virtualNetworks/$($carve.vnetName)/subnets/$($carve.runnerSubnetName)"
+    $whatIf = @{ status = 'Succeeded'; changes = @(
+        @{ resourceId = $ownedRgId; changeType = 'Create' }
+        @{ resourceId = $spokeSubnetId; changeType = 'Create'; after = @{ properties = @{ addressPrefix = $carve.runnerSubnetPrefix } } }
+    ) } | ConvertTo-Json -Depth 6
+    $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+    $guard = Join-Path $PSScriptRoot '../scripts/guard_whatif.py'
+    $guardResult = $whatIf | & $python $guard --owned-rg-id $ownedRgId --approved-supernet $subPreview.ApprovedSupernet
+    Assert-Equal $LASTEXITCODE 0 'The real what-if guard accepts the owned RG and cross-RG subnet'
+    Assert-Equal ($guardResult | ConvertFrom-Json).ok $true 'Guard reports ok'
+
+    Write-Fixture ($appFixture + @{ applyApprovers = @('release-reviewer') })
+    $calls.Clear()
+    $null = & $wizard @common @approve -Phase All -PreviewOnly
+    Assert-True (-not (Get-CliCalls '* -X *') -and @(Get-Calls deploy).Count -eq 1) 'Preview makes no writes'
+    $calls.Clear()
+    $null = & $wizard @common -NonInteractive -Phase All -ConfirmInvoker {
+        param($Title)
+        $calls.Add(@{ Kind = 'confirm'; Title = $Title })
+        $true
+    }
+    $built = az bicep build-params --file (Read-Fixture).effectiveParametersFile --stdout --only-show-errors | ConvertFrom-Json
+    Assert-Equal $LASTEXITCODE 0 'Compile carve parameters'
+    $params = ($built.parametersJson | ConvertFrom-Json).parameters
+    Assert-Equal $params.carveRunnerSubnet.value.runnerSubnetPrefix $fixture.createRunnerSubnetPrefix 'Compiled carve prefix'
+    Assert-Equal $params.workflowOidc.value.createApplyManagedIdentity $false 'Compiled Plan-only identity'
+    $preview, $apply = Get-Calls deploy
+    Assert-True (-not $preview.Options['ExistingSubnetName'] -and -not $apply.Options['ConfirmApplyEnvironmentProtected']) 'Plan-only carve'
+    $create = Get-AppCalls create
+    $confirmOidc = Get-Calls confirm | Where-Object Title -EQ 'Confirm OIDC'
+    $put = Get-CliCalls '* -X PUT */environments/dev-apply *' | Select-Object -First 1
+    Assert-True ($confirmOidc -and $put -and $create -and $calls.IndexOf($apply) -lt $calls.IndexOf($confirmOidc) -and
+        $calls.IndexOf($confirmOidc) -lt $calls.IndexOf($put) -and $calls.IndexOf($put) -lt $calls.IndexOf($create)) 'Protect after OIDC confirmation and before App trust'
+    Assert-Equal ($put.Body | ConvertFrom-Json).reviewers[0].id 42 'Numeric reviewer ID'
+    $created = $create.Body | ConvertFrom-Json
+    Assert-Equal $created.subject 'repo:contoso-org/runner-check:environment:dev-apply' 'Federate exact Apply subject'
+    foreach ($name in 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'BICEP_APPROVED_SUPERNET') {
+        Assert-Equal (((Get-CliCalls "gh variable set $name *").Text -replace '^.*--env ') -join ',') 'dev,dev-apply' "$name scope"
+    }
+    $devFixture = Read-Fixture
+    $devFixture.selectedWorkflows = @($devFixture.selectedWorkflows) + @('contoso-org/runner-check/.github/workflows/bicep-cd.yml@refs/heads/main')
+    Write-Fixture $devFixture
+    $calls.Clear(); $null = & $wizard @common @approve -Phase GitHubSync
+    $labels = Get-CliCalls 'gh variable set RUNNER_LABELS*'
+    Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS_DEV --repo github.com/contoso-org/runner-check|["private-linux"]' 'Repository DEV runner labels only'
+    $tests++
+
+    # Recorded trust blocks a tier edit, including on a legacy handoff and in preview.
+    $legacy = Read-Fixture
+    foreach ($key in 'oidcTrustRecorded', 'oidcApplyClientId', 'oidcApplySubjects') { $null = $legacy.Remove($key) }
+    Write-Fixture $legacy
+    $calls.Clear()
+    Assert-Throws 'Refusing to change targetEnvironment while Plan/Apply identities are recorded*' {
+        & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+            param($Label)
+            if ($Label -like 'targetEnvironment *') { 'uat' } else { '' }
+        }
+    }
+    Assert-Equal $calls.Count 0 'Tier change stops before CLI, preview, or sync'
+    Assert-Equal (Read-Fixture).targetEnvironment 'dev' 'Rejected tier edit is not saved'
+    $tests++
+
+    # An organization edit clears the Azure handoff but retains ownership for pruning on the same App.
+    $created | Add-Member -NotePropertyName id -NotePropertyValue 'd42b9930-309c-4a14-9e03-a4de7098d70a'
+    $behavior.AppCredentials = ConvertTo-Json -InputObject @($created,
+        @{ name = 'manual-trust'; subject = $created.subject; issuer = $created.issuer })
+    $null = & $wizard @common -Phase All -PreviewOnly -PromptReader {
+        param($Label)
+        if ($Label -like 'organization *') { 'contoso-next' }
+        elseif ($Label -like 'selectedWorkflows *') { 'contoso-next/runner-check/.github/workflows/smoke.yml@refs/heads/main' }
+        else { '' }
+    }
+    $edited = Read-Fixture
+    Assert-Equal "$($edited.organization)|$($edited.targetEnvironment)|$($edited.effectiveParametersFile)|$($edited.applyManagedIdentityClientId)" 'contoso-next|dev||' 'Save the new organization and drop the stale handoff'
+    Assert-True $edited.oidcTrustRecorded 'OIDC trust remains recorded after clearing the handoff'
+    Assert-Equal "$($edited.oidcApplyClientId)|$($edited.oidcApplySubjects -join ',')" "$app|$($created.subject)" 'Legacy ownership is carried forward before saving the edit'
+    Assert-True (-not (Get-AppCalls delete) -and -not (Get-AppCalls create)) 'Preview leaves credentials alone'
+    $edited.bootstrapOidc = $false
+    Write-Fixture $edited
+    Assert-Throws 'Refusing to disable bootstrapOidc*' { & $wizard @common -Phase AzureStack -NonInteractive }
+    $edited.bootstrapOidc = $true
+    Write-Fixture $edited
+    $calls.Clear(); $null = & $wizard @common @approve -Phase All
+    $deletes = @(Get-AppCalls delete)
+    Assert-Equal $deletes.Count 1 'Delete only the owned dev-apply credential'
+    Assert-True ($deletes[0].Text.EndsWith(" --id $app --federated-credential-id $($created.id)")) 'Delete the old credential by GUID from the same App'
+    $rotated = (Get-AppCalls create).Body | ConvertFrom-Json
+    $newOrgSubject = 'repo:contoso-next/runner-check:environment:dev-apply'
+    Assert-Equal $rotated.subject $newOrgSubject 'Create the new organization subject on the same tier'
+    $rotatedInputs = Read-Fixture
+    Assert-True ($rotatedInputs.oidcApplySubjects -is [array]) 'A single owned subject stays a JSON array'
+    Assert-Equal ($rotatedInputs.oidcApplySubjects -join ',') $rotated.subject 'Record the new subject'
+    Assert-Equal "$($rotatedInputs.organization)|$($rotatedInputs.existingApplyClientId)" "contoso-next|$app" 'Persist the organization edit on the same App'
+    $tests++
+
+    # A different App requires manual revocation; even matching old subjects on the new App are not ours to delete.
+    $appSwitch = Read-Fixture
+    $appSwitch.effectiveParametersFile = ''
+    $newApp = '00000000-0000-0000-0000-000000000105'
+    $appSwitch.existingApplyClientId = $newApp
+    $appSwitch.selectedRepositories = @('runner-next')
+    $behavior.AppCredentials = ConvertTo-Json -InputObject @(
+        @{ name = "gh-$(Get-ShortHash $newOrgSubject 24)"; subject = $newOrgSubject; issuer = $created.issuer })
+    Write-Fixture $appSwitch
+    $calls.Clear()
+    $null = & $wizard @common @approve -Phase GitHubSync -WarningVariable appWarnings 3>$null
+    Assert-Equal (@($appWarnings) -join '|') "Apply OIDC identity changed from '$app'; revoke federated credentials on the previous Apply identity manually." 'Warn once on App switch'
+    Assert-True (-not (Get-AppCalls delete) -and -not (Get-AppCalls | Where-Object Text -Like "* --id $app *")) 'Do not delete or operate on previous App trust'
+    Assert-Equal (Read-Fixture).oidcApplyClientId $newApp 'Record the new App'
+    $tests++
+
+    $removedSubject = 'repo:contoso-org/removed:environment:uat-apply'
+    $ownedName = "gh-$(Get-ShortHash $removedSubject 24)"
+    $behavior.AppCredentials = ConvertTo-Json (@($created,
+        @{ name = $ownedName; subject = $removedSubject; issuer = $created.issuer },
+        @{ name = 'gh-stale'; subject = 'repo:contoso-org/unowned:environment:uat-apply'; issuer = $created.issuer }) + @(1..17 | ForEach-Object { @{ name = "other-$_" } }))
+    $oidc = @{ bootstrapOidc = $true; gitHubId = 'example-ghid'; planManagedIdentityClientId = $planId; tenantId = $tenant }
+    $appFixture = $oidc + @{
+        targetEnvironment = 'uat'; existingApplyClientId = "$app"; oidcRepositories = @('removed', 'unowned'); runnerName = 'private-linux-uat'
+        selectedWorkflows = @('contoso-org/runner-check/.github/workflows/bicep-cd.yml@refs/heads/trunk')
+    }
+    Write-Fixture $appFixture; $approve.Phase = 'GitHubSync'
+    $reviewed = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","id":42}]}]}'
+    foreach ($policy in 'custom_branch_policies', 'protected_branches') {
+        $behavior.Environment = $reviewed -replace '}$', ",`"deployment_branch_policy`":{`"${policy}`":true}}"
+        Assert-Throws "*requires 'uat-apply' environment protection*" { & $wizard @common @approve }
+    }
+    Assert-True (Get-CliCalls 'gh api */branches/trunk/protection') 'Probe default-branch protection'
+    Write-Fixture ($appFixture + @{ applyApprovers = @('release-reviewer') })
+    $calls.Clear(); $null = & $wizard @common @approve
+    $selectSub = Get-CliCalls "az account set --subscription $sub"; $firstAppCall = @(Get-AppCalls)[0]
+    Assert-True ($selectSub -and $calls.IndexOf($selectSub) -lt $calls.IndexOf($firstAppCall)) 'Select subscription before App calls'
+    $policy = ((Get-CliCalls '* -X PUT */environments/uat-apply *').Body | ConvertFrom-Json).deployment_branch_policy
+    $branch = Get-CliCalls '* -X POST */environments/uat-apply/deployment-branch-policies *'
+    Assert-True ($policy.protected_branches -eq $false -and $policy.custom_branch_policies -and ($branch.Body | ConvertFrom-Json).name -ceq 'trunk') 'UAT pins the default branch'
+    $release = Get-CliCalls 'gh variable set RELEASE_BRANCH *'
+    Assert-Equal "$($release.Text)|$($release.Body)" 'gh variable set RELEASE_BRANCH --repo github.com/contoso-org/runner-check|trunk' 'Seed missing release branch from the default'
+    $labels = Get-CliCalls 'gh variable set RUNNER_LABELS*'
+    Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS_UAT --repo github.com/contoso-org/runner-check|["private-linux-uat"]' 'UAT onboarding leaves DEV and shared runner labels alone'
+    $deletes = @(Get-AppCalls delete)
+    Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like "* $ownedName" -and
+        $calls.IndexOf($deletes[0]) -lt $calls.IndexOf((Get-AppCalls create))) 'Delete owned trust before rotation at capacity'
+    Assert-Equal ((Read-Fixture).oidcRepositories -join ',') 'runner-check' 'Persist ownership after OIDC sync'
+    $tests++
+
+    $behavior.ReleaseBranch = 'release'
+    $uatFixture = $oidc + @{
+        targetEnvironment = 'uat'; applyManagedIdentityClientId = "$app"; approvedSupernet = ''; runnerName = 'private-linux-uat'
+        selectedWorkflows = @('contoso-org/runner-check/.github/workflows/smoke.yml@refs/heads/trunk')
+    }
+    $behavior.HasSupernet = $true
+    Write-Fixture ($uatFixture + @{ applyApprovers = @('release-reviewer') })
+    $calls.Clear(); $null = & $wizard @common @approve
+    $branch = Get-CliCalls '* -X POST */environments/uat-apply/deployment-branch-policies *'
+    Assert-Equal ($branch.Body | ConvertFrom-Json).name 'release' 'UAT pins the explicit release branch'
+    Assert-True (-not (Get-CliCalls 'gh variable set RELEASE_BRANCH *')) 'Preserve the existing release branch variable'
+    $deletes = @(Get-CliCalls 'gh variable delete BICEP_APPROVED_SUPERNET *')
+    Assert-Equal (($deletes.Text -replace '^.*--env ') -join ',') 'uat,uat-apply' 'Clear stale supernet from both environments'
+    Assert-True (-not (Get-CliCalls 'gh variable set BICEP_APPROVED_SUPERNET *')) 'Never set a cleared supernet'
+    Assert-True (-not (Get-CliCalls 'gh variable set RUNNER_LABELS_*')) 'Smoke-only allowlist does not set tier runner labels'
+    Assert-True (-not (Get-CliCalls 'gh variable delete RUNNER_LABELS_*')) 'Missing tier runner labels require no delete'
+    $null = $behavior.Remove('HasSupernet')
+    $behavior.Environment = $reviewed -replace '}$', ',"deployment_branch_policy":{"custom_branch_policies":true}}'
+    $behavior.BranchPolicyPages = '[{"branch_policies":[{"name":"release","type":"branch"}]}]'
+    $behavior.HasTierRunnerLabels = $true
+    Write-Fixture $uatFixture
+    $calls.Clear(); $null = & $wizard @common @approve
+    Assert-True (Get-CliCalls 'gh variable set AZURE_CD_CLIENT_ID *--env uat-apply') 'Existing UAT release branch policy passes preflight'
+    Assert-True (-not (Get-CliCalls 'gh variable set RELEASE_BRANCH *')) 'Do not overwrite the release branch on replay'
+    Assert-True (-not (Get-CliCalls 'gh variable delete BICEP_APPROVED_SUPERNET *')) 'Missing supernet variables require no deletes'
+    Assert-True (-not (Get-CliCalls 'gh variable set RUNNER_LABELS_*')) 'Smoke-only allowlist does not overwrite stale tier runner labels'
+    Assert-Equal ((Get-CliCalls 'gh variable delete RUNNER_LABELS_*').Text -join ',') 'gh variable delete RUNNER_LABELS_UAT --repo github.com/contoso-org/runner-check' 'Delete only the stale UAT runner labels'
+    $null = $behavior.Remove('HasTierRunnerLabels')
+    $null = $behavior.Remove('BranchPolicyPages'); $null = $behavior.Remove('ReleaseBranch')
+    $tests++
+
+    $behavior.Environment = '{}'
+    Write-Fixture ($oidc + @{ targetEnvironment = 'dev'; applyManagedIdentityClientId = "$app" })
+    $calls.Clear()
+    Assert-Throws $unprotected { & $wizard @common @approve }
+    Assert-True (-not (Get-CliCalls 'gh variable set AZURE_CD_CLIENT_ID *')) 'No Apply ID without protection'
+    $behavior.Environment = $reviewed
+    $null = & $wizard @common @approve
+    Assert-Equal @(Get-CliCalls 'az *').Count 0 'Standalone UAMI sync skips Azure CLI'
+    Assert-True (Get-CliCalls 'gh variable set AZURE_CD_CLIENT_ID *--env dev-apply') 'Reviewers allow UAMI sync'
+    Write-Fixture @{ bootstrapOidc = $true; githubBusinessId = '1003'; targetEnvironment = 'dev' }
+    $approve.Phase = 'AzureStack'; $null = & $wizard @common @approve
+    $preview, $apply = Get-Calls deploy
+    Assert-True (-not $preview.Options['ConfirmApplyEnvironmentProtected'] -and $apply.Options['ConfirmApplyEnvironmentProtected']) 'Confirm only UAMI apply'
+    $tests++
+
+    Write-Fixture @{ bootstrapOidc = $true; githubBusinessId = '1003'; targetEnvironment = 'dev'
+        applyManagedIdentityClientId = "$app"; applyApprovers = @('release-reviewer'); existingApplyClientId = $newApp }
+    $behavior.AppCredentials = '[]'
+    $calls.Clear()
+    $behavior.Repo = 'public'
+    Assert-Throws '*exact GitHub name of a private repository*' { & $wizard @common @approve }
+    $behavior.Repo = 'private'; $behavior.RepoFullName = 'Contoso-Org/runner-check'
+    Assert-Throws '*exact GitHub name of a private repository*' { & $wizard @common @approve }
+    Assert-True (-not (Get-Calls deploy)) 'Standalone AzureStack still rejects public and noncanonical repositories before deployment'
+    $null = $behavior.Remove('RepoFullName')
+    $calls.Clear()
+    $stackResult = & $wizard @common @approve -WarningVariable stackWarnings 3>$null
+    Assert-Equal $stackResult.Mode 'Applied' 'Standalone AzureStack succeeds with an existing Apply App and approvers'
+    Assert-True (-not (Get-AppCalls)) 'Standalone AzureStack skips all Apply App credential calls'
+    Assert-True (-not (Get-CliCalls 'gh api * users/*') -and -not (Get-CliCalls 'gh api */environments/dev-apply*')) 'Standalone AzureStack skips reviewer lookup and Apply environment reads and writes'
+    Assert-True (Get-CliCalls 'gh api * repos/contoso-org/runner-check') 'Standalone AzureStack verifies the repository for Plan trust'
+    Assert-Equal (@($stackWarnings) -join '|') "Apply OIDC identity changed from '$app'; revoke federated credentials on the previous Apply identity manually." 'Warn on UAMI-to-App switch during AzureStack'
+    Assert-True (Read-Fixture).oidcTrustRecorded 'Stage 3 records OIDC trust before GitHub sync'
+    $tests++
+
+    # Without recorded trust, an interactive preview can save a corrected tier.
+    Write-Fixture @{ bootstrapOidc = $true; githubBusinessId = '1003'; targetEnvironment = 'dev'; existingApplyClientId = "$app" }
+    $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader { '' }
+    Assert-True (-not (Read-Fixture).oidcTrustRecorded) 'A preview does not record OIDC trust'
+    $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+        param($Label)
+        if ($Label -like 'targetEnvironment *') { 'uat' } else { '' }
+    }
+    $edited = Read-Fixture
+    Assert-Equal "$($edited.targetEnvironment)|$($edited.effectiveParametersFile)|$($edited.planManagedIdentityClientId)" 'uat||' 'Untrusted preview can persist a tier edit without recording a handoff'
+    $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport
     $env:SYNC_GH_RUNNER_IMPORT_ONLY = $oldSyncImport
@@ -405,4 +731,4 @@ try {
     if (Test-Path -LiteralPath $alternateInputs) { Remove-Item -LiteralPath $alternateInputs }
     Get-ChildItem -LiteralPath $configs -Filter "bootstrap-$stack-*.bicepparam" | Remove-Item
 }
-Write-Output "All $tests Start-RunnerBootstrap.ps1 cases passed (4 Bicep parameter compiles)."
+Write-Output "All $tests Start-RunnerBootstrap.ps1 cases passed (6 Bicep parameter compiles)."

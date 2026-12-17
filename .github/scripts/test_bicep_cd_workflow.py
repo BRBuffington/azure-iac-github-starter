@@ -130,6 +130,19 @@ class BicepCdContract(unittest.TestCase):
         self.assertEqual(self.apply_job["steps"][0]["with"]["ref"], "${{ needs.preview.outputs.reviewed_sha }}")
         self.assertEqual(self.preview["steps"][0]["with"]["ref"], "${{ github.sha }}")
 
+    def test_runs_on_uses_repository_labels_for_the_requested_tier(self):
+        routes = []
+        for tier in ("prd", "uat", "dev"):
+            var = f"vars.RUNNER_LABELS_{tier.upper()}"
+            routes.append(f"inputs.environment == '{tier}' && {var} && fromJSON({var})")
+        routes += ["vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS)", "'ubuntu-latest'"]
+        for job in ("preview", "apply"):
+            with self.subTest(job=job):
+                self.assertEqual(
+                    " ".join(self.jobs[job]["runs-on"].split()),
+                    "${{ " + " || ".join(routes) + " }}",
+                )
+
     def test_oidc_identities_are_separated_by_environment(self):
         for job, tier, client_var, level in (
             (self.preview, "", "CI", "ProviderNoRbac"),

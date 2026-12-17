@@ -59,11 +59,15 @@ $cli = {
     param($Tool, $Arguments, $Body)
     $text = "$Tool $($Arguments -join ' ')"
     $calls.Add(@{ Kind = 'cli'; Text = $text; Body = $Body })
+    if ($text -like 'gh variable set *') {
+        Assert-True ($Arguments[3] -ceq '--body' -and $Arguments[4] -and -not $Body) 'Variable writes use --body without stdin'
+    }
     $exitCode = 0
     $output = switch -Wildcard ($text) {
         'az version *' { "{`"azure-cli`":`"$($behavior.Version)`"}" }
         'az account show --query tenantId *' { $tenant; break }
         'az account show --query id *' { $behavior['CurrentSubscription']; break }
+        'az account show --query user.name *' { 'deployer@example.org'; break }
         'az account show *' { if ($behavior.NeedsLogin) { $exitCode = 1 } }
         'az account set *' { }
         'az login *' { }
@@ -123,7 +127,11 @@ $deploy = {
             applyManagedIdentityClientId = ''; applyManagedIdentityPrincipalId = ''
         }
     }
-    $effective = $behavior.PreviewParametersFile ?? $Options['FallbackCreateVNetParametersFile'] ?? $Options.ParametersFile
+    $effective = $behavior.PreviewParametersFile ?? $(switch ($behavior['NetworkSelection']) {
+        'existing' { $Options.ParametersFile }
+        'vnet' { $Options['FallbackCreateVNetParametersFile'] ?? $Options.ParametersFile }
+        default { $Options['FallbackCarveSubnetParametersFile'] ?? $Options['FallbackCreateVNetParametersFile'] ?? $Options.ParametersFile }
+    })
     [pscustomobject]@{ effectiveParametersFile = $effective; whatIfGuarded = $behavior.Guarded }
 }
 $sync = {
@@ -483,18 +491,25 @@ try {
     $subCarve.scope = 'sub'
     $subCarve.githubBusinessId = '1003'
     $subCarve.subscriptionId = '00000000-0000-0000-0000-000000000101'
-    $subCarve.resourceGroupName = 'rg-coe-runners-dev-eus'
+    $subCarve.resourceGroupName = 'az-eastus-dev-example-network-rg'
     $subCarve.existingVNetResourceGroupName = 'rg-spoke-network'
     $subCarve.carveRunnerSubnetPrefix = '10.240.25.0/24'
+    $subCarve.departmentName = 'Platform\Build''s ${literal}'
+    $subCarve.costCenter = 'example-ops'
     Write-Fixture $subCarve
     $calls.Clear()
     $null = & $wizard @common @approve -Phase AzureStack -PreviewOnly
     $subPreview = (Get-Calls deploy).Options
     Assert-Equal $subPreview.Scope 'sub' 'Carve uses subscription scope'
-    Assert-True ($subPreview.ParametersFile -like '*-carve.sub.bicepparam') 'Carve selects the subscription parameter file'
-    $built = az bicep build-params --file $subPreview.ParametersFile --stdout --only-show-errors | ConvertFrom-Json
+    Assert-True ($subPreview.FallbackCarveSubnetParametersFile -like '*-carve.sub.bicepparam') 'Carve fallback uses the subscription parameter file'
+    $built = az bicep build-params --file $subPreview.FallbackCarveSubnetParametersFile --stdout --only-show-errors | ConvertFrom-Json
     Assert-Equal $LASTEXITCODE 0 'Compile subscription-scope carve parameters'
-    $carve = ($built.parametersJson | ConvertFrom-Json).parameters.carveRunnerSubnet.value
+    $params = ($built.parametersJson | ConvertFrom-Json).parameters
+    $carve = $params.carveRunnerSubnet.value
+    $tags = $params.governanceTags.value
+    Assert-Equal $params.resourceGroupName.value $subCarve.resourceGroupName 'Compile exact custom subscription RG'
+    Assert-Equal $tags.'Department Name' $subCarve.departmentName 'Bicep preserves quoted and escaped tag values'
+    Assert-Equal "$($tags.CostCenter)|$($tags.Owner)|$($tags.DeployedByRepo)" 'example-ops|deployer@example.org|contoso-org/runner-check' 'Compile governance tags'
     Assert-Equal "$($carve.vnetResourceGroupName)/$($carve.vnetName)/$($carve.runnerSubnetName)|$($carve.runnerSubnetPrefix)" `
         'rg-spoke-network/vnet-spoke/snet-runners-dev|10.240.25.0/24' 'Compiled carve targets the separate spoke'
     $rgRoot = "/subscriptions/$($subPreview.SubscriptionId)/resourceGroups"
@@ -526,7 +541,7 @@ try {
     Assert-Equal $params.carveRunnerSubnet.value.runnerSubnetPrefix $fixture.createRunnerSubnetPrefix 'Compiled carve prefix'
     Assert-Equal $params.workflowOidc.value.createApplyManagedIdentity $false 'Compiled Plan-only identity'
     $preview, $apply = Get-Calls deploy
-    Assert-True (-not $preview.Options['ExistingSubnetName'] -and -not $apply.Options['ConfirmApplyEnvironmentProtected']) 'Plan-only carve'
+    Assert-True ($preview.Options['ExistingSubnetName'] -and -not $apply.Options['ExistingSubnetName'] -and -not $apply.Options['ConfirmApplyEnvironmentProtected']) 'Plan-only carve drops the subnet probe on apply'
     $create = Get-AppCalls create
     $confirmOidc = Get-Calls confirm | Where-Object Title -EQ 'Confirm OIDC'
     $put = Get-CliCalls '* -X PUT */environments/dev-apply *' | Select-Object -First 1
@@ -543,7 +558,7 @@ try {
     Write-Fixture $devFixture
     $calls.Clear(); $null = & $wizard @common @approve -Phase GitHubSync
     $labels = Get-CliCalls 'gh variable set RUNNER_LABELS*'
-    Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS_DEV --repo github.com/contoso-org/runner-check|["private-linux"]' 'Repository DEV runner labels only'
+    Assert-Equal $labels.Text 'gh variable set RUNNER_LABELS_DEV --body ["private-linux"] --repo github.com/contoso-org/runner-check' 'DEV runner labels'
     $tests++
 
     # Recorded trust blocks a tier edit, including on a legacy handoff and in preview.
@@ -635,9 +650,9 @@ try {
     $branch = Get-CliCalls '* -X POST */environments/uat-apply/deployment-branch-policies *'
     Assert-True ($policy.protected_branches -eq $false -and $policy.custom_branch_policies -and ($branch.Body | ConvertFrom-Json).name -ceq 'trunk') 'UAT pins the default branch'
     $release = Get-CliCalls 'gh variable set RELEASE_BRANCH *'
-    Assert-Equal "$($release.Text)|$($release.Body)" 'gh variable set RELEASE_BRANCH --repo github.com/contoso-org/runner-check|trunk' 'Seed missing release branch from the default'
+    Assert-Equal $release.Text 'gh variable set RELEASE_BRANCH --body trunk --repo github.com/contoso-org/runner-check' 'Seed release branch'
     $labels = Get-CliCalls 'gh variable set RUNNER_LABELS*'
-    Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS_UAT --repo github.com/contoso-org/runner-check|["private-linux-uat"]' 'UAT onboarding leaves DEV and shared runner labels alone'
+    Assert-Equal $labels.Text 'gh variable set RUNNER_LABELS_UAT --body ["private-linux-uat"] --repo github.com/contoso-org/runner-check' 'UAT runner labels'
     $deletes = @(Get-AppCalls delete)
     Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like "* $ownedName" -and
         $calls.IndexOf($deletes[0]) -lt $calls.IndexOf((Get-AppCalls create))) 'Delete owned trust before rotation at capacity'
@@ -720,6 +735,31 @@ try {
     }
     $edited = Read-Fixture
     Assert-Equal "$($edited.targetEnvironment)|$($edited.effectiveParametersFile)|$($edited.planManagedIdentityClientId)" 'uat||' 'Untrusted preview can persist a tier edit without recording a handoff'
+    $tests++
+
+    # Day 0 can select either fallback; a Day-2 OIDC repo edit cannot detach it.
+    $hubSub = [guid]::NewGuid().ToString()
+    foreach ($mode in 'existing', 'carve', 'vnet') {
+        Write-Fixture @{ githubBusinessId = '1003'; carveRunnerSubnetPrefix = '10.240.25.0/24'; bootstrapOidc = $true
+            existingApplyClientId = $app; hubSubscriptionId = $hubSub }
+        $behavior.NetworkSelection = $mode
+        $calls.Clear(); $null = & $wizard @common @approve
+        $record = Read-Fixture
+        Assert-Equal $record.networkModeSelected $mode 'Persist the selected mode'
+        if ($mode -eq 'existing') { continue }
+        if ($mode -eq 'carve') { $record.Remove('networkModeSelected'); $record.runnerVnetResourceId = '' }
+        $record.selectedRepositories = @('runner-next')
+        Write-Fixture $record
+        $behavior.NetworkSelection = 'existing'
+        $calls.Clear(); $null = & $wizard @common @approve
+        $options = (Get-Calls deploy)[0].Options
+        Assert-True ($options.ParametersFile -like "*-$mode.sub.bicepparam" -and $options.ParametersFile -ne $record.effectiveParametersFile) "Regenerate $mode"
+        Assert-True (-not $options['ExistingSubnetName']) 'Do not re-probe the stack-owned subnet'
+    }
+    foreach ($probe in 'firewall policy rule-collection-group list', 'private-dns link vnet list') {
+        Assert-True (Get-CliCalls "az network $probe *--subscription $hubSub") "Use hub subscription for $probe"
+    }
+    Assert-Equal (Read-Fixture).createdBy 'deployer@example.org' 'Apply records the original creator'
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport

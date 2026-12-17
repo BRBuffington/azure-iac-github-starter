@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $ResourceGroupName,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $StackName,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $ParametersFile,
+    [string] $FallbackCarveSubnetParametersFile = '',
     [string] $FallbackCreateVNetParametersFile = '', [switch] $AllowOwnedVNet,
     [ValidateSet('rg', 'sub')][string] $Scope = 'rg',
     [ValidateSet('apnHosted', 'acaJob')][string] $RunnerMode = 'apnHosted',
@@ -79,11 +80,12 @@ function Remove-StaleWorkflowCredentials($Outputs, $Oidc, [string] $TargetEnv) {
 if (-not (Test-Path -LiteralPath $ParametersFile -PathType Leaf)) { throw "ParametersFile '$ParametersFile' does not exist." }
 if ($Apply -and [string]::IsNullOrWhiteSpace($DenySettingsMode)) { throw '-DenySettingsMode is required with -Apply.' }
 if ($ExistingSubnetName -and -not $ExistingVNetName) { throw '-ExistingVNetName is required with -ExistingSubnetName.' }
-if ($FallbackCreateVNetParametersFile) {
-    if (-not $ExistingVNetName) { throw '-ExistingVNetName is required with -FallbackCreateVNetParametersFile.' }
-    if (-not (Test-Path -LiteralPath $FallbackCreateVNetParametersFile -PathType Leaf)) {
-        throw "FallbackCreateVNetParametersFile '$FallbackCreateVNetParametersFile' does not exist."
-    }
+if ($FallbackCarveSubnetParametersFile -and -not $ExistingSubnetName) { throw '-ExistingSubnetName is required with -FallbackCarveSubnetParametersFile.' }
+foreach ($name in 'FallbackCarveSubnetParametersFile', 'FallbackCreateVNetParametersFile') {
+    $file = $PSBoundParameters[$name]
+    if (-not $file) { continue }
+    if (-not $ExistingVNetName) { throw "-ExistingVNetName is required with -$name." }
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "$name '$file' does not exist." }
 }
 
 $effectiveParametersFile = $ParametersFile
@@ -92,14 +94,20 @@ Invoke-AzureCli account set --subscription $SubscriptionId
 $networkRg = if ($ExistingVNetResourceGroupName) { $ExistingVNetResourceGroupName } else { $ResourceGroupName }
 $vnetArgs = @('vnet', 'show', '--resource-group', $networkRg, '--name', $ExistingVNetName)
 $subnetArgs = @('vnet', 'subnet', 'show', '--resource-group', $networkRg, '--vnet-name', $ExistingVNetName, '--name', $ExistingSubnetName)
-if ($FallbackCreateVNetParametersFile) {
-    $usingFallback = -not (Find-ExistingNetworkId $vnetArgs) -or ($ExistingSubnetName -and -not (Find-ExistingNetworkId $subnetArgs))
-    if ($usingFallback) {
+if ($FallbackCarveSubnetParametersFile -or $FallbackCreateVNetParametersFile) {
+    $vnetId = Find-ExistingNetworkId $vnetArgs
+    $subnetResolved = $vnetId -and (-not $ExistingSubnetName -or [bool](Find-ExistingNetworkId $subnetArgs))
+    if ($vnetId -and -not $subnetResolved -and $FallbackCarveSubnetParametersFile) {
+        $effectiveParametersFile = $FallbackCarveSubnetParametersFile
+        $AllowOwnedVNet = $false
+    } elseif (-not $subnetResolved) {
+        if (-not $FallbackCreateVNetParametersFile) { throw 'Existing VNet did not resolve.' }
         if ($Scope -eq 'rg' -and [string](Invoke-AzureCli group exists --subscription $SubscriptionId --name $ResourceGroupName --output tsv) -ne 'true') {
             throw "Runner resource group '$ResourceGroupName' does not exist. Use -Scope sub with a subscription-scoped fallback parameter file."
         }
         $effectiveParametersFile = $FallbackCreateVNetParametersFile
         $AllowOwnedVNet = $true
+        $usingFallback = $true
     }
 }
 else {

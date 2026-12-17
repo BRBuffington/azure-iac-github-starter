@@ -47,7 +47,7 @@ For GitHub-hosted Azure Private Networking (`apnHosted`), start the interactive 
 
 Choose `All` or run the `ResolveOrg`, `AzureStack`, `GitHubSync`, and `SmokeVerify` phases separately when different admins own them. The wizard saves non-secret inputs and verified IDs in ignored `configs/runner-bootstrap.inputs.json` and prints a replay command; add `-PreviewOnly` (and `-NonInteractive` in automation) for dry-run validation. It uses `GH_TOKEN`, `GITHUB_TOKEN`, or the GitHub CLI credential in memory. Do not put credentials in the JSON file.
 
-The wizard renders ignored `configs/bootstrap-*.bicepparam` files for both scopes and runs a guarded Azure `what-if` before prompting for confirmation. For subscription scope, use `rg-<prefix>-<workload>-<dev|uat|prd>-<region>`; use `rg` for a pre-created resource group. Supply an existing subnet ID (or VNet and subnet names) and/or approved CIDRs for a dedicated VNet fallback.
+The wizard renders ignored `configs/bootstrap-*.bicepparam` files and guards `what-if`. At `-Scope sub`, `resourceGroupName` can be a non-CAF name. Network order: existing subnet → `carveRunnerSubnet` → `createRunnerVnet` when configured. Set `hubSubscriptionId` for cross-subscription firewall/DNS probes. Governance prompts collect department, cost center, owner, and data classification.
 
 Confirming the Day-0 prompt (or passing `-AutoApprove` without `-PreviewOnly`) invokes [`scripts/Deploy-GitHubRunnerStack.ps1`](scripts/Deploy-GitHubRunnerStack.ps1) with `-Apply -DenySettingsMode denyDelete`, records `tags.GitHubId`, `effectiveParametersFile`, and network outputs in `configs/runner-bootstrap.inputs.json` to pin later replays, and hands `gitHubId` directly to Stage 4 (`Sync-GitHubPrivateRunner.ps1`).
 

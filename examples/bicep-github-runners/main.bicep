@@ -30,8 +30,13 @@ param budgetContactEmails string[] = []
 @minValue(1)
 param monthlyBudgetAmount int = 1000
 param budgetStartDate string = '${utcNow('yyyy-MM')}-01T00:00:00Z'
+@description('Optional explicit Resource Group name override; defaults to rg-<org>-<workload>-<env>-<region>.')
+param resourceGroupName string = ''
 var regionShort = resolveRegionShort(location, locationShortOverride)
-var rgName = cafResourceName('rg', orgPrefix, workloadName, environmentName, regionShort)
+var customRgName = trim(resourceGroupName)
+var rgName = empty(customRgName)
+  ? cafResourceName('rg', orgPrefix, workloadName, environmentName, regionShort)
+  : customRgName
 var budgetName = 'budget-${rgName}'
 resource runnerRg 'Microsoft.Resources/resourceGroups@2025-04-01' = {
   name: rgName

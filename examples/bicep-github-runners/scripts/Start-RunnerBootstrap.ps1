@@ -87,7 +87,10 @@ function Assert-Inputs {
     }
     foreach ($name in 'existingVNetResourceGroupName', 'hubFirewallResourceGroup', 'privateDnsResourceGroup') { $patterns[$name] = $patterns.resourceGroupName }
     foreach ($name in 'existingVNetName', 'existingSubnetName', 'hubFirewallPolicyName', 'privateDnsZoneName') { $patterns[$name] = '^[a-z0-9_][a-z0-9_.-]*$' }
-    foreach ($name in @('tenantId', 'oidcApplyClientId') + $oidcIdentityFields) { $patterns[$name] = "^$guidPattern$" }
+    foreach ($name in @('tenantId', 'oidcApplyClientId', 'hubSubscriptionId') + $oidcIdentityFields) { $patterns[$name] = "^$guidPattern$" }
+    foreach ($name in $governanceFields + 'createdBy') { $patterns[$name] = $governancePattern }
+    $patterns.networkModeSelected = '^(existing|carve|vnet)$'; $patterns.dateCreated = '\A\d{4}-\d{2}-\d{2}\z'
+    if ($azure) { Assert-Required departmentName, costCenter, applicationName, dataClassification }
     foreach ($name in $patterns.Keys) {
         if ($cfg[$name] -and $cfg[$name] -notmatch $patterns[$name]) { throw "Invalid $name." }
     }
@@ -119,8 +122,15 @@ function Assert-Inputs {
 }
 
 function Get-BootstrapTarget {
-    $keys = 'subscriptionId', 'resourceGroupName', 'stackName', 'location', 'scope', 'githubBusinessId', 'targetEnvironment'
-    if ($cfg.bootstrapOidc) { return ($cfg[$keys] + $cfg.organization + $cfg.existingApplyClientId + @($cfg.selectedRepositories | Sort-Object)) -join '|' }; $cfg[$keys] -join '|'
+    $keys = @('subscriptionId', 'resourceGroupName', 'stackName', 'location', 'scope', 'githubBusinessId', 'targetEnvironment') + $governanceFields
+    $target = $cfg[$keys] + $cfg.organization + @($cfg.selectedRepositories | Select-Object -First 1)
+    if ($cfg.bootstrapOidc) { $target += @($cfg.existingApplyClientId) + @($cfg.selectedRepositories | Sort-Object) }
+    ConvertTo-Json -InputObject $target -Compress
+}
+function Get-NetworkTarget {
+    $keys = 'subscriptionId', 'resourceGroupName', 'location', 'scope', 'existingSubnetResourceId', 'existingVNetResourceGroupName',
+        'existingVNetName', 'existingSubnetName', 'carveRunnerSubnetPrefix', 'createVNetAddressPrefix', 'createRunnerSubnetPrefix'
+    Get-ShortHash ($cfg[$keys] -join '|') 32
 }
 function Clear-AzureHandoff {
     foreach ($name in @('gitHubId', 'effectiveParametersFile') + $oidcIdentityFields) { $cfg[$name] = '' }
@@ -139,22 +149,36 @@ function Get-WorkflowOidcBlock {
     $create = (-not $cfg.existingApplyClientId).ToString().ToLowerInvariant()
     "param workflowOidc = { githubOrganization: '$($cfg.organization)', repositories: [$repos], targetEnvironment: '$planEnv', createApplyManagedIdentity: $create }"
 }
+function Format-BicepString([string] $Value) {
+    "'" + $Value.Replace('\', '\\').Replace("'", "\'").Replace('${', '\${') + "'"
+}
+function Get-BootstrapStem { "bootstrap-$($cfg.stackName)-$(Get-ShortHash "$(Get-BootstrapTarget)|$ConfigPath" 8)" }
 function Test-PinnedParameters {
     $file = $cfg.effectiveParametersFile; $base = $file -replace '\.sub\.bicepparam$', '.bicepparam'
     if (-not $file -or ($file -ne $base) -ne ($cfg.scope -eq 'sub') -or -not (Test-Path -LiteralPath $base -PathType Leaf)) { return $false }
     if ($file -ne $base -and (-not (Test-Path -LiteralPath $file -PathType Leaf) -or
         (Get-Content -LiteralPath $file -Raw) -cnotmatch "(?s)^using '\.\./main\.bicep'\r?\nextends '\./$([regex]::Escape((Split-Path -Leaf $base)))'\r?\n(?!.*\bparam\s+workflowOidc\b)")) { return $false }
+    if ($file -ne $base -and -not $rgParts) {
+        $override = Get-Content -LiteralPath $file | Where-Object { $_ -match '^\s*param\s+resourceGroupName\b' }
+        if (($override -join "`n") -cne "param resourceGroupName = $(Format-BicepString $cfg.resourceGroupName)") { return $false }
+    }
     $text = Get-Content -LiteralPath $base
     if ($cfg.bootstrapOidc) { return (Get-WorkflowOidcBlock) -cin $text }; return -not ($text -cmatch '\bparam\s+workflowOidc\b')
 }
 function New-BootstrapParameters($Variant, [string[]] $NetworkParameters) {
-    $stem = "bootstrap-$($cfg.stackName)-$(Get-ShortHash "$(Get-BootstrapTarget)|$ConfigPath" 8)-$Variant"
+    $stem = "$(Get-BootstrapStem)-$Variant"
     $envTag = @{ dev = 'Dev'; uat = 'Uat'; prd = 'Prod' }[$envName]
+    $tags = [ordered]@{
+        "'Department Name'" = $cfg.departmentName; CostCenter = $cfg.costCenter; ApplicationName = $cfg.applicationName
+        Environment = $envTag; Owner = $effectiveOwner; Maintainer = $effectiveOwner; CreatedBy = $effectiveCreatedBy
+        DateCreated = $effectiveDateCreated; DataClassification = $cfg.dataClassification; DeployedByRepo = $deployedByRepo
+    }
+    $tagLines = foreach ($tag in $tags.GetEnumerator()) { "  $($tag.Key): $(Format-BicepString $tag.Value)" }
     $common = @(
         "using '../resources.bicep'", "extends './common.bicepparam'", '',
-        "import { exampleGovernanceTags } from '../functions.bicep'",
         "param location = '$($cfg.location)'", "param environmentName = '$envName'",
-        "param governanceTags = union(exampleGovernanceTags, { Environment: '$envTag' })",
+        "param dateModified = $(Format-BicepString $todayUtc)", "param modifiedBy = $(Format-BicepString $modifiedBy)",
+        "param governanceTags = {`n$($tagLines -join "`n")`n}",
         "param runnerMode = 'apnHosted'", "param apnHosted = { githubBusinessId: '$($cfg.githubBusinessId)' }"
     )
     if ($rgParts) {
@@ -163,8 +187,8 @@ function New-BootstrapParameters($Variant, [string[]] $NetworkParameters) {
     }
     if ($cfg.bootstrapOidc) { $common += Get-WorkflowOidcBlock }
     [IO.File]::WriteAllText((Join-Path $configDirectory "$stem.bicepparam"), (($common + $NetworkParameters) -join "`n") + "`n")
-    $sub = "using '../main.bicep'", "extends './$stem.bicepparam'", '',
-        '#disable-next-line no-unused-imports', "import { exampleGovernanceTags } from '../functions.bicep'"
+    $sub = "using '../main.bicep'", "extends './$stem.bicepparam'"
+    if (-not $rgParts) { $sub += "param resourceGroupName = $(Format-BicepString $cfg.resourceGroupName)" }
     [IO.File]::WriteAllText((Join-Path $configDirectory "$stem.sub.bicepparam"), ($sub -join "`n") + "`n")
     $suffix = if ($cfg.scope -eq 'sub') { '.sub' } else { '' }
     return Join-Path $configDirectory "$stem$suffix.bicepparam"
@@ -269,7 +293,8 @@ function Invoke-OidcVariableBootstrap {
         # Match the GitHub target tier, which can differ from the Azure resource group's tier.
         $tierRunnerVar = "RUNNER_LABELS_$($planEnv.ToUpperInvariant())"
         if ($cfg.runnerName -and @($cfg.selectedWorkflows | Where-Object { $_ -like "$slug/.github/workflows/bicep-cd.yml@*" }).Count) {
-            $null = Invoke-BootstrapCli gh (@('variable', 'set', $tierRunnerVar) + $target) (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress)
+            $val = ConvertTo-Json -InputObject @($cfg.runnerName) -Compress
+            $null = Invoke-BootstrapCli gh (@('variable', 'set', $tierRunnerVar, '--body', $val) + $target)
         } elseif ($null -ne (Get-RepoObject "repos/$slug/actions/variables/$tierRunnerVar")) {
             $null = Invoke-BootstrapCli gh (@('variable', 'delete', $tierRunnerVar) + $target)
         }
@@ -277,16 +302,16 @@ function Invoke-OidcVariableBootstrap {
         if ($null -eq $releaseVar) {
             $current = Get-RepoObject "repos/$slug"
             $defaultBranch = [string](($current ?? @{})['default_branch'] ?? 'main')
-            if ($defaultBranch -cne 'main') { $null = Invoke-BootstrapCli gh (@('variable', 'set', 'RELEASE_BRANCH') + $target) $defaultBranch }
+            if ($defaultBranch -cne 'main') { $null = Invoke-BootstrapCli gh (@('variable', 'set', 'RELEASE_BRANCH', '--body', $defaultBranch) + $target) }
         }
         foreach ($environment in $planEnv, $applyEnv) {
             $envTarget = $target + @('--env', $environment)
             if (-not $cfg.approvedSupernet -and $null -ne (Get-RepoObject "repos/$slug/environments/$environment/variables/BICEP_APPROVED_SUPERNET")) {
                 $null = Invoke-BootstrapCli gh (@('variable', 'delete', 'BICEP_APPROVED_SUPERNET') + $envTarget)
             }
-            foreach ($name in $vars.Keys) { $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $envTarget) $vars[$name] }
+            foreach ($name in $vars.Keys) { $null = Invoke-BootstrapCli gh (@('variable', 'set', $name, '--body', $vars[$name]) + $envTarget) }
             $name, $id = if ($environment -eq $planEnv) { 'AZURE_CI_CLIENT_ID', $cfg.planManagedIdentityClientId } else { 'AZURE_CD_CLIENT_ID', $cfg.applyManagedIdentityClientId }
-            $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $envTarget) $id
+            $null = Invoke-BootstrapCli gh (@('variable', 'set', $name, '--body', $id) + $envTarget)
         }
     }
     $cfg.oidcTrustRecorded = $true
@@ -346,12 +371,17 @@ $guidPattern = '[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
 $oidcIdentityFields = @('planManagedIdentityClientId', 'planManagedIdentityPrincipalId', 'applyManagedIdentityClientId', 'applyManagedIdentityPrincipalId')
 $githubIssuer = 'https://token.actions.githubusercontent.com'; $tokenAudience = 'api://AzureADTokenExchange'
 $subnetPattern = "^/subscriptions/($guidPattern)/resourceGroups/([a-z0-9_.()-]+)/providers/Microsoft\.Network/virtualNetworks/([a-z0-9_.-]+)/subnets/([a-z0-9_.-]+)$"
+$governanceFields = 'departmentName', 'costCenter', 'applicationName', 'owner', 'dataClassification'
+$governancePattern = '\A(?!\s*\z)[^\p{Cc}]{1,128}\z'
 $cfg = @{
     stackName = 'runners-apn-eus-prd'; location = 'eastus'; scope = 'sub'; runnerMode = 'apnHosted'
     privateDnsZoneName = 'privatelink.azurecr.io'; runnerSize = '2-core'; maximumRunners = 10
     bootstrapRepositories = $false; bootstrapOidc = $true; selectedRepositories = @(); selectedWorkflows = @(); dnsServers = @()
     targetEnvironment = 'dev'; existingApplyClientId = ''; carveRunnerSubnetPrefix = ''; oidcRepositories = @(); applyApprovers = @()
     oidcTrustRecorded = $false; oidcApplyClientId = ''; oidcApplySubjects = @()
+    networkModeSelected = ''; hubSubscriptionId = ''; appliedNetworkTargetHash = ''
+    departmentName = 'Platform Engineering'; costCenter = 'example'; applicationName = 'Private GitHub Runners'
+    owner = ''; dataClassification = 'ReviewRequired'; createdBy = ''; dateCreated = ''
 }
 foreach ($key in ('organization githubBusinessId subscriptionId resourceGroupName approvedSupernet existingVNetResourceGroupName existingVNetName existingSubnetName existingSubnetResourceId createVNetAddressPrefix createRunnerSubnetPrefix firewallNextHopIpAddress hubFirewallResourceGroup hubFirewallPolicyName privateDnsResourceGroup runnerGroupName networkConfigurationName runnerName smokeRepository smokeWorkflowFile smokeAcrName gitHubId effectiveParametersFile runnerVnetResourceId runnerSubnetResourceId runnerGroupId networkConfigurationId hostedRunnerId' -split ' ')) { $cfg[$key] = '' }
 foreach ($key in @('tenantId') + $oidcIdentityFields) { $cfg[$key] = '' }
@@ -375,6 +405,7 @@ if (Test-Path -LiteralPath $ConfigPath) {
             ($cfg[$key] -is [bool] -and $value -isnot [bool]) -or ($cfg[$key] -isnot [array] -and $cfg[$key] -isnot [bool] -and $null -ne $value -and $value -isnot [string] -and $value -isnot [ValueType])) {
             throw 'Inputs contain an unknown field or an unsupported value type. Use only documented non-secret values.'
         }
+        if ($null -ne $value -and $key -in ($governanceFields + 'createdBy' + 'dateCreated')) { $cfg[$key] = [string]$value; continue }
         if ($null -ne $value) { $cfg[$key] = if ($cfg[$key] -is [string]) { ([string]$value).Trim() } elseif ($cfg[$key] -is [array]) { ,$value } else { $value } }
     }
 }
@@ -398,6 +429,11 @@ if ($priorApplyAppId -and $priorApplySubjects.Count) {
     $cfg.oidcApplySubjects = $priorApplySubjects
 }
 $savedTarget = Get-BootstrapTarget
+$savedNetworkTarget = if ($cfg.appliedNetworkTargetHash) { $cfg.appliedNetworkTargetHash } else { Get-NetworkTarget }
+if (-not $saved.ContainsKey('networkModeSelected')) {
+    if ($cfg.runnerVnetResourceId) { $cfg.networkModeSelected = 'vnet' }
+    elseif ($cfg.effectiveParametersFile -match '-carve(\.sub)?\.bicepparam$') { $cfg.networkModeSelected = 'carve' }
+}
 $azure = $Phase -in 'All', 'AzureStack'
 $orgPhase = $Phase -in 'All', 'ResolveOrg', 'GitHubSync'
 $sync = $Phase -in 'All', 'GitHubSync'
@@ -418,6 +454,8 @@ if (($azure -or $sync) -and $cfg.bootstrapOidc) {
 }
 if ($azure) {
     Read-Fields subscriptionId, resourceGroupName, stackName, location, scope, approvedSupernet, hubFirewallResourceGroup, hubFirewallPolicyName, privateDnsResourceGroup
+    if ($cfg.hubFirewallResourceGroup -or $cfg.privateDnsResourceGroup) { Read-Fields hubSubscriptionId }
+    Read-Fields departmentName, costCenter, owner, dataClassification
     if ($Phase -eq 'AzureStack') {
         Read-Fields githubBusinessId
         if (-not $cfg.githubBusinessId) { throw 'githubBusinessId is required. Run -Phase ResolveOrg first.' }
@@ -438,14 +476,21 @@ if ($cfg.organization -ne $savedOrg -or $cfg.existingApplyClientId -ne $saved['e
 if ($cfg.existingApplyClientId -and $cfg.existingApplyClientId -eq $cfg.planManagedIdentityClientId) { throw 'Plan and Apply client IDs must be distinct.' }
 if ($Phase -eq 'GitHubSync' -and $cfg.bootstrapOidc -and $cfg.effectiveParametersFile -and -not (Test-PinnedParameters)) { throw 'OIDC selection changed; rerun -Phase AzureStack before syncing OIDC variables.' }
 if ($azure) {
-    $pinned = $savedTarget -ceq (Get-BootstrapTarget) -and (Test-PinnedParameters)
-    if (-not $pinned) { Clear-AzureHandoff }
+    $pinned = $savedTarget -ceq (Get-BootstrapTarget) -and $savedNetworkTarget -ceq (Get-NetworkTarget) -and (Test-PinnedParameters)
+    if ($pinned -and (Split-Path -Leaf $cfg.effectiveParametersFile) -like 'bootstrap-*') {
+        $pinned = (Split-Path -Leaf $cfg.effectiveParametersFile) -like "$(Get-BootstrapStem)-*"
+    }
     if ($cfg.privateDnsResourceGroup) { Read-Fields privateDnsZoneName }
     if (-not $pinned) {
         Read-Fields existingSubnetResourceId
         if (-not $cfg.existingSubnetResourceId) { Read-Fields existingVNetName, existingVNetResourceGroupName, existingSubnetName, carveRunnerSubnetPrefix }
-        if (-not $cfg.carveRunnerSubnetPrefix) { Read-Fields createVNetAddressPrefix; if ($cfg.createVNetAddressPrefix) { Read-Fields createRunnerSubnetPrefix, dnsServers, firewallNextHopIpAddress } }
+        Read-Fields createVNetAddressPrefix; if ($cfg.createVNetAddressPrefix) { Read-Fields createRunnerSubnetPrefix, dnsServers, firewallNextHopIpAddress }
     }
+    if ($savedNetworkTarget -cne (Get-NetworkTarget)) {
+        $pinned = $false
+        foreach ($name in 'networkModeSelected', 'runnerVnetResourceId', 'runnerSubnetResourceId', 'appliedNetworkTargetHash') { $cfg[$name] = '' }
+    }
+    if (-not $pinned) { Clear-AzureHandoff }
 }
 if ($sync) {
     Read-Fields runnerGroupName, networkConfigurationName, runnerName, runnerSize, maximumRunners, selectedWorkflows
@@ -522,8 +567,9 @@ try {
         Save-Inputs
     }
     $subscription = @(if ($cfg.subscriptionId) { '--subscription', $cfg.subscriptionId })
+    $hubSubscription = if ($cfg.hubSubscriptionId) { @('--subscription', $cfg.hubSubscriptionId) } else { $subscription }
     if ($azure -and $cfg.hubFirewallResourceGroup -and $cfg.hubFirewallPolicyName) {
-        $rules = Invoke-BootstrapCli az (@('network', 'firewall', 'policy', 'rule-collection-group', 'list', '-g', $cfg.hubFirewallResourceGroup, '--policy-name', $cfg.hubFirewallPolicyName, '--query', "[].ruleCollections[?action.type=='Allow'].rules[]", '-o', 'json') + $subscription) -AllowFailure
+        $rules = Invoke-BootstrapCli az (@('network', 'firewall', 'policy', 'rule-collection-group', 'list', '-g', $cfg.hubFirewallResourceGroup, '--policy-name', $cfg.hubFirewallPolicyName, '--query', "[].ruleCollections[?action.type=='Allow'].rules[]", '-o', 'json') + $hubSubscription) -AllowFailure
         if ($rules.ExitCode -eq 0 -and @($rules.Output | ConvertFrom-Json | Where-Object terminateTls -EQ $false).Count) { Write-Host '[OK] An allow rule has TLS termination disabled; verify its destinations.' }
         else { Write-Host '[WARN] No allow rule with TLS termination disabled was verified.' }
     }
@@ -536,23 +582,24 @@ try {
     }
     Write-StageBanner 3 'Guarded Azure Runner Stack Preview & Confirmed Apply'
     if ($azure) {
+        $principal = Invoke-BootstrapCli az @('account', 'show', '--query', 'user.name', '-o', 'tsv') -AllowFailure
+        $signedInUser = if ($principal.ExitCode -eq 0) { ($principal.Output -replace '[\r\n]', '').Trim() }
+        if ($signedInUser -notmatch $governancePattern) { $signedInUser = '' }
+        $effectiveOwner = if ($cfg.owner) { $cfg.owner } elseif ($signedInUser) { $signedInUser } else { 'platform@example.org' }
+        $modifiedBy = if ($signedInUser) { $signedInUser } else { $effectiveOwner }
+        $effectiveCreatedBy = if ($cfg.createdBy) { $cfg.createdBy } else { $effectiveOwner }
+        $todayUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        $effectiveDateCreated = if ($cfg.dateCreated) { $cfg.dateCreated } else { $todayUtc }
+        $deployedByRepo = if ($cfg.organization -and $cfg.selectedRepositories.Count) { "$($cfg.organization)/$($cfg.selectedRepositories[0])" } else { 'example-org/platform-infra' }
         $deploy = @{ SubscriptionId = $cfg.subscriptionId; ResourceGroupName = $cfg.resourceGroupName; StackName = $cfg.stackName
             Location = $cfg.location; Scope = $cfg.scope; RunnerMode = $cfg.runnerMode; ApprovedSupernet = $cfg.approvedSupernet }
-        $fallback = ''
+        $fallback = $carveFile = ''
         if ($pinned) {
             $deploy.ParametersFile = $cfg.effectiveParametersFile
-            $deploy.AllowOwnedVNet = [bool]$cfg.runnerVnetResourceId
+            $deploy.AllowOwnedVNet = $cfg.networkModeSelected -eq 'vnet'
         } else {
-            if ($cfg.scope -eq 'sub' -and -not $rgParts) { throw 'Subscription scope requires rg-<prefix>-<workload>-<dev|uat|prd>-<region>.' }
             $id = $cfg.existingSubnetResourceId
-            $carve = -not $id -and [bool]$cfg.carveRunnerSubnetPrefix
-            if ($carve) {
-                Assert-Required existingVNetName, approvedSupernet
-                $networkRg = if ($cfg.existingVNetResourceGroupName) { $cfg.existingVNetResourceGroupName } else { $cfg.resourceGroupName }
-                $subnet = if ($cfg.existingSubnetName) { $cfg.existingSubnetName } else { "snet-runners-$envName" }
-                $deploy.ExistingVNetResourceGroupName = $networkRg; $deploy.ExistingVNetName = $cfg.existingVNetName
-                $deploy.ParametersFile = New-BootstrapParameters carve "param carveRunnerSubnet = { vnetResourceGroupName: '$networkRg', vnetName: '$($cfg.existingVNetName)', runnerSubnetName: '$subnet', runnerSubnetPrefix: '$($cfg.carveRunnerSubnetPrefix)' }"
-            } elseif ($id -or $cfg.existingVNetName) {
+            if ($cfg.networkModeSelected -ne 'vnet' -and ($id -or $cfg.existingVNetName)) {
                 $networkRg = $cfg.existingVNetResourceGroupName; $vnet = $cfg.existingVNetName; $subnet = $cfg.existingSubnetName
                 if ($id -match $subnetPattern) {
                     if ($Matches[1] -ne $cfg.subscriptionId) { throw 'Existing subnet must be in subscriptionId.' }
@@ -561,10 +608,19 @@ try {
                 if (-not $networkRg) { $networkRg = $cfg.resourceGroupName }
                 if (-not $subnet) { $subnet = "snet-runners-$envName" }
                 if (-not $id) { $id = "/subscriptions/$($cfg.subscriptionId)/resourceGroups/$networkRg/providers/Microsoft.Network/virtualNetworks/$vnet/subnets/$subnet" }
-                $deploy.ExistingVNetResourceGroupName = $networkRg; $deploy.ExistingVNetName = $vnet; $deploy.ExistingSubnetName = $subnet
-                $deploy.ParametersFile = New-BootstrapParameters existing "param runnerSubnetResourceId = '$id'"
+                $deploy.ExistingVNetResourceGroupName = $networkRg; $deploy.ExistingVNetName = $vnet
+                if ($cfg.networkModeSelected -ne 'carve') {
+                    $deploy.ExistingSubnetName = $subnet
+                    $deploy.ParametersFile = New-BootstrapParameters existing "param runnerSubnetResourceId = '$id'"
+                }
+                if ($cfg.carveRunnerSubnetPrefix) {
+                    Assert-Required approvedSupernet
+                    $carveFile = New-BootstrapParameters carve "param carveRunnerSubnet = { vnetResourceGroupName: '$networkRg', vnetName: '$vnet', runnerSubnetName: '$subnet', runnerSubnetPrefix: '$($cfg.carveRunnerSubnetPrefix)' }"
+                    if ($deploy.ContainsKey('ParametersFile')) { $deploy.FallbackCarveSubnetParametersFile = $carveFile }
+                    else { $deploy.ParametersFile = $carveFile }
+                }
             }
-            if (-not $carve -and $cfg.createVNetAddressPrefix) {
+            if ($cfg.networkModeSelected -ne 'carve' -and $cfg.createVNetAddressPrefix) {
                 Assert-Required createRunnerSubnetPrefix, approvedSupernet
                 $network = @('param createRunnerVnet = {', "  vnetAddressPrefix: '$($cfg.createVNetAddressPrefix)'", "  runnerSubnetPrefix: '$($cfg.createRunnerSubnetPrefix)'")
                 if ($cfg.dnsServers.Count) { $network += @('  dnsServers: [') + @($cfg.dnsServers | ForEach-Object { "    '$_'" }) + '  ]' }
@@ -573,7 +629,7 @@ try {
                 if ($deploy.ContainsKey('ParametersFile')) { $deploy.FallbackCreateVNetParametersFile = $fallback }
                 else { $deploy.ParametersFile = $fallback; $deploy.AllowOwnedVNet = $true }
             }
-            if (-not $deploy.ContainsKey('ParametersFile')) { throw 'Provide an existing subnet or createVNetAddressPrefix.' }
+            if (-not $deploy.ContainsKey('ParametersFile')) { throw 'Provide an existing subnet/VNet or createVNetAddressPrefix.' }
         }
         $invokeStack = $DeployStackInvoker ?? { param($Options) & (Join-Path $PSScriptRoot 'Deploy-GitHubRunnerStack.ps1') @Options }
         $preview = & $invokeStack $deploy
@@ -587,11 +643,19 @@ try {
             if ($fallback -and $deploy.ContainsKey('FallbackCreateVNetParametersFile') -and $effective -eq $fallback) {
                 $deploy.AllowOwnedVNet = $true
                 foreach ($name in 'ExistingVNetResourceGroupName', 'ExistingVNetName', 'ExistingSubnetName') { $deploy.Remove($name) }
+            } elseif ($carveFile -and $effective -eq $carveFile) {
+                $deploy.Remove('ExistingSubnetName')
             }
             $deploy.Remove('FallbackCreateVNetParametersFile')
+            $deploy.Remove('FallbackCarveSubnetParametersFile')
             $deploy.ParametersFile = $effective; $deploy.Apply = $true; $deploy.DenySettingsMode = 'denyDelete'
             $apply = & $invokeStack $deploy
             foreach ($name in 'gitHubId', 'effectiveParametersFile', 'runnerVnetResourceId', 'runnerSubnetResourceId') { $cfg[$name] = $apply.$name }
+            if (-not $pinned -or -not $cfg.networkModeSelected) {
+                $cfg.networkModeSelected = if ($deploy['AllowOwnedVNet']) { 'vnet' } elseif ($effective -eq $carveFile) { 'carve' } else { 'existing' }
+            }
+            $cfg.createdBy = $effectiveCreatedBy; $cfg.dateCreated = $effectiveDateCreated
+            $cfg.appliedNetworkTargetHash = Get-NetworkTarget
             if ($cfg.bootstrapOidc) {
                 $cfg.oidcTrustRecorded = $true
                 foreach ($name in $oidcIdentityFields) { $cfg[$name] = $apply.$name }
@@ -603,7 +667,7 @@ try {
             Save-Inputs
             $applied = $true
             if ($cfg.runnerVnetResourceId) { Write-Host "VNet peerings (provisioning states): $((Invoke-BootstrapCli az @('network', 'vnet', 'show', '--ids', $cfg.runnerVnetResourceId, '--query', 'virtualNetworkPeerings[].provisioningState', '-o', 'tsv') -AllowFailure).Output)" }
-            if ($cfg.privateDnsResourceGroup -and $cfg.privateDnsZoneName) { Write-Host "Private DNS VNet links: $((Invoke-BootstrapCli az (@('network', 'private-dns', 'link', 'vnet', 'list', '-g', $cfg.privateDnsResourceGroup, '-z', $cfg.privateDnsZoneName, '--query', '[].virtualNetwork.id', '-o', 'tsv') + $subscription) -AllowFailure).Output)" }
+            if ($cfg.privateDnsResourceGroup -and $cfg.privateDnsZoneName) { Write-Host "Private DNS VNet links: $((Invoke-BootstrapCli az (@('network', 'private-dns', 'link', 'vnet', 'list', '-g', $cfg.privateDnsResourceGroup, '-z', $cfg.privateDnsZoneName, '--query', '[].virtualNetwork.id', '-o', 'tsv') + $hubSubscription) -AllowFailure).Output)" }
         } elseif ($Phase -eq 'All' -and (-not $pinned -or $effective -ne $cfg.effectiveParametersFile)) { Clear-AzureHandoff }
     }
     Write-StageBanner 4 'Optional Repository Guardrails, OIDC Variables & GitHub Runner Group Sync'

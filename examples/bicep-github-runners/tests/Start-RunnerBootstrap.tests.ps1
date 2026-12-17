@@ -75,6 +75,14 @@ $cli = {
         'az ad app federated-credential *' { }
         'az identity federated-credential list *' { '[]' }
         'az network firewall policy rule-collection-group list *' { '[{"terminateTls":false}]' }
+        'az network firewall list *' {
+            $exitCode = $behavior['HubFirewallsExit'] ?? 0
+            $behavior['HubFirewalls'] ?? '[]'
+        }
+        'az network route-table list *' {
+            $exitCode = $behavior['SpokeNextHopsExit'] ?? 0
+            $behavior['SpokeNextHops'] ?? '[]'
+        }
         'az network vnet show *' { 'Succeeded' }
         'az network private-dns link vnet list *' { 'linked' }
         'az acr show *' { $behavior.AcrAccess }
@@ -800,6 +808,120 @@ try {
         Assert-Equal $updated.networkModeSelected 'vnet' 'Keep the VNet selection'
         $base = $file -replace '\.sub\.bicepparam$', '.bicepparam'
         Assert-True ((Get-Content -LiteralPath $base -Raw).Contains("'$(@($record[$field])[0])'")) "VNet parameters include the new $field"
+    }
+    $tests++
+
+    # Stage-1 tier defaults follow the RG and a later tier edit, but not an explicit name.
+    foreach ($case in @(
+        @{ RG = 'az-eastus-dev-example-rg'; Before = 'dev'; After = 'uat'; Name = $null; Entered = ''; Expected = 'runners-apn-eus-uat' }
+        @{ RG = 'rg-example-runners-uat-eus'; Before = 'uat'; After = 'prd'; Name = $null; Entered = ''; Expected = 'runners-apn-eus-prd' }
+        @{ RG = 'az_eastus_UAT2_example_rg'; Before = 'uat'; After = 'prd'; Name = $null; Entered = ''; Expected = 'runners-apn-eus-prd' }
+        @{ RG = 'az-eastus-dev-example-rg'; Before = 'dev'; After = 'uat'; Name = 'runners-apn-eus-dev'; Entered = ''; Expected = 'runners-apn-eus-dev' }
+        @{ RG = 'az-eastus-dev-example-rg'; Before = 'dev'; After = 'uat'; Name = $null; Entered = 'runners-apn-eus-dev'; Expected = 'runners-apn-eus-dev' }
+    )) {
+        Write-Fixture @{ stackName = $case.Name; resourceGroupName = $case.RG; githubBusinessId = '1003' }
+        Assert-Throws 'Stop after tier prompt' {
+            & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+                param($Label)
+                switch -Wildcard ($Label) {
+                    'stackName *' { Assert-Equal $Label "stackName [runners-apn-eus-$($case.Before)]" 'Tier-aware displayed default'; $case.Entered }
+                    'targetEnvironment *' { Assert-Equal $Label "targetEnvironment [$($case.Before)]" 'RG tier inference'; $case.After }
+                    'privateDnsZoneName *' { throw 'Stop after tier prompt' }
+                }
+            }
+        }
+        Assert-Equal (Read-Fixture).stackName $case.Expected 'Save the derived tier or retain the explicit stack name'
+    }
+    Assert-Throws 'Stop after tier prompt' {
+        & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+            param($Label)
+            if ($Label -like 'targetEnvironment *') { 'prd' }
+            elseif ($Label -like 'privateDnsZoneName *') { throw 'Stop after tier prompt' }
+        }
+    }
+    Assert-Equal (Read-Fixture).stackName 'runners-apn-eus-dev' 'An explicitly typed default-shaped name survives replay'
+    $tests++
+
+    # Back works across logical groups, including a boolean prompt; interrupt before any stage executes.
+    Remove-Item -LiteralPath $inputs
+    $calls.Clear()
+    $choices.Clear()
+    $replies = [Collections.Generic.Queue[string]]::new()
+    foreach ($reply in '<', 'example-first', 'BaCk', 'example-revised') { $replies.Enqueue($reply) }
+    Assert-Throws 'Simulated interruption' {
+        & $wizard @common -Phase ResolveOrg -PreviewOnly -PromptReader {
+            param($Label)
+            $choices.Add(($Label -split ' ')[0])
+            if ($replies.Count) {
+                if ($choices.Count -eq 3) { Assert-Equal (Read-Fixture).organization 'example-first' 'First answer already on disk' }
+                $replies.Dequeue()
+            } else { throw 'Simulated interruption' }
+        }
+    }
+    Assert-Equal ($choices -join ',') 'organization,organization,bootstrapRepositories,organization,bootstrapRepositories' 'Back navigation and first prompt boundary'
+    Assert-Equal (Read-Fixture).organization 'example-revised' 'Retain the revised answer after interruption'
+    Assert-Equal $calls.Count 0 'No CLI, deploy, or sync before finishing prompts'
+    $tests++
+
+    # Only an unambiguous readable hub firewall can supply policy and next-hop defaults.
+    $discoveryFixture = @{
+        githubBusinessId = '1003'; hubSubscriptionId = $hubSub
+        hubFirewallResourceGroup = ''; hubFirewallPolicyName = ''; firewallNextHopIpAddress = ''
+    }
+    $discoveryIp = '10.240.0.22'
+    $firewall = @{
+        firewallPolicy = @{ id = "/subscriptions/$hubSub/resourceGroups/rg-example-hub/providers/Microsoft.Network/firewallPolicies/example-policy" }
+        ipConfigurations = @(@{ privateIPAddress = $discoveryIp })
+    }
+    $behavior.HubFirewalls = ConvertTo-Json -InputObject @($firewall) -Depth 4 -Compress
+    Write-Fixture $discoveryFixture
+    $calls.Clear()
+    $null = & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove
+    Assert-Equal (Get-CliCalls 'az network firewall list *').Text "az network firewall list --subscription $hubSub -o json" 'Discover in the hub subscription'
+    Assert-True (Get-CliCalls "az network firewall policy rule-collection-group list -g rg-example-hub --policy-name example-policy *--subscription $hubSub") 'Check the discovered policy'
+    $discovered = Read-Fixture
+    Assert-Equal "$($discovered.hubFirewallResourceGroup)|$($discovered.hubFirewallPolicyName)|$($discovered.firewallNextHopIpAddress)" "rg-example-hub|example-policy|$discoveryIp" 'Record hub defaults'
+    foreach ($case in @(
+        @{ Exit = 1; Output = 'AuthorizationFailed' }
+        @{ Exit = 0; Output = '[]' }
+        @{ Exit = 0; Output = (ConvertTo-Json -InputObject @($firewall, $firewall) -Depth 4 -Compress) }
+        @{ Exit = 0; Output = '[{"firewallPolicy":null}]' }
+    )) {
+        Write-Fixture $discoveryFixture
+        $behavior.HubFirewallsExit = $case.Exit
+        $behavior.HubFirewalls = $case.Output
+        $calls.Clear()
+        $output = & $wizard @common -Phase AzureStack -NonInteractive -PreviewOnly 3>&1 6>&1
+        Assert-True (-not ($output -match 'AuthorizationFailed|No allow rule')) 'Skip unsuccessful or ambiguous discovery silently'
+        Assert-True (-not (Get-CliCalls 'az network firewall policy rule-collection-group list *')) 'Do not check a guessed policy'
+        Assert-Equal @(Get-Calls deploy).Count 1 'Continue to guarded preview'
+    }
+    $behavior.Remove('HubFirewalls')
+    $behavior.Remove('HubFirewallsExit')
+    $tests++
+
+    # Duplicate routes with the same IPv4 are a usable default; invalid or conflicting routes are not.
+    foreach ($case in @(
+        @{ Exit = 0; Output = '["10.240.0.22","10.240.0.22"]'; Expected = $discoveryIp }
+        @{ Exit = 0; Output = '["10.240.0.22","10.240.0.23"]'; Expected = '' }
+        @{ Exit = 0; Output = '["10.240.0.22","fd00::1"]'; Expected = '' }
+        @{ Exit = 1; Output = 'AuthorizationFailed'; Expected = '' }
+    )) {
+        $behavior.SpokeNextHopsExit = $case.Exit
+        $behavior.SpokeNextHops = $case.Output
+        Write-Fixture @{ githubBusinessId = '1003'; firewallNextHopIpAddress = '' }
+        $choices.Clear()
+        $calls.Clear()
+        $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+            param($Label)
+            $choices.Add($Label)
+            ''
+        }
+        Assert-Equal ($choices -like 'firewallNextHopIpAddress *' | Select-Object -First 1) "firewallNextHopIpAddress [$($case.Expected)]" 'Show the safe route default'
+        Assert-Equal (Read-Fixture).firewallNextHopIpAddress $case.Expected 'Save an accepted route default'
+        Assert-Equal (Get-CliCalls 'az network route-table list *').Text `
+            "az network route-table list --subscription $sub --query [].routes[?addressPrefix=='0.0.0.0/0' && nextHopType=='VirtualAppliance'].nextHopIpAddress | [] -o json" 'Query only spoke default appliance routes'
+        Assert-True ($choices.IndexOf('hubSubscriptionId []') -lt ($choices.FindIndex({ param($label) $label -like 'hubFirewallResourceGroup *' }))) 'Prompt for the hub subscription before the policy fields'
     }
     $tests++
 } finally {

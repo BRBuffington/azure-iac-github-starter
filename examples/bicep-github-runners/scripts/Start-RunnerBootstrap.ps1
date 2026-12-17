@@ -259,14 +259,15 @@ function Invoke-OidcVariableBootstrap {
     if (-not (Confirm-Action 'Confirm OIDC' "Sync OIDC for $($cfg.selectedRepositories -join ', '); add $($new.Count), remove $($stale.Count) App credentials?")) { return $false }
     Write-ApplyIdentityChangeWarning $cfg.applyManagedIdentityClientId
     Set-OidcEnvironments $environments
-    foreach ($cred in $stale) { $null = Invoke-BootstrapCli az ($appArgs + @('delete', '--id', $appId, '--federated-credential-id', $cred['name'])) }
+    foreach ($cred in $stale) { $null = Invoke-BootstrapCli az ($appArgs + @('delete', '--id', $appId, '--federated-credential-id', [string]($cred['id'] ?? $cred['name']))) }
     foreach ($subject in $new) {
         $body = @{ name = "gh-$(Get-ShortHash $subject 24)"; issuer = $githubIssuer; subject = $subject; audiences = @($tokenAudience) } | ConvertTo-Json -Compress
         $null = Invoke-BootstrapCli az ($appArgs + @('create', '--id', $appId, '-o', 'none')) $body
     }
     foreach ($repo in $cfg.selectedRepositories) {
         $slug = "$($cfg.organization)/$repo"; $target = @('--repo', "github.com/$slug")
-        if ($cfg.runnerName) { $null = Invoke-BootstrapCli gh (@('variable', 'set', 'RUNNER_LABELS') + $target) (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress) }
+        # Match the GitHub target tier, which can differ from the Azure resource group's tier.
+        if ($cfg.runnerName) { $null = Invoke-BootstrapCli gh (@('variable', 'set', "RUNNER_LABELS_$($planEnv.ToUpperInvariant())") + $target) (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress) }
         $releaseVar = Get-RepoObject "repos/$slug/actions/variables/RELEASE_BRANCH"
         if ($null -eq $releaseVar) {
             $current = Get-RepoObject "repos/$slug"
@@ -275,6 +276,9 @@ function Invoke-OidcVariableBootstrap {
         }
         foreach ($environment in $planEnv, $applyEnv) {
             $envTarget = $target + @('--env', $environment)
+            if (-not $cfg.approvedSupernet -and $null -ne (Get-RepoObject "repos/$slug/environments/$environment/variables/BICEP_APPROVED_SUPERNET")) {
+                $null = Invoke-BootstrapCli gh (@('variable', 'delete', 'BICEP_APPROVED_SUPERNET') + $envTarget)
+            }
             foreach ($name in $vars.Keys) { $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $envTarget) $vars[$name] }
             $name, $id = if ($environment -eq $planEnv) { 'AZURE_CI_CLIENT_ID', $cfg.planManagedIdentityClientId } else { 'AZURE_CD_CLIENT_ID', $cfg.applyManagedIdentityClientId }
             $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $envTarget) $id

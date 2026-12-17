@@ -1,6 +1,7 @@
 #Requires -Version 7.1
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $wizard = Join-Path $PSScriptRoot '../scripts/Start-RunnerBootstrap.ps1'
 $configs = (Resolve-Path (Join-Path $PSScriptRoot '../configs')).Path
 $stack = "bootstrap-test-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
@@ -82,6 +83,11 @@ $cli = {
         'gh api */deployment-branch-policies*' { if ($text -like '*--slurp') { $behavior['BranchPolicyPages'] ?? '[{"branch_policies":[]}]' } else { '{"branch_policies":[]}' }; break }
         'gh api */branches/*/protection' { $exitCode = 1; 'gh: Not Found (HTTP 404)'; break }
         'gh api */rules/branches/*' { '[]'; break }
+        'gh api */environments/*/variables/BICEP_APPROVED_SUPERNET' {
+            if ($behavior['HasSupernet']) { '{"name":"BICEP_APPROVED_SUPERNET","value":"10.240.0.0/16"}' }
+            else { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
+            break
+        }
         'gh api */environments/*' { $behavior['Environment'] ?? '{}'; break }
         'gh api */actions/variables/RELEASE_BRANCH' {
             if ($behavior['ReleaseBranch']) { @{ name = 'RELEASE_BRANCH'; value = $behavior.ReleaseBranch } | ConvertTo-Json }
@@ -95,6 +101,7 @@ $cli = {
         }
         'gh workflow run *' { }
         'gh variable set *' { }
+        'gh variable delete BICEP_APPROVED_SUPERNET *' { }
         default { throw "Unmocked invocation: $text" }
     }
     @{ ExitCode = $exitCode; Output = [string]$output }
@@ -525,8 +532,8 @@ try {
     foreach ($name in 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'BICEP_APPROVED_SUPERNET') {
         Assert-Equal (((Get-CliCalls "gh variable set $name *").Text -replace '^.*--env ') -join ',') 'dev,dev-apply' "$name scope"
     }
-    $labels = Get-CliCalls 'gh variable set RUNNER_LABELS *'
-    Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS --repo github.com/contoso-org/runner-check|["private-linux"]' 'Repository runner labels'
+    $labels = Get-CliCalls 'gh variable set RUNNER_LABELS*'
+    Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS_DEV --repo github.com/contoso-org/runner-check|["private-linux"]' 'Repository DEV runner labels only'
     $tests++
 
     # Recorded trust blocks a tier edit, including on a legacy handoff and in preview.
@@ -545,6 +552,7 @@ try {
     $tests++
 
     # An organization edit clears the Azure handoff but retains ownership for pruning on the same App.
+    $created | Add-Member -NotePropertyName id -NotePropertyValue 'd42b9930-309c-4a14-9e03-a4de7098d70a'
     $behavior.AppCredentials = ConvertTo-Json -InputObject @($created,
         @{ name = 'manual-trust'; subject = $created.subject; issuer = $created.issuer })
     $null = & $wizard @common -Phase All -PreviewOnly -PromptReader {
@@ -566,7 +574,7 @@ try {
     $calls.Clear(); $null = & $wizard @common @approve -Phase All
     $deletes = @(Get-AppCalls delete)
     Assert-Equal $deletes.Count 1 'Delete only the owned dev-apply credential'
-    Assert-True ($deletes[0].Text.EndsWith(" --id $app --federated-credential-id $($created.name)")) 'Delete the old exact subject hash from the same App'
+    Assert-True ($deletes[0].Text.EndsWith(" --id $app --federated-credential-id $($created.id)")) 'Delete the old credential by GUID from the same App'
     $rotated = (Get-AppCalls create).Body | ConvertFrom-Json
     $newOrgSubject = 'repo:contoso-next/runner-check:environment:dev-apply'
     Assert-Equal $rotated.subject $newOrgSubject 'Create the new organization subject on the same tier'
@@ -598,7 +606,7 @@ try {
         @{ name = $ownedName; subject = $removedSubject; issuer = $created.issuer },
         @{ name = 'gh-stale'; subject = 'repo:contoso-org/unowned:environment:uat-apply'; issuer = $created.issuer }) + @(1..17 | ForEach-Object { @{ name = "other-$_" } }))
     $oidc = @{ bootstrapOidc = $true; gitHubId = 'example-ghid'; planManagedIdentityClientId = $planId; tenantId = $tenant }
-    $appFixture = $oidc + @{ targetEnvironment = 'uat'; existingApplyClientId = "$app"; oidcRepositories = @('removed', 'unowned') }
+    $appFixture = $oidc + @{ targetEnvironment = 'uat'; existingApplyClientId = "$app"; oidcRepositories = @('removed', 'unowned'); runnerName = 'private-linux-uat' }
     Write-Fixture $appFixture; $approve.Phase = 'GitHubSync'
     $reviewed = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","id":42}]}]}'
     foreach ($policy in 'custom_branch_policies', 'protected_branches') {
@@ -615,6 +623,8 @@ try {
     Assert-True ($policy.protected_branches -eq $false -and $policy.custom_branch_policies -and ($branch.Body | ConvertFrom-Json).name -ceq 'trunk') 'UAT pins the default branch'
     $release = Get-CliCalls 'gh variable set RELEASE_BRANCH *'
     Assert-Equal "$($release.Text)|$($release.Body)" 'gh variable set RELEASE_BRANCH --repo github.com/contoso-org/runner-check|trunk' 'Seed missing release branch from the default'
+    $labels = Get-CliCalls 'gh variable set RUNNER_LABELS*'
+    Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS_UAT --repo github.com/contoso-org/runner-check|["private-linux-uat"]' 'UAT onboarding leaves DEV and shared runner labels alone'
     $deletes = @(Get-AppCalls delete)
     Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like "* $ownedName" -and
         $calls.IndexOf($deletes[0]) -lt $calls.IndexOf((Get-AppCalls create))) 'Delete owned trust before rotation at capacity'
@@ -622,18 +632,24 @@ try {
     $tests++
 
     $behavior.ReleaseBranch = 'release'
-    $uatFixture = $oidc + @{ targetEnvironment = 'uat'; applyManagedIdentityClientId = "$app" }
+    $uatFixture = $oidc + @{ targetEnvironment = 'uat'; applyManagedIdentityClientId = "$app"; approvedSupernet = '' }
+    $behavior.HasSupernet = $true
     Write-Fixture ($uatFixture + @{ applyApprovers = @('release-reviewer') })
     $calls.Clear(); $null = & $wizard @common @approve
     $branch = Get-CliCalls '* -X POST */environments/uat-apply/deployment-branch-policies *'
     Assert-Equal ($branch.Body | ConvertFrom-Json).name 'release' 'UAT pins the explicit release branch'
     Assert-True (-not (Get-CliCalls 'gh variable set RELEASE_BRANCH *')) 'Preserve the existing release branch variable'
+    $deletes = @(Get-CliCalls 'gh variable delete BICEP_APPROVED_SUPERNET *')
+    Assert-Equal (($deletes.Text -replace '^.*--env ') -join ',') 'uat,uat-apply' 'Clear stale supernet from both environments'
+    Assert-True (-not (Get-CliCalls 'gh variable set BICEP_APPROVED_SUPERNET *')) 'Never set a cleared supernet'
+    $null = $behavior.Remove('HasSupernet')
     $behavior.Environment = $reviewed -replace '}$', ',"deployment_branch_policy":{"custom_branch_policies":true}}'
     $behavior.BranchPolicyPages = '[{"branch_policies":[{"name":"release","type":"branch"}]}]'
     Write-Fixture $uatFixture
     $calls.Clear(); $null = & $wizard @common @approve
     Assert-True (Get-CliCalls 'gh variable set AZURE_CD_CLIENT_ID *--env uat-apply') 'Existing UAT release branch policy passes preflight'
     Assert-True (-not (Get-CliCalls 'gh variable set RELEASE_BRANCH *')) 'Do not overwrite the release branch on replay'
+    Assert-True (-not (Get-CliCalls 'gh variable delete BICEP_APPROVED_SUPERNET *')) 'Missing supernet variables require no deletes'
     $null = $behavior.Remove('BranchPolicyPages'); $null = $behavior.Remove('ReleaseBranch')
     $tests++
 

@@ -287,6 +287,17 @@ try {
         Assert-True ((Get-Call '^group exists ') -ne $null) 'Check that the fallback target RG exists'
     }
 
+    $carve = Join-Path $PSScriptRoot '../configs/runners-aca-eus-dev.bicepparam'
+    $threeWay = $fallback + @{ FallbackCarveSubnetParametersFile = $carve }
+    foreach ($missing in '', 'network vnet subnet show ', 'network vnet show ') {
+        Reset-Mocks
+        $global:blankNetworkCommand = $missing
+        $global:networkProbeError = 'ResourceNotFound'
+        $expected = if (-not $missing) { $parametersFile } elseif ($missing -like '*subnet*') { $carve } else { $createdParametersFile }
+        Assert-Equal (& $scriptPath @base @threeWay).effectiveParametersFile $expected 'Three-way selection'
+        Assert-Equal ($guardArgs -contains '--allow-owned-vnet') ($expected -eq $createdParametersFile) 'Only the dedicated VNet is owned'
+    }
+
     # 12. Do not select fallback on permission errors or preview against a missing RG.
     Reset-Mocks
     $global:blankNetworkCommand = 'network vnet show '

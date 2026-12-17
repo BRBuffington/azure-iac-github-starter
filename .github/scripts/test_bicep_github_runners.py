@@ -249,6 +249,15 @@ class SnapshotTests(unittest.TestCase):
                 self.assertEqual(resources['microsoft.resources/resourcegroups']['id'], RUNNER_RG)
                 self.assertEqual(snapshot['outputs'], baseline['outputs'])
 
+    def test_subscription_wrapper_uses_explicit_resource_group_name(self):
+        rg_name = 'az-eastus-dev-example-network-rg'
+        name = 'custom-rg'
+        self.variant(f'{APN}.sub', name, lambda text: text + f"\nparam resourceGroupName = '{rg_name}'\n")
+        self.assert_snapshot_ok(self.snapshot(name, 'Overwrite', sub_scope=True))
+        _, resources = self.load(name)
+        self.assertEqual(resources['microsoft.resources/resourcegroups']['id'],
+                         f'/subscriptions/{PRD_SUB}/resourceGroups/{rg_name}')
+
     def test_workflow_oidc_creates_distinct_plan_and_apply_uamis(self):
         def verify(name, repos, plan_only=False):
             extra = ", targetEnvironment: 'dev', createApplyManagedIdentity: false" if plan_only else ''

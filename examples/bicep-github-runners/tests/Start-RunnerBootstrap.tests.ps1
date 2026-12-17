@@ -62,6 +62,7 @@ $cli = {
     $output = switch -Wildcard ($text) {
         'az version *' { "{`"azure-cli`":`"$($behavior.Version)`"}" }
         'az account show --query tenantId *' { $tenant; break }
+        'az account show --query id *' { $behavior['CurrentSubscription']; break }
         'az account show *' { if ($behavior.NeedsLogin) { $exitCode = 1 } }
         'az account set *' { }
         'az login *' { }
@@ -164,6 +165,37 @@ try {
     Assert-True (-not $env:GH_TOKEN) 'Restored environment after token use'
     Assert-True ((Get-Content $inputs -Raw) -notmatch 'offline-fixture-credential') 'Token was not persisted'
     $behavior.NeedsRefresh = $false
+    $tests++
+
+    # Apply approvers accept EMU handles without loosening organization validation.
+    Write-Fixture @{ applyApprovers = @('approver_emu', ('a' + '_' * 62 + 'z')) }
+    $resolved = & $wizard @common -Phase ResolveOrg -NonInteractive
+    Assert-Equal $resolved.Phase 'ResolveOrg' 'Accept EMU and 64-character approver handles'
+    foreach ($invalid in 'reviewer--emu', 'reviewer_', ('a' + '_' * 63 + 'z')) {
+        Write-Fixture @{ applyApprovers = @($invalid) }
+        Assert-Throws 'Invalid GitHub username in applyApprovers.' { & $wizard @common -Phase ResolveOrg -NonInteractive }
+    }
+    Write-Fixture @{ organization = 'contoso_org' }
+    Assert-Throws 'Invalid organization.' { & $wizard @common -Phase ResolveOrg -NonInteractive }
+    $tests++
+
+    # Smoke verification restores the previous CLI subscription on success and failure.
+    Write-Fixture
+    $previousSub = '00000000-0000-0000-0000-000000000104'
+    $behavior.CurrentSubscription = $previousSub
+    foreach ($access in 'Disabled', 'Enabled') {
+        $calls.Clear()
+        $behavior.AcrAccess = $access
+        if ($access -eq 'Enabled') {
+            Assert-Throws 'Smoke dispatch requires ACR publicNetworkAccess to be Disabled.' {
+                & $wizard @common -Phase SmokeVerify -NonInteractive -PreviewOnly
+            }
+        } else { $null = & $wizard @common -Phase SmokeVerify -NonInteractive -PreviewOnly }
+        Assert-Equal ((Get-CliCalls 'az account set --subscription *').Text -join '|') "az account set --subscription $sub|az account set --subscription $previousSub" "Switch then restore subscription with ACR access $access"
+        Assert-Equal $calls[-1].Text "az account set --subscription $previousSub" 'Restore in final CLI call'
+    }
+    $behavior.Remove('CurrentSubscription')
+    $behavior.AcrAccess = 'Disabled'
     $tests++
 
     # 3. Preview always wins over AutoApprove; compile all generated existing/fallback scope pairs.
@@ -451,6 +483,71 @@ try {
     $labels = Get-CliCalls 'gh variable set RUNNER_LABELS *'
     Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS --repo github.com/contoso-org/runner-check|["private-linux"]' 'Repository runner labels'
     $tests++
+
+    # A legacy handoff survives a tier edit saved in preview, then rotates only the owned App credential.
+    $legacy = Read-Fixture
+    foreach ($key in 'oidcTrustRecorded', 'oidcApplyClientId', 'oidcApplySubjects') { $null = $legacy.Remove($key) }
+    Write-Fixture $legacy
+    $behavior.AppCredentials = ConvertTo-Json -InputObject @($created,
+        @{ name = 'manual-trust'; subject = $created.subject; issuer = $created.issuer })
+    $calls.Clear()
+    $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+        param($Label)
+        if ($Label -like 'targetEnvironment *') { 'uat' } else { '' }
+    }
+    $edited = Read-Fixture
+    Assert-Equal "$($edited.targetEnvironment)|$($edited.effectiveParametersFile)|$($edited.applyManagedIdentityClientId)" 'uat||' 'Save the new tier and drop the stale handoff'
+    Assert-True $edited.oidcTrustRecorded 'OIDC trust remains recorded after clearing the handoff'
+    Assert-Equal "$($edited.oidcApplyClientId)|$($edited.oidcApplySubjects -join ',')" "$app|$($created.subject)" 'Legacy ownership is carried forward before saving the edit'
+    Assert-True (-not (Get-AppCalls delete) -and -not (Get-AppCalls create)) 'Preview leaves credentials alone'
+    $edited.bootstrapOidc = $false
+    Write-Fixture $edited
+    Assert-Throws 'Refusing to disable bootstrapOidc*' { & $wizard @common -Phase AzureStack -NonInteractive }
+    $edited.bootstrapOidc = $true
+    Write-Fixture $edited
+    $calls.Clear(); $null = & $wizard @common @approve -Phase All
+    $deletes = @(Get-AppCalls delete)
+    Assert-Equal $deletes.Count 1 'Delete only the owned dev-apply credential'
+    Assert-True ($deletes[0].Text.EndsWith(" --federated-credential-id $($created.name)")) 'Delete the old exact subject hash'
+    $rotated = (Get-AppCalls create).Body | ConvertFrom-Json
+    Assert-Equal $rotated.subject 'repo:contoso-org/runner-check:environment:uat-apply' 'Create the new tier subject'
+    $rotatedInputs = Read-Fixture
+    Assert-True ($rotatedInputs.oidcApplySubjects -is [array]) 'A single owned subject stays a JSON array'
+    Assert-Equal ($rotatedInputs.oidcApplySubjects -join ',') $rotated.subject 'Record the new subject'
+    $tests++
+
+    # An organization change rotates exact subjects on the same App.
+    $behavior.AppCredentials = ConvertTo-Json -InputObject @($rotated)
+    $calls.Clear()
+    $null = & $wizard @common -Phase All -AutoApprove -PromptReader {
+        param($Label)
+        if ($Label -like 'organization *') { 'contoso-next' }
+        elseif ($Label -like 'selectedWorkflows *') { 'contoso-next/runner-check/.github/workflows/smoke.yml@refs/heads/main' }
+        else { '' }
+    }
+    $deletes = @(Get-AppCalls delete)
+    Assert-Equal $deletes.Count 1 'Remove one old organization subject'
+    Assert-True ($deletes[0].Text.EndsWith(" --federated-credential-id $($rotated.name)")) 'Delete the old organization exact subject hash'
+    $newOrgSubject = 'repo:contoso-next/runner-check:environment:uat-apply'
+    Assert-Equal ((Get-AppCalls create).Body | ConvertFrom-Json).subject $newOrgSubject 'Create the new organization subject'
+    $tests++
+
+    # A different App requires manual revocation; even matching old subjects on the new App are not ours to delete.
+    $appSwitch = Read-Fixture
+    $appSwitch.effectiveParametersFile = ''
+    $newApp = '00000000-0000-0000-0000-000000000105'
+    $appSwitch.existingApplyClientId = $newApp
+    $appSwitch.selectedRepositories = @('runner-next')
+    $behavior.AppCredentials = ConvertTo-Json -InputObject @(
+        @{ name = "gh-$(Get-ShortHash $newOrgSubject 24)"; subject = $newOrgSubject; issuer = $created.issuer })
+    Write-Fixture $appSwitch
+    $calls.Clear()
+    $null = & $wizard @common @approve -Phase GitHubSync -WarningVariable appWarnings 3>$null
+    Assert-Equal (@($appWarnings) -join '|') "Apply OIDC identity changed from '$app'; revoke federated credentials on the previous Apply identity manually." 'Warn once on App switch'
+    Assert-True (-not (Get-AppCalls delete) -and -not (Get-AppCalls | Where-Object Text -Like "* --id $app *")) 'Do not delete or operate on previous App trust'
+    Assert-Equal (Read-Fixture).oidcApplyClientId $newApp 'Record the new App'
+    $tests++
+
     $removedSubject = 'repo:contoso-org/removed:environment:uat-apply'
     $ownedName = "gh-$(Get-ShortHash $removedSubject 24)"
     $behavior.AppCredentials = ConvertTo-Json (@($created,
@@ -490,6 +587,15 @@ try {
     $approve.Phase = 'AzureStack'; $null = & $wizard @common @approve
     $preview, $apply = Get-Calls deploy
     Assert-True (-not $preview.Options['ConfirmApplyEnvironmentProtected'] -and $apply.Options['ConfirmApplyEnvironmentProtected']) 'Confirm only UAMI apply'
+    $tests++
+
+    Write-Fixture @{ bootstrapOidc = $true; githubBusinessId = '1003'; targetEnvironment = 'dev'
+        applyManagedIdentityClientId = "$app"; applyApprovers = @('release-reviewer'); existingApplyClientId = $newApp }
+    $behavior.AppCredentials = '[]'
+    $calls.Clear()
+    $null = & $wizard @common @approve -WarningVariable stackWarnings 3>$null
+    Assert-Equal (@($stackWarnings) -join '|') "Apply OIDC identity changed from '$app'; revoke federated credentials on the previous Apply identity manually." 'Warn on UAMI-to-App switch during AzureStack'
+    Assert-True ((Read-Fixture).oidcTrustRecorded -and -not (Get-AppCalls create)) 'Stage 3 records OIDC trust before GitHub sync'
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport

@@ -63,7 +63,6 @@ function Invoke-SyncRunner($Options) {
     $raw = & $SyncRunnerInvoker $Options; if ($raw -is [string] -or $raw -is [object[]]) { return ($raw -join "`n") | ConvertFrom-Json }; return $raw
 }
 function Save-Inputs {
-    if ($hadRecordedOidcIdentity -and $script:azureHandoffCleared) { return }
     $cfg | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $ConfigPath -Encoding utf8
 }
 function Assert-Required([string[]] $Names) {
@@ -88,7 +87,7 @@ function Assert-Inputs {
     }
     foreach ($name in 'existingVNetResourceGroupName', 'hubFirewallResourceGroup', 'privateDnsResourceGroup') { $patterns[$name] = $patterns.resourceGroupName }
     foreach ($name in 'existingVNetName', 'existingSubnetName', 'hubFirewallPolicyName', 'privateDnsZoneName') { $patterns[$name] = '^[a-z0-9_][a-z0-9_.-]*$' }
-    foreach ($name in @('tenantId') + $oidcIdentityFields) { $patterns[$name] = "^$guidPattern$" }
+    foreach ($name in @('tenantId', 'oidcApplyClientId') + $oidcIdentityFields) { $patterns[$name] = "^$guidPattern$" }
     foreach ($name in $patterns.Keys) {
         if ($cfg[$name] -and $cfg[$name] -notmatch $patterns[$name]) { throw "Invalid $name." }
     }
@@ -105,7 +104,7 @@ function Assert-Inputs {
         if ($repo -notmatch '^(?!\.{1,2}$)[a-z0-9_.-]{1,100}$') { throw 'Expected a GitHub repository basename.' }
     }
     foreach ($approver in $cfg.applyApprovers) {
-        if ($approver -notmatch $patterns.organization) { throw 'Invalid GitHub username in applyApprovers.' }
+        if ($approver -notmatch '^(?!.*--)[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$') { throw 'Invalid GitHub username in applyApprovers.' }
     }
     if ($sync) {
         foreach ($workflow in $cfg.selectedWorkflows) {
@@ -124,7 +123,12 @@ function Get-BootstrapTarget {
     if ($cfg.bootstrapOidc) { return ($cfg[$keys] + $cfg.organization + $cfg.existingApplyClientId + @($cfg.selectedRepositories | Sort-Object)) -join '|' }; $cfg[$keys] -join '|'
 }
 function Clear-AzureHandoff {
-    foreach ($name in @('gitHubId', 'effectiveParametersFile') + $oidcIdentityFields) { $cfg[$name] = '' }; $script:azureHandoffCleared = $true
+    foreach ($name in @('gitHubId', 'effectiveParametersFile') + $oidcIdentityFields) { $cfg[$name] = '' }
+}
+function Write-ApplyIdentityChangeWarning([string] $CurrentApplyId) {
+    if ($priorUsedApplyId -and $CurrentApplyId -and $priorUsedApplyId -cne $CurrentApplyId) {
+        Write-Warning "Apply OIDC identity changed from '$priorUsedApplyId'; revoke federated credentials on the previous Apply identity manually."
+    }
 }
 function Get-ShortHash([string] $Text, [int] $Length) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -243,12 +247,17 @@ function Invoke-OidcVariableBootstrap {
     $environments = Test-OidcRepositories
     $trusted = $credentials | Where-Object { $_['issuer'] -ceq $githubIssuer -and $tokenAudience -cin $_['audiences'] } | ForEach-Object { $_['subject'] }
     $subjectFor = { "repo:$($cfg.organization)/${_}:environment:$applyEnv" }
-    $new = @($cfg.selectedRepositories | ForEach-Object $subjectFor | Where-Object { $appId -and $_ -cnotin $trusted })
-    $removedSubjects = @($priorOidcRepos | Where-Object { $_ -and $_ -notin $cfg.selectedRepositories } | ForEach-Object $subjectFor)
-    $ownedStaleNames = @($removedSubjects | ForEach-Object { "gh-$(Get-ShortHash $_ 24)" })
-    $stale = @($credentials | Where-Object { $_['issuer'] -ceq $githubIssuer -and $_['subject'] -cin $removedSubjects -and $_['name'] -cin $ownedStaleNames })
+    $desiredSubjects = @($cfg.selectedRepositories | ForEach-Object $subjectFor)
+    $new = @($desiredSubjects | Where-Object { $appId -and $_ -cnotin $trusted })
+    $removedSubjects = @(if ($appId -and $priorApplyAppId -ceq $appId) {
+        $priorApplySubjects | Where-Object { $_ -and $_ -cnotin $desiredSubjects }
+    })
+    $stale = @($credentials | Where-Object {
+        $_['issuer'] -ceq $githubIssuer -and $_['subject'] -cin $removedSubjects -and $_['name'] -ceq "gh-$(Get-ShortHash $_['subject'] 24)"
+    })
     if ($appId -and ($credentials.Count - $stale.Count + $new.Count) -gt 20) { throw 'New Entra App credentials would exceed 20.' }
     if (-not (Confirm-Action 'Confirm OIDC' "Sync OIDC for $($cfg.selectedRepositories -join ', '); add $($new.Count), remove $($stale.Count) App credentials?")) { return $false }
+    Write-ApplyIdentityChangeWarning $cfg.applyManagedIdentityClientId
     Set-OidcEnvironments $environments
     foreach ($cred in $stale) { $null = Invoke-BootstrapCli az ($appArgs + @('delete', '--id', $appId, '--federated-credential-id', $cred['name'])) }
     foreach ($subject in $new) {
@@ -265,7 +274,10 @@ function Invoke-OidcVariableBootstrap {
             $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $envTarget) $id
         }
     }
+    $cfg.oidcTrustRecorded = $true
     $cfg.oidcRepositories = @($cfg.selectedRepositories)
+    $cfg.oidcApplyClientId = [string]$appId
+    $cfg.oidcApplySubjects = if ($appId) { ,$desiredSubjects } else { ,@() }
     Save-Inputs
     return $true
 }
@@ -322,6 +334,7 @@ $cfg = @{
     privateDnsZoneName = 'privatelink.azurecr.io'; runnerSize = '2-core'; maximumRunners = 10
     bootstrapRepositories = $false; bootstrapOidc = $true; selectedRepositories = @(); selectedWorkflows = @(); dnsServers = @()
     targetEnvironment = 'dev'; existingApplyClientId = ''; carveRunnerSubnetPrefix = ''; oidcRepositories = @(); applyApprovers = @()
+    oidcTrustRecorded = $false; oidcApplyClientId = ''; oidcApplySubjects = @()
 }
 foreach ($key in ('organization githubBusinessId subscriptionId resourceGroupName approvedSupernet existingVNetResourceGroupName existingVNetName existingSubnetName existingSubnetResourceId createVNetAddressPrefix createRunnerSubnetPrefix firewallNextHopIpAddress hubFirewallResourceGroup hubFirewallPolicyName privateDnsResourceGroup runnerGroupName networkConfigurationName runnerName smokeRepository smokeWorkflowFile smokeAcrName gitHubId effectiveParametersFile runnerVnetResourceId runnerSubnetResourceId runnerGroupId networkConfigurationId hostedRunnerId' -split ' ')) { $cfg[$key] = '' }
 foreach ($key in @('tenantId') + $oidcIdentityFields) { $cfg[$key] = '' }
@@ -334,7 +347,7 @@ if ($Phase -eq 'Interactive') {
     $choice = Read-DefaultPrompt '1 All | 2 ResolveOrg | 3 AzureStack | 4 GitHubSync | 5 SmokeVerify' '1'
     $Phase = $phases[$choice] ?? $(throw 'Choose a phase from 1 to 5.')
 }
-$saved = @{}; $script:azureHandoffCleared = $false
+$saved = @{}
 if (Test-Path -LiteralPath $ConfigPath) {
     $saved = Get-Content -LiteralPath $ConfigPath -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
     if ($saved -isnot [System.Collections.IDictionary]) { throw 'Inputs must be a non-secret JSON object.' }
@@ -351,8 +364,22 @@ if (Test-Path -LiteralPath $ConfigPath) {
 if ($null -eq $saved['targetEnvironment'] -and $cfg.resourceGroupName -match '^rg-[a-z0-9-]+-[a-z0-9-]+-(?<env>dev|uat|prd)-[a-z0-9]+$') {
     $cfg.targetEnvironment = $Matches.env.ToLowerInvariant()
 }
-$hadRecordedOidcIdentity = $saved['applyManagedIdentityClientId'] -or $saved['planManagedIdentityClientId']
+$hadRecordedOidcIdentity = [bool]($saved['oidcTrustRecorded'] -or $saved['applyManagedIdentityClientId'] -or $saved['planManagedIdentityClientId'] -or
+    @($saved['oidcApplySubjects'] ?? @()).Count -or @($saved['oidcRepositories'] ?? @()).Count)
+if ($hadRecordedOidcIdentity) { $cfg.oidcTrustRecorded = $true }
 $savedOrg = $cfg.organization
+$priorApplyAppId = [string]($saved['oidcApplyClientId'] ? $saved['oidcApplyClientId'] : $saved['existingApplyClientId'])
+$priorUsedApplyId = [string]($saved['applyManagedIdentityClientId'] ? $saved['applyManagedIdentityClientId'] : $priorApplyAppId)
+$priorApplySubjects = if (@($saved['oidcApplySubjects'] ?? @()).Count) { ,@($saved['oidcApplySubjects'] ?? @()) }
+elseif ($priorApplyAppId -and @($saved['oidcRepositories'] ?? @()).Count) {
+    $priorTier = ([string]($saved['targetEnvironment'] ?? 'dev')).ToLowerInvariant()
+    ,@($saved['oidcRepositories'] | ForEach-Object { "repo:$savedOrg/${_}:environment:$priorTier-apply" })
+} else { ,@() }
+# Persist legacy ownership before edits can change the organization or tier used to reconstruct it.
+if ($priorApplyAppId -and $priorApplySubjects.Count) {
+    $cfg.oidcApplyClientId = $priorApplyAppId
+    $cfg.oidcApplySubjects = $priorApplySubjects
+}
 $savedTarget = Get-BootstrapTarget
 $azure = $Phase -in 'All', 'AzureStack'
 $orgPhase = $Phase -in 'All', 'ResolveOrg', 'GitHubSync'
@@ -387,7 +414,6 @@ if ($azure -or $sync) { Read-Fields targetEnvironment; if ($cfg.bootstrapOidc) {
 Assert-Required targetEnvironment
 $planEnv = $cfg.targetEnvironment.ToLowerInvariant(); $applyEnv = "$planEnv-apply"; $envName = if ($rgParts) { $rgParts.env.ToLowerInvariant() } else { $planEnv }
 if ($cfg.organization -ne $savedOrg -or $cfg.existingApplyClientId -ne $saved['existingApplyClientId'] -or $planEnv -ne $saved['targetEnvironment']) { $cfg.oidcRepositories = @() }
-$priorOidcRepos = @($cfg.oidcRepositories)
 if ($cfg.existingApplyClientId -and $cfg.existingApplyClientId -eq $cfg.planManagedIdentityClientId) { throw 'Plan and Apply client IDs must be distinct.' }
 if ($Phase -eq 'GitHubSync' -and $cfg.bootstrapOidc -and $cfg.effectiveParametersFile -and -not (Test-PinnedParameters)) { throw 'OIDC selection changed; rerun -Phase AzureStack before syncing OIDC variables.' }
 if ($azure) {
@@ -421,23 +447,28 @@ if (-not $NonInteractive) {
     Save-Inputs
     Write-Host ".\scripts\Start-RunnerBootstrap.ps1 -Phase $Phase -ConfigPath '$($ConfigPath.Replace("'", "''"))'"
 }
-if ($azure -or ($smoke -and $cfg.smokeAcrName) -or ($sync -and $cfg.bootstrapOidc -and $cfg.existingApplyClientId)) {
-    $version = (Invoke-BootstrapCli az @('version', '-o', 'json')).Output | ConvertFrom-Json -AsHashtable
-    if ($version['azure-cli'] -notmatch '^(\d+\.\d+\.\d+)$' -or [version]$Matches[1] -lt [version]'2.76.0') { throw 'Azure CLI 2.76.0 or newer is required.' }
-    if ((Invoke-BootstrapCli az @('account', 'show', '-o', 'none') -AllowFailure).ExitCode -ne 0) {
-        if ($NonInteractive) { throw 'Azure CLI sign-in is required.' }
-        $tenantId = Read-DefaultPrompt 'Tenant ID' ''
-        if ($tenantId -notmatch "^$guidPattern$") { throw 'Invalid Tenant ID GUID.' }
-        $null = Invoke-BootstrapCli az @('login', '--use-device-code', '--tenant', $tenantId, '-o', 'none')
-    }
-    if ($cfg.subscriptionId) { $null = Invoke-BootstrapCli az @('account', 'set', '--subscription', $cfg.subscriptionId) }
-}
 $oldGhToken = $env:GH_TOKEN
+$oldAzSub = ''
 $applied = $false
 $script:pendingRepositories = $false
 $effective = $cfg.effectiveParametersFile
 $applyEnvBody = @{}
 try {
+    if ($azure -or ($smoke -and $cfg.smokeAcrName) -or ($sync -and $cfg.bootstrapOidc -and $cfg.existingApplyClientId)) {
+        $version = (Invoke-BootstrapCli az @('version', '-o', 'json')).Output | ConvertFrom-Json -AsHashtable
+        if ($version['azure-cli'] -notmatch '^(\d+\.\d+\.\d+)$' -or [version]$Matches[1] -lt [version]'2.76.0') { throw 'Azure CLI 2.76.0 or newer is required.' }
+        if ((Invoke-BootstrapCli az @('account', 'show', '-o', 'none') -AllowFailure).ExitCode -ne 0) {
+            if ($NonInteractive) { throw 'Azure CLI sign-in is required.' }
+            $tenantId = Read-DefaultPrompt 'Tenant ID' ''
+            if ($tenantId -notmatch "^$guidPattern$") { throw 'Invalid Tenant ID GUID.' }
+            $null = Invoke-BootstrapCli az @('login', '--use-device-code', '--tenant', $tenantId, '-o', 'none')
+        }
+        if ($cfg.subscriptionId) {
+            $currentSub = (Invoke-BootstrapCli az @('account', 'show', '--query', 'id', '-o', 'tsv') -AllowFailure).Output
+            if ($currentSub -match "^$guidPattern$" -and $currentSub -ne $cfg.subscriptionId) { $oldAzSub = $currentSub }
+            $null = Invoke-BootstrapCli az @('account', 'set', '--subscription', $cfg.subscriptionId)
+        }
+    }
     if ($orgPhase -or $smoke -or ($azure -and $cfg.bootstrapOidc)) {
         if ($orgPhase -and $cfg.bootstrapRepositories) {
             $status = Invoke-BootstrapCli gh @('auth', 'status', '--hostname', 'github.com') -AllowFailure
@@ -541,11 +572,13 @@ try {
             $apply = & $invokeStack $deploy
             foreach ($name in 'gitHubId', 'effectiveParametersFile', 'runnerVnetResourceId', 'runnerSubnetResourceId') { $cfg[$name] = $apply.$name }
             if ($cfg.bootstrapOidc) {
+                $cfg.oidcTrustRecorded = $true
                 foreach ($name in $oidcIdentityFields) { $cfg[$name] = $apply.$name }
                 if ($cfg.existingApplyClientId) { $cfg.applyManagedIdentityClientId = $cfg.existingApplyClientId; $cfg.applyManagedIdentityPrincipalId = '' }
                 if ($cfg.applyManagedIdentityClientId -and $cfg.applyManagedIdentityClientId -eq $cfg.planManagedIdentityClientId) { throw 'Plan and Apply client IDs must be distinct.' }
+                Write-ApplyIdentityChangeWarning $cfg.applyManagedIdentityClientId
+                $priorUsedApplyId = $cfg.applyManagedIdentityClientId
             }
-            $script:azureHandoffCleared = $false
             Save-Inputs
             $applied = $true
             if ($cfg.runnerVnetResourceId) { Write-Host "VNet peerings (provisioning states): $((Invoke-BootstrapCli az @('network', 'vnet', 'show', '--ids', $cfg.runnerVnetResourceId, '--query', 'virtualNetworkPeerings[].provisioningState', '-o', 'tsv') -AllowFailure).Output)" }
@@ -597,4 +630,7 @@ try {
     foreach ($field in $summary.PSObject.Properties) { Write-Host ('{0,-21} : {1}' -f $field.Name, $field.Value) }
     Write-Host '--- END PRIVATE RUNNER BOOTSTRAP SUMMARY ---'
     $summary
-} finally { $env:GH_TOKEN = $oldGhToken }
+} finally {
+    $env:GH_TOKEN = $oldGhToken
+    if ($oldAzSub) { $null = Invoke-BootstrapCli az @('account', 'set', '--subscription', $oldAzSub) -AllowFailure }
+}

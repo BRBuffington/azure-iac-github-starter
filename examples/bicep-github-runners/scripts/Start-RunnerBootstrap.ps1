@@ -129,9 +129,11 @@ function Get-BootstrapTarget {
     if ($cfg.bootstrapOidc) { $target += @($cfg.existingApplyClientId) + @($cfg.selectedRepositories | Sort-Object) }
     ConvertTo-Json -InputObject $target -Compress
 }
-function Get-NetworkTarget {
-    $keys = 'subscriptionId', 'resourceGroupName', 'location', 'scope', 'existingSubnetResourceId', 'existingVNetResourceGroupName',
-        'existingVNetName', 'existingSubnetName', 'carveRunnerSubnetPrefix', 'createVNetAddressPrefix', 'createRunnerSubnetPrefix'
+function Get-NetworkTarget([string] $Mode = $cfg.networkModeSelected, [switch] $Legacy) {
+    $keys = if ($Legacy) { 'subscriptionId', 'resourceGroupName', 'location', 'scope' } else { 'subscriptionId', 'resourceGroupName', 'stackName', 'location', 'scope' }
+    if ($Legacy -or $Mode -ne 'vnet') { $keys += 'existingSubnetResourceId', 'existingVNetResourceGroupName', 'existingVNetName', 'existingSubnetName' }
+    if ($Legacy -or $Mode -notin 'vnet', 'existing') { $keys += 'carveRunnerSubnetPrefix' }
+    if ($Legacy -or $Mode -notin 'carve', 'existing') { $keys += 'createVNetAddressPrefix', 'createRunnerSubnetPrefix' }
     Get-ShortHash ($cfg[$keys] -join '|') 32
 }
 function Clear-AzureHandoff {
@@ -430,11 +432,14 @@ if ($priorApplyAppId -and $priorApplySubjects.Count) {
     $cfg.oidcApplySubjects = $priorApplySubjects
 }
 $savedTarget = Get-BootstrapTarget
-$savedNetworkTarget = if ($cfg.appliedNetworkTargetHash) { $cfg.appliedNetworkTargetHash } else { Get-NetworkTarget }
 if (-not $saved.ContainsKey('networkModeSelected')) {
     if ($cfg.runnerVnetResourceId) { $cfg.networkModeSelected = 'vnet' }
     elseif ($cfg.effectiveParametersFile -match '-carve(\.sub)?\.bicepparam$') { $cfg.networkModeSelected = 'carve' }
 }
+$savedMode = $cfg.networkModeSelected
+$beforeNetworkTarget = if ($cfg.appliedNetworkTargetHash) { $cfg.appliedNetworkTargetHash } else { Get-NetworkTarget $savedMode }
+# Migrate a matching pre-mode hash before prompts can change the saved inputs.
+if ($cfg.appliedNetworkTargetHash -and $beforeNetworkTarget -ceq (Get-NetworkTarget -Legacy)) { $beforeNetworkTarget = Get-NetworkTarget $savedMode }
 $azure = $Phase -in 'All', 'AzureStack'
 $orgPhase = $Phase -in 'All', 'ResolveOrg', 'GitHubSync'
 $sync = $Phase -in 'All', 'GitHubSync'
@@ -477,7 +482,7 @@ if ($cfg.organization -ne $savedOrg -or $cfg.existingApplyClientId -ne $saved['e
 if ($cfg.existingApplyClientId -and $cfg.existingApplyClientId -eq $cfg.planManagedIdentityClientId) { throw 'Plan and Apply client IDs must be distinct.' }
 if ($Phase -eq 'GitHubSync' -and $cfg.bootstrapOidc -and $cfg.effectiveParametersFile -and -not (Test-PinnedParameters)) { throw 'OIDC selection changed; rerun -Phase AzureStack before syncing OIDC variables.' }
 if ($azure) {
-    $pinned = $savedTarget -ceq (Get-BootstrapTarget) -and $savedNetworkTarget -ceq (Get-NetworkTarget) -and (Test-PinnedParameters)
+    $pinned = $savedTarget -ceq (Get-BootstrapTarget) -and $beforeNetworkTarget -ceq (Get-NetworkTarget $savedMode) -and (Test-PinnedParameters)
     if ($pinned -and (Split-Path -Leaf $cfg.effectiveParametersFile) -like 'bootstrap-*') {
         $pinned = (Split-Path -Leaf $cfg.effectiveParametersFile) -like "$(Get-BootstrapStem)-*"
     }
@@ -487,7 +492,7 @@ if ($azure) {
         if (-not $cfg.existingSubnetResourceId) { Read-Fields existingVNetName, existingVNetResourceGroupName, existingSubnetName, carveRunnerSubnetPrefix }
         Read-Fields createVNetAddressPrefix; if ($cfg.createVNetAddressPrefix) { Read-Fields createRunnerSubnetPrefix, dnsServers, firewallNextHopIpAddress }
     }
-    if ($savedNetworkTarget -cne (Get-NetworkTarget)) {
+    if ($beforeNetworkTarget -cne (Get-NetworkTarget $savedMode)) {
         $pinned = $false
         foreach ($name in 'networkModeSelected', 'runnerVnetResourceId', 'runnerSubnetResourceId', 'appliedNetworkTargetHash') { $cfg[$name] = '' }
     }
@@ -661,7 +666,7 @@ try {
                 $cfg.networkModeSelected = if ($deploy['AllowOwnedVNet']) { 'vnet' } elseif ($effective -eq $carveFile) { 'carve' } else { 'existing' }
             }
             $cfg.createdBy = $effectiveCreatedBy; $cfg.dateCreated = $effectiveDateCreated
-            $cfg.appliedNetworkTargetHash = Get-NetworkTarget
+            $cfg.appliedNetworkTargetHash = Get-NetworkTarget $cfg.networkModeSelected
             if ($cfg.bootstrapOidc) {
                 $cfg.oidcTrustRecorded = $true
                 foreach ($name in $oidcIdentityFields) { $cfg[$name] = $apply.$name }

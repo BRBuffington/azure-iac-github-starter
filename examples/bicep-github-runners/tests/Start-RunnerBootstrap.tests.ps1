@@ -747,7 +747,20 @@ try {
         $record = Read-Fixture
         Assert-Equal $record.networkModeSelected $mode 'Persist the selected mode'
         if ($mode -eq 'existing') { continue }
-        if ($mode -eq 'carve') { $record.Remove('networkModeSelected'); $record.runnerVnetResourceId = '' }
+        if ($mode -eq 'carve') {
+            $record.createVNetAddressPrefix = if ($record.createVNetAddressPrefix -eq '10.240.32.0/20') { '10.240.48.0/20' } else { '10.240.32.0/20' }
+            Write-Fixture $record
+            $behavior.NetworkSelection = 'existing'
+            $calls.Clear(); $null = & $wizard @common @approve
+            $preview, $apply = Get-Calls deploy
+            $record = Read-Fixture
+            Assert-Equal $record.networkModeSelected 'carve' 'Unused VNet fallback edit preserves carve mode'
+            Assert-True ($preview.Options.ParametersFile -like '*-carve.sub.bicepparam' -and $apply.Options.ParametersFile -eq $preview.Options.ParametersFile) 'Preview and apply keep the carve parameters'
+            $record.Remove('networkModeSelected'); $record.runnerVnetResourceId = ''
+            $legacyKeys = 'subscriptionId', 'resourceGroupName', 'location', 'scope', 'existingSubnetResourceId', 'existingVNetResourceGroupName',
+                'existingVNetName', 'existingSubnetName', 'carveRunnerSubnetPrefix', 'createVNetAddressPrefix', 'createRunnerSubnetPrefix'
+            $record.appliedNetworkTargetHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($record[$legacyKeys] -join '|'))).Substring(0, 32).ToLowerInvariant()
+        }
         $record.selectedRepositories = @('runner-next')
         Write-Fixture $record
         $behavior.NetworkSelection = 'existing'

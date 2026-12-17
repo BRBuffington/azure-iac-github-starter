@@ -573,7 +573,7 @@ try {
         if (-not $preview.whatIfGuarded -or -not $effective) { throw 'Azure what-if did not return a guarded parameter selection.' }
         if ($script:pendingRepositories) { Write-Warning 'Azure apply deferred until pending private repositories are created.' }
         if (-not $script:pendingRepositories -and (Confirm-Action 'Confirm Azure Deployment Stack' "Apply Deployment Stack '$($cfg.stackName)' with denyDelete protection?")) {
-            if ($cfg.bootstrapOidc -and $cfg.applyApprovers.Count -and ($sync -or -not $cfg.existingApplyClientId)) { Set-OidcEnvironments $oidcEnvironments }
+            if ($cfg.bootstrapOidc -and $cfg.applyApprovers.Count -and (-not $cfg.existingApplyClientId)) { Set-OidcEnvironments $oidcEnvironments }
             if ($cfg.bootstrapOidc -and -not $cfg.existingApplyClientId) { $deploy.ConfirmApplyEnvironmentProtected = $true }
             if ($fallback -and $deploy.ContainsKey('FallbackCreateVNetParametersFile') -and $effective -eq $fallback) {
                 $deploy.AllowOwnedVNet = $true

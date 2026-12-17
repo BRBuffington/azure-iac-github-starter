@@ -465,10 +465,48 @@ try {
     Write-Fixture $appFixture
     Assert-Throws $unprotected { & $wizard @common @approve -Phase All }
     Assert-True (-not (Get-AppCalls create) -and -not (Get-Calls deploy)) 'No trust without protection'
+
+    $subCarve = $appFixture.Clone()
+    $subCarve.scope = 'sub'
+    $subCarve.githubBusinessId = '1003'
+    $subCarve.subscriptionId = '00000000-0000-0000-0000-000000000101'
+    $subCarve.resourceGroupName = 'rg-coe-runners-dev-eus'
+    $subCarve.existingVNetResourceGroupName = 'rg-spoke-network'
+    $subCarve.carveRunnerSubnetPrefix = '10.240.25.0/24'
+    Write-Fixture $subCarve
+    $calls.Clear()
+    $null = & $wizard @common @approve -Phase AzureStack -PreviewOnly
+    $subPreview = (Get-Calls deploy).Options
+    Assert-Equal $subPreview.Scope 'sub' 'Carve uses subscription scope'
+    Assert-True ($subPreview.ParametersFile -like '*-carve.sub.bicepparam') 'Carve selects the subscription parameter file'
+    $built = az bicep build-params --file $subPreview.ParametersFile --stdout --only-show-errors | ConvertFrom-Json
+    Assert-Equal $LASTEXITCODE 0 'Compile subscription-scope carve parameters'
+    $carve = ($built.parametersJson | ConvertFrom-Json).parameters.carveRunnerSubnet.value
+    Assert-Equal "$($carve.vnetResourceGroupName)/$($carve.vnetName)/$($carve.runnerSubnetName)|$($carve.runnerSubnetPrefix)" `
+        'rg-spoke-network/vnet-spoke/snet-runners-dev|10.240.25.0/24' 'Compiled carve targets the separate spoke'
+    $rgRoot = "/subscriptions/$($subPreview.SubscriptionId)/resourceGroups"
+    $ownedRgId = "$rgRoot/$($subPreview.ResourceGroupName)"
+    $spokeSubnetId = "$rgRoot/$($carve.vnetResourceGroupName)/providers/Microsoft.Network/virtualNetworks/$($carve.vnetName)/subnets/$($carve.runnerSubnetName)"
+    $whatIf = @{ status = 'Succeeded'; changes = @(
+        @{ resourceId = $ownedRgId; changeType = 'Create' }
+        @{ resourceId = $spokeSubnetId; changeType = 'Create'; after = @{ properties = @{ addressPrefix = $carve.runnerSubnetPrefix } } }
+    ) } | ConvertTo-Json -Depth 6
+    $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+    $guard = Join-Path $PSScriptRoot '../scripts/guard_whatif.py'
+    $guardResult = $whatIf | & $python $guard --owned-rg-id $ownedRgId --approved-supernet $subPreview.ApprovedSupernet
+    Assert-Equal $LASTEXITCODE 0 'The real what-if guard accepts the owned RG and cross-RG subnet'
+    Assert-Equal ($guardResult | ConvertFrom-Json).ok $true 'Guard reports ok'
+
     Write-Fixture ($appFixture + @{ applyApprovers = @('release-reviewer') })
+    $calls.Clear()
     $null = & $wizard @common @approve -Phase All -PreviewOnly
     Assert-True (-not (Get-CliCalls '* -X *') -and @(Get-Calls deploy).Count -eq 1) 'Preview makes no writes'
-    $calls.Clear(); $null = & $wizard @common @approve -Phase All
+    $calls.Clear()
+    $null = & $wizard @common -NonInteractive -Phase All -ConfirmInvoker {
+        param($Title)
+        $calls.Add(@{ Kind = 'confirm'; Title = $Title })
+        $true
+    }
     $built = az bicep build-params --file (Read-Fixture).effectiveParametersFile --stdout --only-show-errors | ConvertFrom-Json
     Assert-Equal $LASTEXITCODE 0 'Compile carve parameters'
     $params = ($built.parametersJson | ConvertFrom-Json).parameters
@@ -477,8 +515,10 @@ try {
     $preview, $apply = Get-Calls deploy
     Assert-True (-not $preview.Options['ExistingSubnetName'] -and -not $apply.Options['ConfirmApplyEnvironmentProtected']) 'Plan-only carve'
     $create = Get-AppCalls create
+    $confirmOidc = Get-Calls confirm | Where-Object Title -EQ 'Confirm OIDC'
     $put = Get-CliCalls '* -X PUT */environments/dev-apply *' | Select-Object -First 1
-    Assert-True ($put -and $calls.IndexOf($put) -lt $calls.IndexOf($apply) -and $calls.IndexOf($put) -lt $calls.IndexOf($create)) 'Protect before trust'
+    Assert-True ($confirmOidc -and $put -and $create -and $calls.IndexOf($apply) -lt $calls.IndexOf($confirmOidc) -and
+        $calls.IndexOf($confirmOidc) -lt $calls.IndexOf($put) -and $calls.IndexOf($put) -lt $calls.IndexOf($create)) 'Protect after OIDC confirmation and before App trust'
     Assert-Equal ($put.Body | ConvertFrom-Json).reviewers[0].id 42 'Numeric reviewer ID'
     $created = $create.Body | ConvertFrom-Json
     Assert-Equal $created.subject 'repo:contoso-org/runner-check:environment:dev-apply' 'Federate exact Apply subject'
@@ -653,4 +693,4 @@ try {
     if (Test-Path -LiteralPath $alternateInputs) { Remove-Item -LiteralPath $alternateInputs }
     Get-ChildItem -LiteralPath $configs -Filter "bootstrap-$stack-*.bicepparam" | Remove-Item
 }
-Write-Output "All $tests Start-RunnerBootstrap.ps1 cases passed (5 Bicep parameter compiles)."
+Write-Output "All $tests Start-RunnerBootstrap.ps1 cases passed (6 Bicep parameter compiles)."

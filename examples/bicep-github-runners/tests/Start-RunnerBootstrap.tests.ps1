@@ -91,7 +91,7 @@ $cli = {
         'gh api * repos/*' {
             if ($behavior.Repo -eq 'missing') { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
             elseif ($behavior.Repo -eq 'forbidden') { $exitCode = 1; 'gh: Forbidden (HTTP 403)' }
-            else { @{ visibility = $behavior.Repo; delete_branch_on_merge = $true; default_branch = 'trunk' } | ConvertTo-Json }
+            else { @{ visibility = $behavior.Repo; full_name = $behavior['RepoFullName'] ?? ($Arguments[-1] -replace '^repos/'); delete_branch_on_merge = $true; default_branch = 'trunk' } | ConvertTo-Json }
         }
         'gh workflow run *' { }
         'gh variable set *' { }
@@ -489,19 +489,32 @@ try {
     Assert-Equal "$($labels.Text)|$($labels.Body)" 'gh variable set RUNNER_LABELS --repo github.com/contoso-org/runner-check|["private-linux"]' 'Repository runner labels'
     $tests++
 
-    # A legacy handoff survives a tier edit saved in preview, then rotates only the owned App credential.
+    # Recorded trust blocks a tier edit, including on a legacy handoff and in preview.
     $legacy = Read-Fixture
     foreach ($key in 'oidcTrustRecorded', 'oidcApplyClientId', 'oidcApplySubjects') { $null = $legacy.Remove($key) }
     Write-Fixture $legacy
+    $calls.Clear()
+    Assert-Throws 'Refusing to change targetEnvironment while Plan/Apply identities are recorded*' {
+        & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+            param($Label)
+            if ($Label -like 'targetEnvironment *') { 'uat' } else { '' }
+        }
+    }
+    Assert-Equal $calls.Count 0 'Tier change stops before CLI, preview, or sync'
+    Assert-Equal (Read-Fixture).targetEnvironment 'dev' 'Rejected tier edit is not saved'
+    $tests++
+
+    # An organization edit clears the Azure handoff but retains ownership for pruning on the same App.
     $behavior.AppCredentials = ConvertTo-Json -InputObject @($created,
         @{ name = 'manual-trust'; subject = $created.subject; issuer = $created.issuer })
-    $calls.Clear()
-    $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+    $null = & $wizard @common -Phase All -PreviewOnly -PromptReader {
         param($Label)
-        if ($Label -like 'targetEnvironment *') { 'uat' } else { '' }
+        if ($Label -like 'organization *') { 'contoso-next' }
+        elseif ($Label -like 'selectedWorkflows *') { 'contoso-next/runner-check/.github/workflows/smoke.yml@refs/heads/main' }
+        else { '' }
     }
     $edited = Read-Fixture
-    Assert-Equal "$($edited.targetEnvironment)|$($edited.effectiveParametersFile)|$($edited.applyManagedIdentityClientId)" 'uat||' 'Save the new tier and drop the stale handoff'
+    Assert-Equal "$($edited.organization)|$($edited.targetEnvironment)|$($edited.effectiveParametersFile)|$($edited.applyManagedIdentityClientId)" 'contoso-next|dev||' 'Save the new organization and drop the stale handoff'
     Assert-True $edited.oidcTrustRecorded 'OIDC trust remains recorded after clearing the handoff'
     Assert-Equal "$($edited.oidcApplyClientId)|$($edited.oidcApplySubjects -join ',')" "$app|$($created.subject)" 'Legacy ownership is carried forward before saving the edit'
     Assert-True (-not (Get-AppCalls delete) -and -not (Get-AppCalls create)) 'Preview leaves credentials alone'
@@ -513,28 +526,14 @@ try {
     $calls.Clear(); $null = & $wizard @common @approve -Phase All
     $deletes = @(Get-AppCalls delete)
     Assert-Equal $deletes.Count 1 'Delete only the owned dev-apply credential'
-    Assert-True ($deletes[0].Text.EndsWith(" --federated-credential-id $($created.name)")) 'Delete the old exact subject hash'
+    Assert-True ($deletes[0].Text.EndsWith(" --id $app --federated-credential-id $($created.name)")) 'Delete the old exact subject hash from the same App'
     $rotated = (Get-AppCalls create).Body | ConvertFrom-Json
-    Assert-Equal $rotated.subject 'repo:contoso-org/runner-check:environment:uat-apply' 'Create the new tier subject'
+    $newOrgSubject = 'repo:contoso-next/runner-check:environment:dev-apply'
+    Assert-Equal $rotated.subject $newOrgSubject 'Create the new organization subject on the same tier'
     $rotatedInputs = Read-Fixture
     Assert-True ($rotatedInputs.oidcApplySubjects -is [array]) 'A single owned subject stays a JSON array'
     Assert-Equal ($rotatedInputs.oidcApplySubjects -join ',') $rotated.subject 'Record the new subject'
-    $tests++
-
-    # An organization change rotates exact subjects on the same App.
-    $behavior.AppCredentials = ConvertTo-Json -InputObject @($rotated)
-    $calls.Clear()
-    $null = & $wizard @common -Phase All -AutoApprove -PromptReader {
-        param($Label)
-        if ($Label -like 'organization *') { 'contoso-next' }
-        elseif ($Label -like 'selectedWorkflows *') { 'contoso-next/runner-check/.github/workflows/smoke.yml@refs/heads/main' }
-        else { '' }
-    }
-    $deletes = @(Get-AppCalls delete)
-    Assert-Equal $deletes.Count 1 'Remove one old organization subject'
-    Assert-True ($deletes[0].Text.EndsWith(" --federated-credential-id $($rotated.name)")) 'Delete the old organization exact subject hash'
-    $newOrgSubject = 'repo:contoso-next/runner-check:environment:uat-apply'
-    Assert-Equal ((Get-AppCalls create).Body | ConvertFrom-Json).subject $newOrgSubject 'Create the new organization subject'
+    Assert-Equal "$($rotatedInputs.organization)|$($rotatedInputs.existingApplyClientId)" "contoso-next|$app" 'Persist the organization edit on the same App'
     $tests++
 
     # A different App requires manual revocation; even matching old subjects on the new App are not ours to delete.
@@ -617,9 +616,32 @@ try {
         applyManagedIdentityClientId = "$app"; applyApprovers = @('release-reviewer'); existingApplyClientId = $newApp }
     $behavior.AppCredentials = '[]'
     $calls.Clear()
-    $null = & $wizard @common @approve -WarningVariable stackWarnings 3>$null
+    $behavior.Repo = 'public'
+    Assert-Throws '*exact GitHub name of a private repository*' { & $wizard @common @approve }
+    $behavior.Repo = 'private'; $behavior.RepoFullName = 'Contoso-Org/runner-check'
+    Assert-Throws '*exact GitHub name of a private repository*' { & $wizard @common @approve }
+    Assert-True (-not (Get-Calls deploy)) 'Standalone AzureStack still rejects public and noncanonical repositories before deployment'
+    $null = $behavior.Remove('RepoFullName')
+    $calls.Clear()
+    $stackResult = & $wizard @common @approve -WarningVariable stackWarnings 3>$null
+    Assert-Equal $stackResult.Mode 'Applied' 'Standalone AzureStack succeeds with an existing Apply App and approvers'
+    Assert-True (-not (Get-AppCalls)) 'Standalone AzureStack skips all Apply App credential calls'
+    Assert-True (-not (Get-CliCalls 'gh api * users/*') -and -not (Get-CliCalls 'gh api */environments/dev-apply*')) 'Standalone AzureStack skips reviewer lookup and Apply environment reads and writes'
+    Assert-True (Get-CliCalls 'gh api * repos/contoso-org/runner-check') 'Standalone AzureStack verifies the repository for Plan trust'
     Assert-Equal (@($stackWarnings) -join '|') "Apply OIDC identity changed from '$app'; revoke federated credentials on the previous Apply identity manually." 'Warn on UAMI-to-App switch during AzureStack'
-    Assert-True ((Read-Fixture).oidcTrustRecorded -and -not (Get-AppCalls create)) 'Stage 3 records OIDC trust before GitHub sync'
+    Assert-True (Read-Fixture).oidcTrustRecorded 'Stage 3 records OIDC trust before GitHub sync'
+    $tests++
+
+    # Without recorded trust, an interactive preview can save a corrected tier.
+    Write-Fixture @{ bootstrapOidc = $true; githubBusinessId = '1003'; targetEnvironment = 'dev'; existingApplyClientId = "$app" }
+    $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader { '' }
+    Assert-True (-not (Read-Fixture).oidcTrustRecorded) 'A preview does not record OIDC trust'
+    $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+        param($Label)
+        if ($Label -like 'targetEnvironment *') { 'uat' } else { '' }
+    }
+    $edited = Read-Fixture
+    Assert-Equal "$($edited.targetEnvironment)|$($edited.effectiveParametersFile)|$($edited.planManagedIdentityClientId)" 'uat||' 'Untrusted preview can persist a tier edit without recording a handoff'
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport

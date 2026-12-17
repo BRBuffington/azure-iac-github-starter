@@ -302,12 +302,13 @@ function Get-ApplyCredentials {
     $fic = ConvertFrom-Json -InputObject $probe.Output -AsHashtable -NoEnumerate
     if ($fic -isnot [array]) { throw 'Expected an Apply federated credential list.' }; return ,$fic
 }
-function Test-OidcRepositories {
+function Test-OidcRepositories([switch] $RepositoryOnly) {
     foreach ($repo in $cfg.selectedRepositories) {
         $slug = "$($cfg.organization)/$repo"; $current = Get-RepoObject "repos/$slug"
         $endpoint = "repos/$slug/environments/$applyEnv"
         if (-not $current -and $script:pendingRepositories) { continue }
         if (-not $current -or $current['visibility'] -ne 'private' -or ($current['full_name'] -and $current['full_name'] -cne $slug)) { throw "OIDC requires the exact GitHub name of a private repository: '$slug'." }
+        if ($RepositoryOnly) { continue }
         $releaseVar = Get-RepoObject "repos/$slug/actions/variables/RELEASE_BRANCH"
         $releaseBranch = if ($releaseVar -and $releaseVar['value']) { [string]$releaseVar['value'] } else { [string]($current['default_branch'] ?? 'main') }
         if ($cfg.applyApprovers.Count) {
@@ -420,6 +421,10 @@ if ($rgParts -and $null -eq $saved['targetEnvironment']) { $cfg.targetEnvironmen
 if ($azure -or $sync) { Read-Fields targetEnvironment; if ($cfg.bootstrapOidc) { Read-Fields existingApplyClientId } }
 Assert-Required targetEnvironment
 $planEnv = $cfg.targetEnvironment.ToLowerInvariant(); $applyEnv = "$planEnv-apply"; $envName = if ($rgParts) { $rgParts.env.ToLowerInvariant() } else { $planEnv }
+if ($hadRecordedOidcIdentity -and $saved['targetEnvironment'] -and $planEnv -ne ([string]$saved['targetEnvironment']).Trim().ToLowerInvariant()) {
+    throw 'Refusing to change targetEnvironment while Plan/Apply identities are recorded; use a separate -ConfigPath per tier or revoke existing trust first.'
+}
+$deferApplyChecks = $Phase -eq 'AzureStack' -and [bool]$cfg.existingApplyClientId
 if ($cfg.organization -ne $savedOrg -or $cfg.existingApplyClientId -ne $saved['existingApplyClientId'] -or $planEnv -ne $saved['targetEnvironment']) { $cfg.oidcRepositories = @() }
 if ($cfg.existingApplyClientId -and $cfg.existingApplyClientId -eq $cfg.planManagedIdentityClientId) { throw 'Plan and Apply client IDs must be distinct.' }
 if ($Phase -eq 'GitHubSync' -and $cfg.bootstrapOidc -and $cfg.effectiveParametersFile -and -not (Test-PinnedParameters)) { throw 'OIDC selection changed; rerun -Phase AzureStack before syncing OIDC variables.' }
@@ -491,7 +496,7 @@ try {
             if (-not $env:GH_TOKEN) { throw 'GitHub CLI did not return credentials. Sign in or set GH_TOKEN.' }
         }
     }
-    if (($azure -or $sync) -and $cfg.bootstrapOidc -and $cfg.applyApprovers.Count) {
+    if (($azure -or $sync) -and $cfg.bootstrapOidc -and $cfg.applyApprovers.Count -and -not $deferApplyChecks) {
         $applyEnvBody.reviewers = @(foreach ($approver in $cfg.applyApprovers) {
             $user = Get-RepoObject "users/$approver"
             if (-not $user -or $user['type'] -cne 'User' -or ($user['id'] -isnot [int] -and $user['id'] -isnot [long]) -or $user['id'] -lt 1) { throw "Apply approver '$approver' is not a GitHub user with a numeric ID." }
@@ -516,9 +521,9 @@ try {
     if ($azure -and $cfg.bootstrapOidc) {
         $cfg.tenantId = (Invoke-BootstrapCli az (@('account', 'show', '--query', 'tenantId', '-o', 'tsv') + $subscription)).Output
         if ($cfg.tenantId -notmatch "^$guidPattern$") { throw 'Invalid Azure subscription tenantId.' }
-        $null = Get-ApplyCredentials
+        if (-not $deferApplyChecks) { $null = Get-ApplyCredentials }
         if ($orgPhase -and $cfg.bootstrapRepositories -and (Invoke-RepositoryBootstrap)) { $applied = $true }
-        $oidcEnvironments = Test-OidcRepositories
+        $oidcEnvironments = Test-OidcRepositories -RepositoryOnly:$deferApplyChecks
     }
     Write-StageBanner 3 'Guarded Azure Runner Stack Preview & Confirmed Apply'
     if ($azure) {
@@ -568,7 +573,7 @@ try {
         if (-not $preview.whatIfGuarded -or -not $effective) { throw 'Azure what-if did not return a guarded parameter selection.' }
         if ($script:pendingRepositories) { Write-Warning 'Azure apply deferred until pending private repositories are created.' }
         if (-not $script:pendingRepositories -and (Confirm-Action 'Confirm Azure Deployment Stack' "Apply Deployment Stack '$($cfg.stackName)' with denyDelete protection?")) {
-            if ($cfg.bootstrapOidc -and $cfg.applyApprovers.Count) { Set-OidcEnvironments $oidcEnvironments }
+            if ($cfg.bootstrapOidc -and $cfg.applyApprovers.Count -and ($sync -or -not $cfg.existingApplyClientId)) { Set-OidcEnvironments $oidcEnvironments }
             if ($cfg.bootstrapOidc -and -not $cfg.existingApplyClientId) { $deploy.ConfirmApplyEnvironmentProtected = $true }
             if ($fallback -and $deploy.ContainsKey('FallbackCreateVNetParametersFile') -and $effective -eq $fallback) {
                 $deploy.AllowOwnedVNet = $true

@@ -79,10 +79,15 @@ $cli = {
         'gh api * -X *' { break }
         'gh api * users/release-reviewer' { '{"id":42,"type":"User"}'; break }
         'gh api */rulesets?*' { "[[{`"name`":`"protect-default-branch`",`"enforcement`":`"$($behavior.RulesetEnforcement)`"}]]"; break }
-        'gh api */deployment-branch-policies*' { if ($text -like '*--slurp') { '[{"branch_policies":[]}]' } else { '{"branch_policies":[]}' }; break }
+        'gh api */deployment-branch-policies*' { if ($text -like '*--slurp') { $behavior['BranchPolicyPages'] ?? '[{"branch_policies":[]}]' } else { '{"branch_policies":[]}' }; break }
         'gh api */branches/*/protection' { $exitCode = 1; 'gh: Not Found (HTTP 404)'; break }
         'gh api */rules/branches/*' { '[]'; break }
         'gh api */environments/*' { $behavior['Environment'] ?? '{}'; break }
+        'gh api */actions/variables/RELEASE_BRANCH' {
+            if ($behavior['ReleaseBranch']) { @{ name = 'RELEASE_BRANCH'; value = $behavior.ReleaseBranch } | ConvertTo-Json }
+            else { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
+            break
+        }
         'gh api * repos/*' {
             if ($behavior.Repo -eq 'missing') { $exitCode = 1; 'gh: Not Found (HTTP 404)' }
             elseif ($behavior.Repo -eq 'forbidden') { $exitCode = 1; 'gh: Forbidden (HTTP 403)' }
@@ -569,11 +574,30 @@ try {
     $policy = ((Get-CliCalls '* -X PUT */environments/uat-apply *').Body | ConvertFrom-Json).deployment_branch_policy
     $branch = Get-CliCalls '* -X POST */environments/uat-apply/deployment-branch-policies *'
     Assert-True ($policy.protected_branches -eq $false -and $policy.custom_branch_policies -and ($branch.Body | ConvertFrom-Json).name -ceq 'trunk') 'UAT pins the default branch'
+    $release = Get-CliCalls 'gh variable set RELEASE_BRANCH *'
+    Assert-Equal "$($release.Text)|$($release.Body)" 'gh variable set RELEASE_BRANCH --repo github.com/contoso-org/runner-check|trunk' 'Seed missing release branch from the default'
     $deletes = @(Get-AppCalls delete)
     Assert-True ($deletes.Count -eq 1 -and $deletes[0].Text -like "* $ownedName" -and
         $calls.IndexOf($deletes[0]) -lt $calls.IndexOf((Get-AppCalls create))) 'Delete owned trust before rotation at capacity'
     Assert-Equal ((Read-Fixture).oidcRepositories -join ',') 'runner-check' 'Persist ownership after OIDC sync'
     $tests++
+
+    $behavior.ReleaseBranch = 'release'
+    $uatFixture = $oidc + @{ targetEnvironment = 'uat'; applyManagedIdentityClientId = "$app" }
+    Write-Fixture ($uatFixture + @{ applyApprovers = @('release-reviewer') })
+    $calls.Clear(); $null = & $wizard @common @approve
+    $branch = Get-CliCalls '* -X POST */environments/uat-apply/deployment-branch-policies *'
+    Assert-Equal ($branch.Body | ConvertFrom-Json).name 'release' 'UAT pins the explicit release branch'
+    Assert-True (-not (Get-CliCalls 'gh variable set RELEASE_BRANCH *')) 'Preserve the existing release branch variable'
+    $behavior.Environment = $reviewed -replace '}$', ',"deployment_branch_policy":{"custom_branch_policies":true}}'
+    $behavior.BranchPolicyPages = '[{"branch_policies":[{"name":"release","type":"branch"}]}]'
+    Write-Fixture $uatFixture
+    $calls.Clear(); $null = & $wizard @common @approve
+    Assert-True (Get-CliCalls 'gh variable set AZURE_CD_CLIENT_ID *--env uat-apply') 'Existing UAT release branch policy passes preflight'
+    Assert-True (-not (Get-CliCalls 'gh variable set RELEASE_BRANCH *')) 'Do not overwrite the release branch on replay'
+    $null = $behavior.Remove('BranchPolicyPages'); $null = $behavior.Remove('ReleaseBranch')
+    $tests++
+
     $behavior.Environment = '{}'
     Write-Fixture ($oidc + @{ targetEnvironment = 'dev'; applyManagedIdentityClientId = "$app" })
     $calls.Clear()

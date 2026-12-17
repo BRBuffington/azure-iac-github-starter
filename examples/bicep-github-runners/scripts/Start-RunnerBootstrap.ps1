@@ -218,9 +218,9 @@ function Invoke-RepositoryBootstrap {
     }
     return $true
 }
-function Test-DefaultBranchPolicy($PolicyPath, [string] $DefaultBranch) {
+function Test-DeploymentBranchPolicy($PolicyPath, [string] $Branch) {
     $policies = foreach ($page in (Get-RepoObject $PolicyPath -Paginate)) { $page['branch_policies'] }
-    return [bool]($policies | Where-Object { $_ -and $_['name'] -ceq $DefaultBranch -and $_['type'] -eq 'branch' })
+    return [bool]($policies | Where-Object { $_ -and $_['name'] -ceq $Branch -and $_['type'] -eq 'branch' })
 }
 function Set-OidcEnvironments($Environments) {
     foreach ($environment in $Environments) {
@@ -229,9 +229,9 @@ function Set-OidcEnvironments($Environments) {
         $null = Invoke-BootstrapCli gh @('api', '--hostname', 'github.com', '-X', 'PUT', $endpoint, '--input', '-') ($body | ConvertTo-Json -Depth 4 -Compress)
         if ($body['deployment_branch_policy']) {
             $policyPath = "$endpoint/deployment-branch-policies"
-            $defaultBranch = $environment.DefaultBranch
-            if (-not (Test-DefaultBranchPolicy $policyPath $defaultBranch)) {
-                $branchPolicy = @{ name = $defaultBranch; type = 'branch' } | ConvertTo-Json -Compress
+            $releaseBranch = $environment.ReleaseBranch
+            if (-not (Test-DeploymentBranchPolicy $policyPath $releaseBranch)) {
+                $branchPolicy = @{ name = $releaseBranch; type = 'branch' } | ConvertTo-Json -Compress
                 $null = Invoke-BootstrapCli gh @('api', '--hostname', 'github.com', '-X', 'POST', $policyPath, '--input', '-') $branchPolicy
             }
         }
@@ -265,8 +265,14 @@ function Invoke-OidcVariableBootstrap {
         $null = Invoke-BootstrapCli az ($appArgs + @('create', '--id', $appId, '-o', 'none')) $body
     }
     foreach ($repo in $cfg.selectedRepositories) {
-        $target = @('--repo', "github.com/$($cfg.organization)/$repo")
+        $slug = "$($cfg.organization)/$repo"; $target = @('--repo', "github.com/$slug")
         if ($cfg.runnerName) { $null = Invoke-BootstrapCli gh (@('variable', 'set', 'RUNNER_LABELS') + $target) (ConvertTo-Json -InputObject @($cfg.runnerName) -Compress) }
+        $releaseVar = Get-RepoObject "repos/$slug/actions/variables/RELEASE_BRANCH"
+        if ($null -eq $releaseVar) {
+            $current = Get-RepoObject "repos/$slug"
+            $defaultBranch = [string](($current ?? @{})['default_branch'] ?? 'main')
+            if ($defaultBranch -cne 'main') { $null = Invoke-BootstrapCli gh (@('variable', 'set', 'RELEASE_BRANCH') + $target) $defaultBranch }
+        }
         foreach ($environment in $planEnv, $applyEnv) {
             $envTarget = $target + @('--env', $environment)
             foreach ($name in $vars.Keys) { $null = Invoke-BootstrapCli gh (@('variable', 'set', $name) + $envTarget) $vars[$name] }
@@ -302,17 +308,18 @@ function Test-OidcRepositories {
         $endpoint = "repos/$slug/environments/$applyEnv"
         if (-not $current -and $script:pendingRepositories) { continue }
         if (-not $current -or $current['visibility'] -ne 'private' -or ($current['full_name'] -and $current['full_name'] -cne $slug)) { throw "OIDC requires the exact GitHub name of a private repository: '$slug'." }
-        $defaultBranch = [string]($current['default_branch'] ?? 'main')
+        $releaseVar = Get-RepoObject "repos/$slug/actions/variables/RELEASE_BRANCH"
+        $releaseBranch = if ($releaseVar -and $releaseVar['value']) { [string]$releaseVar['value'] } else { [string]($current['default_branch'] ?? 'main') }
         if ($cfg.applyApprovers.Count) {
-            Write-Host "  PUT $endpoint (required reviewers$(if ($planEnv -in 'uat', 'prd') { "; ensure $defaultBranch branch policy" }))"
-            @{ Path = $endpoint; DefaultBranch = $defaultBranch }
+            Write-Host "  PUT $endpoint (required reviewers$(if ($planEnv -in 'uat', 'prd') { "; ensure $releaseBranch branch policy" }))"
+            @{ Path = $endpoint; ReleaseBranch = $releaseBranch }
         }
         else {
             $apply = (Get-RepoObject $endpoint) ?? @{}; $policy = $apply['deployment_branch_policy'] ?? @{}
             $reviewers = $apply['protection_rules'] | Where-Object { $_ -and $_['type'] -eq 'required_reviewers' -and ($_['reviewers'] ?? @()).Count -gt 0 }
-            $branchRef = [uri]::EscapeDataString($defaultBranch)
+            $branchRef = [uri]::EscapeDataString($releaseBranch)
             $branchPolicy = $planEnv -notin 'uat', 'prd' -or
-                ($policy['custom_branch_policies'] -and (Test-DefaultBranchPolicy "$endpoint/deployment-branch-policies" $defaultBranch)) -or
+                ($policy['custom_branch_policies'] -and (Test-DeploymentBranchPolicy "$endpoint/deployment-branch-policies" $releaseBranch)) -or
                 ($policy['protected_branches'] -and ($null -ne (Get-RepoObject "repos/$slug/branches/$branchRef/protection") -or
                     ((Get-RepoObject "repos/$slug/rules/branches/$branchRef") ?? @()).Count -gt 0))
             if (-not $reviewers -or -not $branchPolicy) { throw "OIDC requires '$applyEnv' environment protection on '$slug'." }

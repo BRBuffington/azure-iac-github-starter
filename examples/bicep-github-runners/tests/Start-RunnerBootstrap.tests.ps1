@@ -1033,10 +1033,60 @@ try {
     $behavior.Remove('RouteTableRegion')
     $tests++
 
+    $firstCarve = @{ githubBusinessId = '1003'; scope = 'rg'; networkModeSelected = ''; existingSubnetEgressConfirmed = $false
+        existingSubnetResourceId = ''; existingVNetName = 'vnet-spoke'; existingVNetResourceGroupName = $networkRg
+        existingSubnetName = 'snet-new'; carveRunnerSubnetPrefix = '10.240.25.0/24'; createVNetAddressPrefix = ''; runnerEgressChoice = '1' }
+    foreach ($reply in 'n', 'y') {
+        Write-Fixture $firstCarve
+        $calls.Clear(); $choices.Clear()
+        $result = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+            param($Label)
+            $choices.Add($Label)
+            if ($Label -like 'If snet-new already exists,*') { $reply } else { '' }
+        }
+        Assert-True ($choices -contains 'If snet-new already exists, does it already have outbound access to GitHub? (y/n; answer n if it does not exist yet) [False]') 'Prompt allows no for a subnet that may not exist'
+        Assert-Equal $result.Mode 'PreviewOnly' 'First-run carve reaches preview even without confirmation'
+        $options = (Get-Calls deploy).Options
+        Assert-True ($options.FallbackCarveSubnetParametersFile -like '*-carve.bicepparam') 'Pass the carve fallback'
+        Assert-Equal $options.ContainsKey('RefuseExistingSubnet') ($reply -eq 'n') 'Only unconfirmed reuse passes the refusal switch'
+        Assert-Equal (Read-Fixture).existingSubnetEgressConfirmed ($reply -eq 'y') 'Save the explicit egress answer'
+    }
+    Write-Fixture $firstCarve
+    $calls.Clear()
+    $behavior.NetworkSelection = 'carve'
+    $null = & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove
+    $behavior.NetworkSelection = 'existing'
+    $preview, $apply = (Get-Calls deploy).Options
+    Assert-True ($preview['RefuseExistingSubnet'] -and $apply['Apply']) 'Unconfirmed reuse is guarded before the apply handoff'
+    Assert-Equal $apply.ParametersFile $preview.FallbackCarveSubnetParametersFile 'Apply only the previewed carve parameters'
+    Assert-True (-not $apply.ContainsKey('RefuseExistingSubnet')) 'Carve apply does not select an existing subnet'
+    $tests++
+
+    foreach ($case in @(
+        @{ Id = ''; Vnet = 'vnet-spoke'; Carve = '10.240.25.0/24'; VnetPrefix = ''; Name = 'snet-runners-prd'; Fallback = 'FallbackCarveSubnetParametersFile' },
+        @{ Id = $subnet; Vnet = ''; Carve = ''; VnetPrefix = $fixture.createVNetAddressPrefix; Name = 'snet-runners'; Fallback = 'FallbackCreateVNetParametersFile' }
+    )) {
+        Write-Fixture @{ githubBusinessId = '1003'; scope = 'rg'; networkModeSelected = ''; existingSubnetName = ''
+            existingSubnetResourceId = $case.Id; existingVNetName = $case.Vnet; carveRunnerSubnetPrefix = $case.Carve
+            createVNetAddressPrefix = $case.VnetPrefix; runnerEgressChoice = '1'; existingSubnetEgressConfirmed = $false }
+        $calls.Clear()
+        $null = & $wizard @common -Phase AzureStack -NonInteractive -PreviewOnly
+        $options = (Get-Calls deploy).Options
+        Assert-Equal $options.ExistingSubnetName $case.Name 'Pass the resolved subnet name even if the input name is blank'
+        Assert-True ($options['RefuseExistingSubnet'] -and $options[$case.Fallback]) 'Blank name and resource-ID-only inputs do not bypass the guard'
+    }
+    $tests++
+
     Write-Fixture @{ githubBusinessId = '1003'; createVNetAddressPrefix = ''; firewallNextHopIpAddress = ''; existingSubnetEgressConfirmed = $false }
     $calls.Clear()
     Assert-Throws '*Explicitly confirm that outbound access to GitHub is already in place*' {
         & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove
+    }
+    Assert-Throws '*Explicitly confirm that outbound access to GitHub is already in place*' {
+        & $wizard @common -Phase AzureStack -PromptReader {
+            param($Label)
+            if ($Label -like 'Confirm outbound access to GitHub*') { 'n' } else { '' }
+        }
     }
     Assert-Equal $calls.Count 0 'AutoApprove is not existing-subnet egress confirmation'
     $null = & $wizard @common -Phase AzureStack -PromptReader {
@@ -1052,6 +1102,7 @@ try {
     $calls.Clear()
     $null = & $wizard @common -Phase AzureStack -NonInteractive -PreviewOnly
     Assert-Equal (Get-Calls deploy).Options.ParametersFile $pin 'Legacy pin replays without egress fields or a firewall IP'
+    Assert-True (-not (Get-Calls deploy).Options.ContainsKey('RefuseExistingSubnet')) 'Pinned replay does not add the first-run guard'
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport

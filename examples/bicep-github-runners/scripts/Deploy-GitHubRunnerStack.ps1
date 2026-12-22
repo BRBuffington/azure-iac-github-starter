@@ -15,7 +15,8 @@ param(
     [string] $ExistingSubnetName = '', [string] $ExistingNsgName = '',
     [string] $ApprovedSupernet = '', [string] $ReservedCidrsFile = '',
     [ValidateSet('', 'none', 'denyDelete', 'denyWriteAndDelete')][string] $DenySettingsMode = '',
-    [string] $NetworkSettingsName = '', [switch] $Apply, [switch] $SkipBranchGuard, [switch] $ConfirmApplyEnvironmentProtected
+    [string] $NetworkSettingsName = '', [switch] $Apply, [switch] $SkipBranchGuard, [switch] $ConfirmApplyEnvironmentProtected,
+    [switch] $RefuseExistingSubnet
 )
 
 Set-StrictMode -Version Latest
@@ -79,6 +80,7 @@ function Remove-StaleWorkflowCredentials($Outputs, $Oidc, [string] $TargetEnv) {
 
 if (-not (Test-Path -LiteralPath $ParametersFile -PathType Leaf)) { throw "ParametersFile '$ParametersFile' does not exist." }
 if ($Apply -and [string]::IsNullOrWhiteSpace($DenySettingsMode)) { throw '-DenySettingsMode is required with -Apply.' }
+if ($RefuseExistingSubnet -and [string]::IsNullOrWhiteSpace($ExistingSubnetName)) { throw '-ExistingSubnetName is required with -RefuseExistingSubnet.' }
 if ($ExistingSubnetName -and -not $ExistingVNetName) { throw '-ExistingVNetName is required with -ExistingSubnetName.' }
 if ($FallbackCarveSubnetParametersFile -and -not $ExistingSubnetName) { throw '-ExistingSubnetName is required with -FallbackCarveSubnetParametersFile.' }
 foreach ($name in 'FallbackCarveSubnetParametersFile', 'FallbackCreateVNetParametersFile') {
@@ -117,6 +119,9 @@ else {
     if ($ExistingSubnetName) {
         Assert-Resolved (Invoke-AzureCli network @subnetArgs --query id --output tsv) 'Existing subnet'
     }
+}
+if ($RefuseExistingSubnet -and $effectiveParametersFile -eq $ParametersFile) {
+    throw "Existing subnet '$ExistingSubnetName' resolved, but outbound access to GitHub was not confirmed. Set existingSubnetEgressConfirmed to true after verifying egress, or use another subnet name."
 }
 if ($ExistingNsgName -and -not $usingFallback) {
     Assert-Resolved (Invoke-AzureCli network nsg show --resource-group $networkRg --name $ExistingNsgName --query id --output tsv) 'Existing NSG'

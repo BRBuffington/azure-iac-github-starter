@@ -298,12 +298,39 @@ try {
         Assert-Equal ($guardArgs -contains '--allow-owned-vnet') ($expected -eq $createdParametersFile) 'Only the dedicated VNet is owned'
     }
 
+    foreach ($apply in $false, $true) {
+        Reset-Mocks
+        $global:providerRegistrationState = 'NotRegistered'
+        Assert-Throws -Pattern '*snet-existing*existingSubnetEgressConfirmed*use another subnet name*' -Action {
+            & $scriptPath @base @threeWay -RefuseExistingSubnet -Apply:$apply -DenySettingsMode none
+        }
+        Assert-True (Get-Call '^network vnet subnet show ') 'Resolve the named subnet before refusing it'
+        Assert-True (-not (Get-Call '^(deployment|stack|provider register) ')) 'Refuse before any deployment or provider registration'
+    }
+    foreach ($missing in 'network vnet subnet show ', 'network vnet show ') {
+        Reset-Mocks
+        $global:blankNetworkCommand = $missing
+        $global:networkProbeError = 'ResourceNotFound'
+        $expected = if ($missing -like '*subnet*') { $carve } else { $createdParametersFile }
+        Assert-Equal (& $scriptPath @base @threeWay -RefuseExistingSubnet).effectiveParametersFile $expected 'NotFound keeps the normal fallback order'
+    }
+    Reset-Mocks
+    Assert-Throws -Pattern '*-ExistingSubnetName is required with -RefuseExistingSubnet*' -Action {
+        & $scriptPath @base -ExistingVNetName vnet-existing -FallbackCreateVNetParametersFile $createdParametersFile -RefuseExistingSubnet
+    }
+    Assert-Equal $azCalls.Count 0 'Do not skip the refusal check with a blank subnet name'
+
     # 12. Do not select fallback on permission errors or preview against a missing RG.
     Reset-Mocks
     $global:blankNetworkCommand = 'network vnet show '
     $global:networkProbeError = 'AuthorizationFailed'
     Assert-Throws -Pattern '*network probe failed*AuthorizationFailed*' -Action { & $scriptPath @base @fallback }
     Assert-True (-not (Get-Call '^deployment ')) 'Do not preview on authorization failure'
+    Reset-Mocks
+    $global:blankNetworkCommand = 'network vnet subnet show '
+    $global:networkProbeError = 'AuthorizationFailed'
+    Assert-Throws -Pattern '*network probe failed*AuthorizationFailed*' -Action { & $scriptPath @base @threeWay -RefuseExistingSubnet }
+    Assert-True (-not (Get-Call '^deployment ')) 'Refusal does not turn a failed subnet probe into a fallback'
     Reset-Mocks
     $global:blankNetworkCommand = 'network vnet show '
     $global:resourceGroupExists = 'false'

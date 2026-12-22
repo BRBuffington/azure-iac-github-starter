@@ -88,6 +88,16 @@ Describe 'APN runner template' {
         }
     }
 
+    It 'offers only the shipped stack in Bicep CD dispatch and input validation' {
+        $workflow = Get-Content -LiteralPath (Join-Path $output '.github/workflows/bicep-cd.yml') -Raw
+        $choices = [regex]::Match($workflow,
+            '(?m)^ {6}stack_root:\n(?:^ {8}\S[^\n]*\n)*?^ {8}options:\n(?<items>(?:^ {10}[^\n]+\n)+)').Groups['items'].Value.Trim()
+        $roots = [regex]::Match($workflow,
+            '(?ms)^ {10}roots = \{\n(?<items>.*?)^ {10}\}').Groups['items'].Value.Trim()
+        Assert-True ($choices -ceq '- stacks/github-runners' -and $roots -ceq '"stacks/github-runners",') `
+            "Expected only stacks/github-runners; dispatch options: '$choices'; validation roots: '$roots'."
+    }
+
     It 'binds the dispatchable smoke workflow to the dev Plan identity and runner label' {
         $workflow = Get-Content -LiteralPath (Join-Path $output '.github/workflows/runner-smoke.yml') -Raw
         foreach ($contract in @('workflow_dispatch:', 'environment: dev', 'fromJSON(vars.RUNNER_LABELS_DEV)',

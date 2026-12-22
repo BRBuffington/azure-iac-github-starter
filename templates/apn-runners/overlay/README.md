@@ -10,8 +10,7 @@ gh repo create <org>/<repo> --private --template BRBuffington/apn-runners --clon
 Use **PowerShell 7** to run the [runner bootstrap wizard](stacks/github-runners/README.md).
 If you downloaded the ZIP, put the files in a private GitHub repository and clone
 it before using guarded apply or dispatching workflows.
-In Bicep CD, select `stacks/github-runners`; the other stack choices are not
-included in this template.
+Bicep CD offers only `stacks/github-runners`.
 
 The included `runner-smoke.yml` uses the `dev` Plan environment. Run the wizard's
 GitHub sync with OIDC bootstrap enabled and `targetEnvironment` set to `dev`.

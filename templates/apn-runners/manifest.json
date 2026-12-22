@@ -24,6 +24,16 @@
   ],
   "rewrites": [
     { "pattern": "examples/bicep-github-runners", "replacement": "stacks/github-runners" },
+    {
+      "destination": ".github/workflows/bicep-cd.yml",
+      "pattern": "(?m)^[ \\t]*- examples/bicep-ai-[a-z0-9-]+[ \\t]*\\n",
+      "replacement": ""
+    },
+    {
+      "destination": ".github/workflows/bicep-cd.yml",
+      "pattern": "(?m)^[ \\t]*\"examples/bicep-ai-[a-z0-9-]+\",[ \\t]*\\n",
+      "replacement": ""
+    },
     { "pattern": "examples/bicep-ai-([a-z0-9-]+)", "replacement": "stacks/$1" },
     {
       "destination": "stacks/github-runners/README.md",

@@ -1,0 +1,27 @@
+name: Runner OIDC smoke check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  runner-oidc-smoke:
+    runs-on: ${{ fromJSON(vars.RUNNER_LABELS_DEV) }}
+    environment: dev
+    steps:
+      - name: Azure OIDC login
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
+        with:
+          client-id: ${{ vars.AZURE_CI_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          allow-no-subscriptions: true
+
+      - name: Show runner addresses and Azure account
+        shell: pwsh
+        run: |
+          hostname -I
+          az account show --output json

@@ -1,0 +1,42 @@
+name: APN runner template drift
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/scripts/_guard_branch.py
+      - .github/scripts/explain_whatif.py
+      - .github/scripts/secret-posture.py
+      - .github/workflows/bicep-cd.yml
+      - .github/workflows/apn-template-drift.yml
+      - .gitignore
+      - examples/bicep-github-runners/README.md
+      - examples/bicep-github-runners/bicepconfig.json
+      - examples/bicep-github-runners/configs/common.bicepparam
+      - examples/bicep-github-runners/functions.bicep
+      - examples/bicep-github-runners/main.bicep
+      - examples/bicep-github-runners/modules/apn-network-settings.bicep
+      - examples/bicep-github-runners/modules/spoke-subnets.bicep
+      - examples/bicep-github-runners/resources.bicep
+      - examples/bicep-github-runners/types.bicep
+      - examples/bicep-github-runners/scripts/Deploy-GitHubRunnerStack.ps1
+      - examples/bicep-github-runners/scripts/Start-RunnerBootstrap.ps1
+      - examples/bicep-github-runners/scripts/Sync-GitHubPrivateRunner.ps1
+      - examples/bicep-github-runners/scripts/guard_whatif.py
+      - scripts/Publish-RunnerTemplate.ps1
+      - 'templates/apn-runners/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check published template
+        shell: pwsh
+        run: ./scripts/Publish-RunnerTemplate.ps1 -Check

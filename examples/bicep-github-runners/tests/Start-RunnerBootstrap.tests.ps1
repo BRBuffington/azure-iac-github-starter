@@ -15,7 +15,7 @@ $networkRg = 'rg-coe-network-prd-eus'
 $subnet = "/subscriptions/$sub/resourceGroups/$networkRg/providers/Microsoft.Network/virtualNetworks/vnet-spoke/subnets/snet-runners"
 $fixture = @{
     organization = 'contoso-org'; subscriptionId = $sub; resourceGroupName = 'rg-coe-runners-prd-eus'
-    stackName = $stack; existingSubnetResourceId = $subnet; approvedSupernet = '10.240.0.0/16'
+    stackName = $stack; existingSubnetResourceId = $subnet; existingSubnetEgressConfirmed = $true; approvedSupernet = '10.240.0.0/16'
     createVNetAddressPrefix = '10.240.12.0/23'; createRunnerSubnetPrefix = '10.240.12.0/24'
     dnsServers = @('10.240.0.4', '10.240.0.5'); firewallNextHopIpAddress = '10.240.0.6'
     hubFirewallResourceGroup = $networkRg; hubFirewallPolicyName = 'hub-policy'
@@ -83,6 +83,7 @@ $cli = {
             $exitCode = $behavior['SpokeNextHopsExit'] ?? 0
             $behavior['SpokeNextHops'] ?? '[]'
         }
+        'az network route-table show *' { $behavior['RouteTableRegion'] ?? 'eastus' }
         'az network vnet show *' { 'Succeeded' }
         'az network private-dns link vnet list *' { 'linked' }
         'az acr show *' { $behavior.AcrAccess }
@@ -256,7 +257,10 @@ try {
         Assert-Equal $compiled.parameters.governanceTags.value.Environment 'Dev' 'Governance tag matches the environment'
         Assert-Equal $compiled.parameters.apnHosted.value.githubBusinessId '1003' 'Compiler preserves business ID'
         if ($file.Name -like '*-existing*') { Assert-Equal $compiled.parameters.runnerSubnetResourceId.value $subnet 'Compiler preserves subnet ID' }
-        else { Assert-Equal $compiled.parameters.createRunnerVnet.value.dnsServers.Count 2 'Compiler preserves DNS servers' }
+        else {
+            Assert-Equal $compiled.parameters.createRunnerVnet.value.dnsServers.Count 2 'Compiler preserves DNS servers'
+            Assert-Equal $compiled.parameters.createRunnerVnet.value.firewallNextHopIpAddress $fixture.firewallNextHopIpAddress 'Legacy saved IP infers choice 1'
+        }
         Write-Output "Compiled $($file.Name)"
     }
     $tests++
@@ -268,6 +272,7 @@ try {
     $syncs = @(Get-Calls sync)
     $saved = Read-Fixture
     Assert-Equal $applied.Mode 'Applied' 'Applied summary'
+    Assert-Equal $saved.runnerEgressChoice '1' 'Persist the inferred legacy choice with the Azure handoff'
     Assert-Equal $deploys.Count 2 'Preview then apply'
     Assert-Equal $deploys[1].Options.ParametersFile $deploys[0].Options.FallbackCreateVNetParametersFile 'Apply cannot reselect fallback'
     Assert-True ($deploys[1].Options.AllowOwnedVNet -and -not $deploys[1].Options.ContainsKey('ExistingVNetName')) 'Fallback owns the VNet'
@@ -322,6 +327,7 @@ try {
         param($Label)
         if ($Label -like 'Tenant ID*') { '00000000-0000-0000-0000-000000000001' }
         elseif ($Label -like 'subscriptionId *') { $newSub }
+        elseif ($Label -like 'Confirm outbound access to GitHub*') { 'yes' }
     }
     Assert-Equal @((Get-Calls cli) | Where-Object Text -Like 'az login --use-device-code --tenant *').Count 1 'Device-code sign-in'
     $target = Read-Fixture
@@ -520,11 +526,30 @@ try {
     Assert-Equal "$($tags.CostCenter)|$($tags.Owner)|$($tags.DeployedByRepo)" 'example-ops|deployer@example.org|contoso-org/runner-check' 'Compile governance tags'
     Assert-Equal "$($carve.vnetResourceGroupName)/$($carve.vnetName)/$($carve.runnerSubnetName)|$($carve.runnerSubnetPrefix)" `
         'rg-spoke-network/vnet-spoke/snet-runners-dev|10.240.25.0/24' 'Compiled carve targets the separate spoke'
+    Assert-Equal $carve.firewallNextHopIpAddress $fixture.firewallNextHopIpAddress 'Compiled carve keeps the firewall IP'
     $rgRoot = "/subscriptions/$($subPreview.SubscriptionId)/resourceGroups"
     $ownedRgId = "$rgRoot/$($subPreview.ResourceGroupName)"
     $spokeSubnetId = "$rgRoot/$($carve.vnetResourceGroupName)/providers/Microsoft.Network/virtualNetworks/$($carve.vnetName)/subnets/$($carve.runnerSubnetName)"
+    $snapshotFile = $subPreview.FallbackCarveSubnetParametersFile -replace '\.bicepparam$', '.snapshot.json'
+    try {
+        az bicep snapshot --file $subPreview.FallbackCarveSubnetParametersFile --mode Overwrite --location eastus `
+            --subscription-id $subPreview.SubscriptionId --tenant-id $tenant --deployment-name carve-firewall --only-show-errors
+        Assert-Equal $LASTEXITCODE 0 'Expand carve firewall route offline'
+        $snapshot = Get-Content -LiteralPath $snapshotFile -Raw | ConvertFrom-Json
+        Assert-Equal $snapshot.diagnostics.Count 0 'Carve snapshot has no diagnostics'
+        $table = $snapshot.predictedResources | Where-Object type -eq 'Microsoft.Network/routeTables'
+        $runnerSubnet = $snapshot.predictedResources | Where-Object id -eq $spokeSubnetId
+        $route = $table.properties.routes[0].properties
+        Assert-True ($table.id.StartsWith("$ownedRgId/") -and $runnerSubnet.properties.routeTable.id -eq $table.id) 'Associate the runner RG route table to the cross-RG carved subnet'
+        Assert-Equal "$($route.addressPrefix)|$($route.nextHopType)|$($route.nextHopIpAddress)" "0.0.0.0/0|VirtualAppliance|$($fixture.firewallNextHopIpAddress)" 'Carved default route targets the firewall'
+        Assert-Equal $runnerSubnet.properties.defaultOutboundAccess $false 'Carve stays private'
+        Assert-True (-not ($snapshot.predictedResources | Where-Object type -eq 'Microsoft.Network/virtualNetworks')) 'Carve does not manage the parent VNet'
+    } finally {
+        if (Test-Path -LiteralPath $snapshotFile) { Remove-Item -LiteralPath $snapshotFile }
+    }
     $whatIf = @{ status = 'Succeeded'; changes = @(
         @{ resourceId = $ownedRgId; changeType = 'Create' }
+        @{ resourceId = $table.id; changeType = 'Create'; after = $table }
         @{ resourceId = $spokeSubnetId; changeType = 'Create'; after = @{ properties = @{ addressPrefix = $carve.runnerSubnetPrefix } } }
     ) } | ConvertTo-Json -Depth 6
     $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
@@ -866,7 +891,7 @@ try {
     # Only an unambiguous readable hub firewall can supply policy and next-hop defaults.
     $discoveryFixture = @{
         githubBusinessId = '1003'; hubSubscriptionId = $hubSub
-        hubFirewallResourceGroup = ''; hubFirewallPolicyName = ''; firewallNextHopIpAddress = ''
+        hubFirewallResourceGroup = ''; hubFirewallPolicyName = ''; firewallNextHopIpAddress = ''; runnerEgressChoice = '1'
     }
     $discoveryIp = '10.240.0.22'
     $firewall = @{
@@ -876,8 +901,8 @@ try {
     $behavior.HubFirewalls = ConvertTo-Json -InputObject @($firewall) -Depth 4 -Compress
     Write-Fixture $discoveryFixture
     $calls.Clear()
-    $null = & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove
-    Assert-Equal (Get-CliCalls 'az network firewall list *').Text "az network firewall list --subscription $hubSub -o json" 'Discover in the hub subscription'
+    $null = & $wizard @common -Phase AzureStack -AutoApprove -PromptReader { '' }
+    Assert-Equal ((Get-CliCalls 'az network firewall list *') | Select-Object -First 1).Text "az network firewall list --subscription $hubSub -o json" 'Discover in the hub subscription'
     Assert-True (Get-CliCalls "az network firewall policy rule-collection-group list -g rg-example-hub --policy-name example-policy *--subscription $hubSub") 'Check the discovered policy'
     $discovered = Read-Fixture
     Assert-Equal "$($discovered.hubFirewallResourceGroup)|$($discovered.hubFirewallPolicyName)|$($discovered.firewallNextHopIpAddress)" "rg-example-hub|example-policy|$discoveryIp" 'Record hub defaults'
@@ -887,7 +912,9 @@ try {
         @{ Exit = 0; Output = (ConvertTo-Json -InputObject @($firewall, $firewall) -Depth 4 -Compress) }
         @{ Exit = 0; Output = '[{"firewallPolicy":null}]' }
     )) {
-        Write-Fixture $discoveryFixture
+        $policyFixture = $discoveryFixture.Clone()
+        $policyFixture.runnerEgressChoice = '3'
+        Write-Fixture $policyFixture
         $behavior.HubFirewallsExit = $case.Exit
         $behavior.HubFirewalls = $case.Output
         $calls.Clear()
@@ -909,20 +936,122 @@ try {
     )) {
         $behavior.SpokeNextHopsExit = $case.Exit
         $behavior.SpokeNextHops = $case.Output
-        Write-Fixture @{ githubBusinessId = '1003'; firewallNextHopIpAddress = '' }
+        Write-Fixture @{ githubBusinessId = '1003'; firewallNextHopIpAddress = ''; runnerEgressChoice = '1' }
         $choices.Clear()
         $calls.Clear()
-        $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+        $reader = {
             param($Label)
             $choices.Add($Label)
-            ''
+            if ($Label -like 'firewallNextHopIpAddress *' -and -not $case.Expected) { '10.240.0.25' } else { '' }
         }
+        $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader $reader
         Assert-Equal ($choices -like 'firewallNextHopIpAddress *' | Select-Object -First 1) "firewallNextHopIpAddress [$($case.Expected)]" 'Show the safe route default'
-        Assert-Equal (Read-Fixture).firewallNextHopIpAddress $case.Expected 'Save an accepted route default'
+        Assert-Equal (Read-Fixture).firewallNextHopIpAddress ($case.Expected ? $case.Expected : '10.240.0.25') 'Save the accepted route default or manual IP'
         Assert-Equal (Get-CliCalls 'az network route-table list *').Text `
             "az network route-table list --subscription $sub --query [].routes[?addressPrefix=='0.0.0.0/0' && nextHopType=='VirtualAppliance'].nextHopIpAddress | [] -o json" 'Query only spoke default appliance routes'
         Assert-True ($choices.IndexOf('hubSubscriptionId []') -lt ($choices.FindIndex({ param($label) $label -like 'hubFirewallResourceGroup *' }))) 'Prompt for the hub subscription before the policy fields'
     }
+    $tests++
+
+    $egressFixture = @{ githubBusinessId = '1003'; firewallNextHopIpAddress = ''; existingSubnetEgressConfirmed = $false
+        existingSubnetResourceId = ''; existingVNetName = ''; networkModeSelected = 'vnet'; scope = 'rg' }
+    foreach ($reply in '', '4') {
+        Write-Fixture $egressFixture
+        $calls.Clear()
+        Assert-Throws '*Created subnets have no default outbound access*' {
+            & $wizard @common -Phase All -PreviewOnly -AutoApprove -BootstrapRepositories -PromptReader {
+                param($Label)
+                if ($Label -like 'How will runners reach GitHub*') { $reply } else { '' }
+            }
+        }
+        Assert-Equal $calls.Count 0 'Missing or invalid choice stops before CLI, deploy, or sync'
+    }
+    foreach ($flags in @(@{ NonInteractive = $true }, @{ NonInteractive = $true; PreviewOnly = $true })) {
+        Write-Fixture $egressFixture
+        Assert-Throws '*Created subnets have no default outbound access*' { & $wizard @common -Phase AzureStack @flags }
+    }
+    Write-Fixture ($egressFixture + @{ runnerEgressChoice = '1' })
+    Assert-Throws '*private IPv4 address*Created subnets have no default outbound access*' {
+        & $wizard @common -Phase AzureStack -NonInteractive -PreviewOnly
+    }
+    Assert-Equal $calls.Count 0 'Missing next hop also stops before calling CLI, deploy, or sync'
+    $tests++
+
+    $routeId = "/subscriptions/$sub/resourceGroups/$networkRg/providers/Microsoft.Network/routeTables/rt-shared"
+    foreach ($mode in 'vnet', 'carve') {
+        foreach ($choice in '1', '2', '3') {
+            $record = $egressFixture.Clone()
+            $record.networkModeSelected = $mode
+            if ($mode -eq 'carve') {
+                $record.existingVNetName = 'vnet-spoke'
+                $record.existingVNetResourceGroupName = $networkRg
+                $record.carveRunnerSubnetPrefix = '10.240.25.0/24'
+            }
+            if ($choice -eq '3') {
+                $record.firewallNextHopIpAddress = $fixture.firewallNextHopIpAddress
+                $record.routeTableResourceId = $routeId
+            }
+            Write-Fixture $record
+            $calls.Clear()
+            $null = & $wizard @common -Phase AzureStack -PreviewOnly -PromptReader {
+                param($Label)
+                switch -Wildcard ($Label) {
+                    'How will runners reach GitHub*' { $choice }
+                    'firewallNextHopIpAddress *' { $fixture.firewallNextHopIpAddress }
+                    'routeTableResourceId *' { $routeId }
+                    default { '' }
+                }
+            }
+            $file = (Get-Calls deploy).Options.ParametersFile
+            Assert-True ($file -like "*-$mode.bicepparam") "Only the $mode parameters are selected"
+            $text = Get-Content -LiteralPath $file -Raw
+            $expected = switch ($choice) {
+                '1' { "firewallNextHopIpAddress: '$($fixture.firewallNextHopIpAddress)'" }
+                '2' { "routeTableResourceId: '$routeId'" }
+                '3' { '' }
+            }
+            $routeLines = ($text -split '\r?\n' | ForEach-Object Trim | Where-Object { $_ -match '^(firewallNextHopIpAddress|routeTableResourceId):' }) -join "`n"
+            Assert-Equal $routeLines $expected "Choice $choice route input in $mode"
+            Assert-Equal (Read-Fixture).runnerEgressChoice $choice 'Persist the selected choice'
+        }
+    }
+    $tests++
+
+    foreach ($badId in 'not-a-resource-id', ($routeId.Replace($sub, $previousSub))) {
+        Write-Fixture ($egressFixture + @{ runnerEgressChoice = '2'; routeTableResourceId = $badId })
+        $calls.Clear()
+        $message = if ($badId.StartsWith('/')) { '*same subscription and region*' } else { '*full Azure route table resource ID*' }
+        Assert-Throws $message { & $wizard @common -Phase All -NonInteractive -AutoApprove -BootstrapRepositories }
+        Assert-Equal $calls.Count 0 'Malformed or cross-subscription route table stops before CLI, deploy, or sync'
+    }
+    Write-Fixture ($egressFixture + @{ runnerEgressChoice = '2'; routeTableResourceId = $routeId })
+    $behavior.RouteTableRegion = 'westus'
+    Assert-Throws "*route table region 'westus' must match the runner subnet region 'eastus'*" {
+        & $wizard @common -Phase All -NonInteractive -AutoApprove -BootstrapRepositories
+    }
+    Assert-True (-not (Get-CliCalls 'gh *') -and -not (Get-Calls deploy) -and -not (Get-Calls sync)) 'Wrong region stops before GitHub or deployment'
+    $behavior.Remove('RouteTableRegion')
+    $tests++
+
+    Write-Fixture @{ githubBusinessId = '1003'; createVNetAddressPrefix = ''; firewallNextHopIpAddress = ''; existingSubnetEgressConfirmed = $false }
+    $calls.Clear()
+    Assert-Throws '*Explicitly confirm that outbound access to GitHub is already in place*' {
+        & $wizard @common -Phase AzureStack -NonInteractive -AutoApprove
+    }
+    Assert-Equal $calls.Count 0 'AutoApprove is not existing-subnet egress confirmation'
+    $null = & $wizard @common -Phase AzureStack -PromptReader {
+        param($Label)
+        if ($Label -like 'Confirm outbound access to GitHub*') { 'yes' } else { '' }
+    } -AutoApprove
+    $record = Read-Fixture
+    Assert-True $record.existingSubnetEgressConfirmed 'Explicit confirmation is saved'
+    $pin = $record.effectiveParametersFile
+    $record.Remove('existingSubnetEgressConfirmed')
+    $record.Remove('runnerEgressChoice')
+    $record | ConvertTo-Json | Set-Content -LiteralPath $inputs
+    $calls.Clear()
+    $null = & $wizard @common -Phase AzureStack -NonInteractive -PreviewOnly
+    Assert-Equal (Get-Calls deploy).Options.ParametersFile $pin 'Legacy pin replays without egress fields or a firewall IP'
     $tests++
 } finally {
     $env:RUNNER_BOOTSTRAP_IMPORT_ONLY = $oldImport
@@ -934,4 +1063,4 @@ try {
     if (Test-Path -LiteralPath $alternateInputs) { Remove-Item -LiteralPath $alternateInputs }
     Get-ChildItem -LiteralPath $configs -Filter "bootstrap-$stack-*.bicepparam" | Remove-Item
 }
-Write-Output "All $tests Start-RunnerBootstrap.ps1 cases passed (6 Bicep parameter compiles)."
+Write-Output "All $tests Start-RunnerBootstrap.ps1 cases passed (6 Bicep parameter compiles and 1 carve snapshot)."

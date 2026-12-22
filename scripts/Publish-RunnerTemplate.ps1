@@ -135,12 +135,12 @@ if ($Check) {
 }
 
 $extra = @($actual.Keys | Where-Object { -not $expected.ContainsKey($_) })
-$changes = foreach ($relative in @($expected.Keys) + $extra | Sort-Object -CaseSensitive) {
+$changes = @(foreach ($relative in @($expected.Keys) + $extra | Sort-Object -CaseSensitive) {
     if (-not $expected.ContainsKey($relative)) { "D $relative"; continue }
     if (-not $actual.ContainsKey($relative)) { "A $relative"; continue }
     $current = if ($Check) { $actual[$relative] } else { $utf8.GetString([IO.File]::ReadAllBytes($actual[$relative])) }
     if (-not [string]::Equals($current, $expected[$relative], [StringComparison]::Ordinal)) { "M $relative" }
-}
+})
 if ($Check) {
     if ($changes) {
         Write-Host "Template drift for $repo (relative to the published main branch):"

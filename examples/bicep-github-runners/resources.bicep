@@ -124,23 +124,13 @@ resource runnerNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = if ((s
   }
 }
 var effectiveNsgId = empty(configuredNsgId) ? runnerNsg.id : configuredNsgId
-module carve './modules/spoke-subnets.bicep' = if (shouldCarve) {
-  scope: resourceGroup(carveRunnerSubnet.?vnetResourceGroupName ?? resourceGroup().name)
-  params: {
-    vnetName: carveRunnerSubnet.?vnetName ?? ''
-    subnetName: carveRunnerSubnet.?runnerSubnetName ?? 'snet-runners-${environmentName}'
-    subnetPrefix: runnerSubnetPrefix
-    delegation: isApnMode ? 'GitHub.Network/networkSettings' : (createEnvironment ? 'Microsoft.App/environments' : '')
-    networkSecurityGroupResourceId: effectiveNsgId
-    routeTableResourceId: carveRunnerSubnet.?routeTableResourceId ?? ''
-  }
-}
-var configuredFirewallIp = trim(createRunnerVnet.?firewallNextHopIpAddress ?? '')
-var configuredRouteTableId = trim(createRunnerVnet.?routeTableResourceId ?? '')
+var configuredFirewallIp = trim(createRunnerVnet.?firewallNextHopIpAddress ?? carveRunnerSubnet.?firewallNextHopIpAddress ?? '')
+var configuredRouteTableId = trim(createRunnerVnet.?routeTableResourceId ?? carveRunnerSubnet.?routeTableResourceId ?? '')
+var routeSpecName = shouldCarve ? 'carveRunnerSubnet' : 'createRunnerVnet'
 var firewallNextHopIp = !empty(configuredFirewallIp) && !empty(configuredRouteTableId)
-  ? fail('Specify at most one of firewallNextHopIpAddress or routeTableResourceId in createRunnerVnet.')
+  ? fail('Specify at most one of firewallNextHopIpAddress or routeTableResourceId in ${routeSpecName}.')
   : configuredFirewallIp
-resource runnerRouteTable 'Microsoft.Network/routeTables@2025-05-01' = if (shouldCreateVnet && !empty(firewallNextHopIp)) {
+resource runnerRouteTable 'Microsoft.Network/routeTables@2025-05-01' = if ((shouldCarve || shouldCreateVnet) && !empty(firewallNextHopIp)) {
   name: cafResourceName('rt', orgPrefix, workloadName, environmentName, regionShort)
   location: location
   tags: tags
@@ -161,6 +151,17 @@ resource runnerRouteTable 'Microsoft.Network/routeTables@2025-05-01' = if (shoul
 var effectiveRouteTableId = !empty(firewallNextHopIp)
   ? runnerRouteTable.id
   : (empty(configuredRouteTableId) ? null : configuredRouteTableId)
+module carve './modules/spoke-subnets.bicep' = if (shouldCarve) {
+  scope: resourceGroup(carveRunnerSubnet.?vnetResourceGroupName ?? resourceGroup().name)
+  params: {
+    vnetName: carveRunnerSubnet.?vnetName ?? ''
+    subnetName: carveRunnerSubnet.?runnerSubnetName ?? 'snet-runners-${environmentName}'
+    subnetPrefix: runnerSubnetPrefix
+    delegation: isApnMode ? 'GitHub.Network/networkSettings' : (createEnvironment ? 'Microsoft.App/environments' : '')
+    networkSecurityGroupResourceId: effectiveNsgId
+    routeTableResourceId: effectiveRouteTableId ?? ''
+  }
+}
 var createdSubnetName = createRunnerVnet.?runnerSubnetName ?? 'snet-runners-${environmentName}'
 var hubPeering = createRunnerVnet.?hubPeering
 module createdVnet 'br/public:avm/res/network/virtual-network:0.10.2' = if (shouldCreateVnet) {

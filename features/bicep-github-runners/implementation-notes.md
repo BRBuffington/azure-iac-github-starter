@@ -4,6 +4,7 @@
 
 - Bicep treats tracked-resource tags as deployment-start values (`BCP120`). The APN entrypoint reads `GitHubId` through an existing full reference and passes `existingGitHubId` into `modules/apn-network-settings.bicep`; the provider-stamped post-apply tag remains the authoritative APN handoff.
 - `modules/spoke-subnets.bicep` targets only the explicitly named spoke resource group. For a carved `acaJob` subnet, `runnerNsg` adds Azure Load Balancer and infrastructure-subnet allowances ahead of the final deny-all rule.
+- Both subnet-creation modes keep `defaultOutboundAccess: false`. They reuse the existing stack-owned route table declaration for a hub firewall next hop, including cross-RG carve, or attach a supplied route table ID. The Bicep inputs keep both fields optional for externally managed egress; neither field is applied to an existing subnet.
 - KEDA uses `githubApiURL`, `noDefaultLabels: 'true'`, and GitHub App `appKey` authentication. A missing Key Vault secret URL defers the Container Apps job instead of creating an unauthenticated scaler.
 - Snapshot validation covers both modes and the subscription wrapper. Runtime fields such as managed-identity principal IDs and provider stamps are not asserted as live values.
 - For ACA images, reuse the Microsoft `github-runner-aca` image design and pin a private-ACR digest. Keep Plan and Apply OIDC identities separate from image execution and registry pull identities.
@@ -13,6 +14,7 @@
 - `scripts/deploy-stack.sh` selects `resources.bicep` for resource-group scope or `main.bicep` for subscription scope, lints, compiles parameters, and previews before any stack create. It defaults to dry-run and requires an explicit deny mode for `--apply`.
 - `scripts/Deploy-GitHubRunnerStack.ps1` adds the PowerShell 7 preflight and `GitHub.Network` provider-registration flow. It is dry-run by default, requires `-Apply` and `-DenySettingsMode` together, creates stacks with detach-on-unmanage behavior, and verifies APN `tags.GitHubId` from the provisioned resource.
 - `scripts/guard_whatif.py` rejects incomplete previews, resource deletes, Deploy/Unsupported change types, any parent VNet change, and foreign resource-group changes. For visible subnet Create/Modify payloads it checks address prefixes against the approved supernet and reserved CIDRs. It does not replace live IPAM or peering verification.
+- `scripts/Start-RunnerBootstrap.ps1` validates egress intent for every candidate before fallback selection or Azure/GitHub writes. It persists `runnerEgressChoice` and `existingSubnetEgressConfirmed`. Reusing a table requires a same-subscription ID and a read-only region check. Choice 1 retains the legacy firewall target signature; a valid pinned replay uses its recorded parameter pair without rewriting network parameters.
 
 ## GitHub control plane
 

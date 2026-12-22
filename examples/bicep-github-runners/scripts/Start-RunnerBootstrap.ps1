@@ -45,11 +45,28 @@ function Read-Fields([string[]] $Names, [hashtable] $Conditions) {
         $name = $Names[$index]
         if ($Conditions.ContainsKey($name) -and -not (& $Conditions[$name])) { $index++; continue }
         $default = $cfg[$name]
+        $label = $name
+        if ($name -eq 'runnerEgressChoice') {
+            Write-Host @'
+  1. Create a route table to the hub firewall (enter the firewall's private IP)
+  2. Use an existing route table (enter its resource ID)
+  3. Already handled (for example, Virtual WAN)
+Created subnets have no default outbound access. Choices 1 and 2 require the runner VNet to be peered to the hub and a firewall that allows GitHub domains without TLS inspection. The wizard does not create peering.
+An existing route table must be in the same subscription and region as the runner subnet.
+'@
+            $label = 'How will runners reach GitHub?'
+        }
+        if ($name -eq 'existingSubnetEgressConfirmed') {
+            $label = 'Confirm outbound access to GitHub is already in place on the existing subnet (y/n; the wizard does not change it)'
+        }
         if ($name -eq 'firewallNextHopIpAddress' -and -not $default) {
             $nextHop = Find-SpokeNextHop
+            if (-not $nextHop -and $cfg.hubSubscriptionId -match "\A$guidPattern\z") {
+                $nextHop = Get-HubFirewallDefault -NextHop
+            }
             if ($nextHop) { $default = $nextHop }
         }
-        $answer = Read-DefaultPrompt $name $default $inputState
+        $answer = Read-DefaultPrompt $label $default $inputState
         if ($inputState.Back) {
             if ($history.Count) {
                 $index = $history[$history.Count - 1]
@@ -68,6 +85,10 @@ function Read-Fields([string[]] $Names, [hashtable] $Conditions) {
             $cfg.githubBusinessId = ''
             Clear-AzureHandoff
         }
+        if ($name -eq 'runnerEgressChoice' -and $answer -notin '1', '2', '3') { throw $egressChoiceError }
+        if ($name -eq 'existingSubnetEgressConfirmed' -and -not $answer) { throw $existingEgressError }
+        if ($name -in 'subscriptionId', 'resourceGroupName', 'location', 'existingSubnetResourceId', 'existingVNetName',
+            'existingVNetResourceGroupName', 'existingSubnetName' -and $cfg[$name] -ne $answer) { $cfg.existingSubnetEgressConfirmed = $false }
         $cfg[$name] = $answer
         if ($name -eq 'stackName' -and -not $inputState.UsedDefault) { $cfg.autoStackName = '' }
         if ($name -eq 'resourceGroupName' -and $inferTier) { $cfg.targetEnvironment = Get-InferredTier }
@@ -129,21 +150,50 @@ function Find-SpokeNextHop {
     foreach ($ip in $ips) { if ($ip -isnot [string] -or $ip -cne $candidate) { return } }
     return $candidate
 }
-function Set-HubFirewallDefaults {
+function Get-HubFirewallDefault([switch] $NextHop) {
+    if ($NextHop -and (-not $CliInvoker -and -not (Get-Command az -ErrorAction SilentlyContinue))) { return }
     $firewalls = Get-DiscoveryList @('network', 'firewall', 'list', '--subscription', $cfg.hubSubscriptionId, '-o', 'json')
     if (-not $firewalls -or $firewalls.Count -ne 1 -or $firewalls[0] -isnot [System.Collections.IDictionary]) { return }
     $firewall = $firewalls[0]
     $policy = $firewall['firewallPolicy']
     if ($policy -isnot [System.Collections.IDictionary] -or $policy['id'] -isnot [string] -or
         $policy['id'] -notmatch "/resourceGroups/($resourceGroupPattern)/providers/Microsoft\.Network/firewallPolicies/($networkNamePattern)\z") { return }
-    if (-not $cfg.hubFirewallResourceGroup) { $cfg.hubFirewallResourceGroup = $Matches[1] }
-    if (-not $cfg.hubFirewallPolicyName) { $cfg.hubFirewallPolicyName = $Matches[2] }
-    $configs = $firewall['ipConfigurations']
-    if (-not $pinned -and $cfg.createVNetAddressPrefix -and -not $cfg.firewallNextHopIpAddress -and
-        $configs -is [array] -and $configs.Count -gt 0 -and $configs[0] -is [System.Collections.IDictionary]) {
-        $ip = $configs[0]['privateIPAddress']
-        if ($ip -is [string] -and $ip -match "\A$ipv4Pattern\z") { $cfg.firewallNextHopIpAddress = $ip }
+    if ($NextHop) {
+        $configs = $firewall['ipConfigurations']
+        if ($configs -is [array] -and $configs.Count -gt 0 -and $configs[0] -is [System.Collections.IDictionary]) {
+            $ip = $configs[0]['privateIPAddress']
+            if ($ip -is [string] -and $ip -match "\A$ipv4Pattern\z") { return $ip }
+        }
+    } else {
+        if (-not $cfg.hubFirewallResourceGroup) { $cfg.hubFirewallResourceGroup = $Matches[1] }
+        if (-not $cfg.hubFirewallPolicyName) { $cfg.hubFirewallPolicyName = $Matches[2] }
     }
+}
+function Test-NetworkCandidate([string] $Mode) {
+    $hasExistingNetwork = $cfg.existingSubnetResourceId -or $cfg.existingVNetName
+    switch ($Mode) {
+        'existing' { $cfg.networkModeSelected -notin 'carve', 'vnet' -and $hasExistingNetwork }
+        'carve' { $cfg.networkModeSelected -ne 'vnet' -and $hasExistingNetwork -and [bool]$cfg.carveRunnerSubnetPrefix }
+        'vnet' { $cfg.networkModeSelected -ne 'carve' -and [bool]$cfg.createVNetAddressPrefix }
+    }
+}
+function Assert-RunnerEgress {
+    if ((Test-NetworkCandidate carve) -or (Test-NetworkCandidate vnet)) {
+        switch ($cfg.runnerEgressChoice) {
+            '1' {
+                if ($cfg.firewallNextHopIpAddress -notmatch "\A$ipv4Pattern\z") {
+                    throw "Enter the hub firewall's private IPv4 address. $egressChoiceError"
+                }
+            }
+            '2' {
+                if ($cfg.routeTableResourceId -notmatch $routeTablePattern) { throw "Enter a full Azure route table resource ID. $egressChoiceError" }
+                if ($Matches[1] -ne $cfg.subscriptionId) { throw "The route table must be in the same subscription and region as the runner subnet (subscriptionId: $($cfg.subscriptionId))." }
+            }
+            '3' {}
+            default { throw $egressChoiceError }
+        }
+    }
+    if ((Test-NetworkCandidate existing) -and -not $cfg.existingSubnetEgressConfirmed) { throw $existingEgressError }
 }
 function Invoke-SyncRunner($Options) {
     $raw = & $SyncRunnerInvoker $Options; if ($raw -is [string] -or $raw -is [object[]]) { return ($raw -join "`n") | ConvertFrom-Json }; return $raw
@@ -180,10 +230,10 @@ function Assert-Inputs {
     foreach ($name in $patterns.Keys) {
         if ($cfg[$name] -and $cfg[$name] -notmatch $patterns[$name]) { throw "Invalid $name." }
     }
-    foreach ($name in 'approvedSupernet', 'carveRunnerSubnetPrefix', 'createVNetAddressPrefix', 'createRunnerSubnetPrefix', 'firewallNextHopIpAddress', 'dnsServers') {
+    foreach ($name in 'approvedSupernet', 'carveRunnerSubnetPrefix', 'createVNetAddressPrefix', 'createRunnerSubnetPrefix', 'dnsServers') {
         foreach ($value in @($cfg[$name])) {
             if (-not $value -and $name -ne 'dnsServers') { continue }
-            $suffix = if ($name -in 'firewallNextHopIpAddress', 'dnsServers') { '' } else { '/(?:[0-9]|[12][0-9]|3[0-2])' }
+            $suffix = if ($name -eq 'dnsServers') { '' } else { '/(?:[0-9]|[12][0-9]|3[0-2])' }
             if ($value -notmatch "\A$ipv4Pattern$suffix\z") {
                 throw "Invalid IPv4 address or prefix in $name."
             }
@@ -211,6 +261,11 @@ function Get-BootstrapTarget {
     $keys = @('subscriptionId', 'resourceGroupName', 'stackName', 'location', 'scope', 'githubBusinessId', 'targetEnvironment') + $governanceFields
     $target = $cfg[$keys] + $cfg.organization + @($cfg.selectedRepositories | Select-Object -First 1) +
         @($cfg.firewallNextHopIpAddress, @($cfg.dnsServers))
+    # Keep the original target signature for the legacy implicit firewall route.
+    if ($cfg.runnerEgressChoice -in '2', '3') {
+        $target += $cfg.runnerEgressChoice
+        if ($cfg.runnerEgressChoice -eq '2') { $target += $cfg.routeTableResourceId }
+    }
     if ($cfg.bootstrapOidc) { $target += @($cfg.existingApplyClientId) + @($cfg.selectedRepositories | Sort-Object) }
     ConvertTo-Json -InputObject $target -Compress
 }
@@ -506,6 +561,9 @@ $ipv4Pattern = "(?:$octet\.){3}$octet"
 $oidcIdentityFields = @('planManagedIdentityClientId', 'planManagedIdentityPrincipalId', 'applyManagedIdentityClientId', 'applyManagedIdentityPrincipalId')
 $githubIssuer = 'https://token.actions.githubusercontent.com'; $tokenAudience = 'api://AzureADTokenExchange'
 $subnetPattern = "^/subscriptions/($guidPattern)/resourceGroups/([a-z0-9_.()-]+)/providers/Microsoft\.Network/virtualNetworks/([a-z0-9_.-]+)/subnets/([a-z0-9_.-]+)$"
+$routeTablePattern = "\A/subscriptions/($guidPattern)/resourceGroups/$resourceGroupPattern/providers/Microsoft\.Network/routeTables/$networkNamePattern\z"
+$egressChoiceError = 'Created subnets have no default outbound access. Set runnerEgressChoice to 1, 2, or 3 (How will runners reach GitHub?).'
+$existingEgressError = 'The wizard does not change an existing subnet. Explicitly confirm that outbound access to GitHub is already in place (existingSubnetEgressConfirmed: true).'
 $governanceFields = 'departmentName', 'costCenter', 'applicationName', 'owner', 'dataClassification'
 $governancePattern = '\A(?!\s*\z)[^\p{Cc}]{1,128}\z'
 $cfg = @{
@@ -515,6 +573,7 @@ $cfg = @{
     targetEnvironment = 'dev'; existingApplyClientId = ''; carveRunnerSubnetPrefix = ''; oidcRepositories = @(); applyApprovers = @()
     oidcTrustRecorded = $false; oidcApplyClientId = ''; oidcApplySubjects = @()
     networkModeSelected = ''; hubSubscriptionId = ''; appliedNetworkTargetHash = ''
+    runnerEgressChoice = ''; routeTableResourceId = ''; existingSubnetEgressConfirmed = $false
     departmentName = 'Platform Engineering'; costCenter = 'example'; applicationName = 'Private GitHub Runners'
     owner = ''; dataClassification = 'ReviewRequired'; createdBy = ''; dateCreated = ''
 }
@@ -545,6 +604,7 @@ if (Test-Path -LiteralPath $ConfigPath) {
         if ($null -ne $value) { $cfg[$key] = if ($cfg[$key] -is [string]) { ([string]$value).Trim() } elseif ($cfg[$key] -is [array]) { ,$value } else { $value } }
     }
 }
+if (-not $saved.ContainsKey('runnerEgressChoice') -and $cfg.firewallNextHopIpAddress) { $cfg.runnerEgressChoice = '1' }
 if ($null -eq $saved['targetEnvironment']) { $cfg.targetEnvironment = Get-InferredTier }
 $hadRecordedOidcIdentity = [bool]($saved['oidcTrustRecorded'] -or $saved['applyManagedIdentityClientId'] -or $saved['planManagedIdentityClientId'] -or
     $cfg.oidcApplySubjects.Count -or $cfg.oidcRepositories.Count)
@@ -592,7 +652,8 @@ if ($azure) {
 if ($azure -or $sync) { $fields += 'targetEnvironment', 'existingApplyClientId' }
 if ($azure) {
     $fields += 'privateDnsZoneName', 'existingSubnetResourceId', 'existingVNetName', 'existingVNetResourceGroupName', 'existingSubnetName',
-        'carveRunnerSubnetPrefix', 'createVNetAddressPrefix', 'createRunnerSubnetPrefix', 'dnsServers', 'firewallNextHopIpAddress'
+        'carveRunnerSubnetPrefix', 'createVNetAddressPrefix', 'createRunnerSubnetPrefix', 'dnsServers',
+        'runnerEgressChoice', 'firewallNextHopIpAddress', 'routeTableResourceId', 'existingSubnetEgressConfirmed'
 }
 if ($sync) {
     $fields += 'runnerGroupName', 'networkConfigurationName', 'runnerName', 'runnerSize', 'maximumRunners', 'selectedWorkflows'
@@ -601,8 +662,9 @@ if ($sync) {
 if ($smoke) { $fields += 'smokeRepository', 'smokeWorkflowFile', 'smokeAcrName' }
 # Evaluate optional fields while navigating so a revised answer can open or skip a branch.
 $needsNetwork = { -not (Test-BootstrapPin) }
-$needsVnetDetails = { $cfg.createVNetAddressPrefix -and -not (Test-BootstrapPin) }
+$needsVnetDetails = { (Test-NetworkCandidate vnet) -and -not (Test-BootstrapPin) }
 $needsExistingVnetDetails = { -not $cfg.existingSubnetResourceId -and -not (Test-BootstrapPin) }
+$needsEgressChoice = { ((Test-NetworkCandidate carve) -or (Test-NetworkCandidate vnet)) -and -not (Test-BootstrapPin) }
 $conditions = @{
     organization = { $orgPhase -or $smoke -or $cfg.bootstrapOidc }
     selectedRepositories = { $sync -or ($orgPhase -and $cfg.bootstrapRepositories) -or ($azure -and $cfg.bootstrapOidc) }
@@ -612,7 +674,11 @@ $conditions = @{
     existingSubnetResourceId = $needsNetwork; createVNetAddressPrefix = $needsNetwork
     existingVNetName = $needsExistingVnetDetails; existingVNetResourceGroupName = $needsExistingVnetDetails
     existingSubnetName = $needsExistingVnetDetails; carveRunnerSubnetPrefix = $needsExistingVnetDetails
-    createRunnerSubnetPrefix = $needsVnetDetails; dnsServers = $needsVnetDetails; firewallNextHopIpAddress = $needsVnetDetails
+    createRunnerSubnetPrefix = $needsVnetDetails; dnsServers = $needsVnetDetails
+    runnerEgressChoice = $needsEgressChoice
+    firewallNextHopIpAddress = { $cfg.runnerEgressChoice -eq '1' -and (& $needsEgressChoice) }
+    routeTableResourceId = { $cfg.runnerEgressChoice -eq '2' -and (& $needsEgressChoice) }
+    existingSubnetEgressConfirmed = { (Test-NetworkCandidate existing) -and -not (Test-BootstrapPin) }
     tenantId = { $cfg.bootstrapOidc }; planManagedIdentityClientId = { $cfg.bootstrapOidc }
     subscriptionId = { $azure -or $cfg.bootstrapOidc }; approvedSupernet = { $azure -or $cfg.bootstrapOidc }
     applyManagedIdentityClientId = { $cfg.bootstrapOidc -and -not $cfg.existingApplyClientId }
@@ -639,7 +705,7 @@ if ($Phase -eq 'GitHubSync' -and $cfg.bootstrapOidc -and $cfg.effectiveParameter
 if ($azure) {
     $pinned = Test-BootstrapPin
     if (Reset-ChangedNetworkTarget) { $pinned = $false }
-    if (-not $pinned) { Clear-AzureHandoff }
+    if (-not $pinned) { Clear-AzureHandoff; Assert-RunnerEgress }
 }
 if ($sync) {
     if ($Phase -eq 'GitHubSync') { Assert-Required gitHubId }
@@ -681,6 +747,11 @@ try {
             $null = Invoke-BootstrapCli az @('account', 'set', '--subscription', $cfg.subscriptionId)
         }
     }
+    if ($azure -and -not $pinned -and $cfg.runnerEgressChoice -eq '2' -and ((Test-NetworkCandidate carve) -or (Test-NetworkCandidate vnet))) {
+        $table = Invoke-BootstrapCli az @('network', 'route-table', 'show', '--ids', $cfg.routeTableResourceId, '--query', 'location', '-o', 'tsv') -AllowFailure
+        if ($table.ExitCode -ne 0 -or -not $table.Output.Trim()) { throw 'Cannot read the existing route table region. Verify the resource ID and Azure read access.' }
+        if ($table.Output.Trim() -ne $cfg.location) { throw "The route table region '$($table.Output.Trim())' must match the runner subnet region '$($cfg.location)'." }
+    }
     if ($orgPhase -or $smoke -or ($azure -and $cfg.bootstrapOidc)) {
         if ($orgPhase -and $cfg.bootstrapRepositories) {
             $status = Invoke-BootstrapCli gh @('auth', 'status', '--hostname', 'github.com') -AllowFailure
@@ -715,7 +786,7 @@ try {
     $subscription = @(if ($cfg.subscriptionId) { '--subscription', $cfg.subscriptionId })
     $hubSubscription = if ($cfg.hubSubscriptionId) { @('--subscription', $cfg.hubSubscriptionId) } else { $subscription }
     # Stage 1's Azure CLI sign-in gate has already completed.
-    if ($azure -and $cfg.hubSubscriptionId -and -not ($cfg.hubFirewallResourceGroup -and $cfg.hubFirewallPolicyName)) { Set-HubFirewallDefaults }
+    if ($azure -and $cfg.hubSubscriptionId -and -not ($cfg.hubFirewallResourceGroup -and $cfg.hubFirewallPolicyName)) { Get-HubFirewallDefault }
     if ($azure -and $cfg.hubFirewallResourceGroup -and $cfg.hubFirewallPolicyName) {
         $rules = Invoke-BootstrapCli az (@('network', 'firewall', 'policy', 'rule-collection-group', 'list', '-g', $cfg.hubFirewallResourceGroup, '--policy-name', $cfg.hubFirewallPolicyName, '--query', "[].ruleCollections[?action.type=='Allow'].rules[]", '-o', 'json') + $hubSubscription) -AllowFailure
         if ($rules.ExitCode -eq 0 -and @($rules.Output | ConvertFrom-Json | Where-Object terminateTls -EQ $false).Count) { Write-Host '[OK] An allow rule has TLS termination disabled; verify its destinations.' }
@@ -751,6 +822,10 @@ try {
             $deploy.ParametersFile = $cfg.effectiveParametersFile
             $deploy.AllowOwnedVNet = $cfg.networkModeSelected -eq 'vnet'
         } else {
+            $egressParameters = @(switch ($cfg.runnerEgressChoice) {
+                '1' { "  firewallNextHopIpAddress: '$($cfg.firewallNextHopIpAddress)'" }
+                '2' { "  routeTableResourceId: '$($cfg.routeTableResourceId)'" }
+            })
             $id = $cfg.existingSubnetResourceId
             if ($cfg.networkModeSelected -ne 'vnet' -and ($id -or $cfg.existingVNetName)) {
                 $networkRg = $cfg.existingVNetResourceGroupName; $vnet = $cfg.existingVNetName; $subnet = $cfg.existingSubnetName
@@ -762,23 +837,24 @@ try {
                 if (-not $subnet) { $subnet = "snet-runners-$envName" }
                 if (-not $id) { $id = "/subscriptions/$($cfg.subscriptionId)/resourceGroups/$networkRg/providers/Microsoft.Network/virtualNetworks/$vnet/subnets/$subnet" }
                 $deploy.ExistingVNetResourceGroupName = $networkRg; $deploy.ExistingVNetName = $vnet
-                if ($cfg.networkModeSelected -ne 'carve') {
+                if (Test-NetworkCandidate existing) {
                     $deploy.ExistingSubnetName = $subnet
                     $deploy.ParametersFile = New-BootstrapParameters existing "param runnerSubnetResourceId = '$id'"
                 }
-                if ($cfg.carveRunnerSubnetPrefix) {
+                if (Test-NetworkCandidate carve) {
                     Assert-Required approvedSupernet
-                    $carveFile = New-BootstrapParameters carve "param carveRunnerSubnet = { vnetResourceGroupName: '$networkRg', vnetName: '$vnet', runnerSubnetName: '$subnet', runnerSubnetPrefix: '$($cfg.carveRunnerSubnetPrefix)' }"
+                    $network = @('param carveRunnerSubnet = {', "  vnetResourceGroupName: '$networkRg'", "  vnetName: '$vnet'",
+                        "  runnerSubnetName: '$subnet'", "  runnerSubnetPrefix: '$($cfg.carveRunnerSubnetPrefix)'")
+                    $carveFile = New-BootstrapParameters carve ($network + $egressParameters + '}')
                     if ($deploy.ContainsKey('ParametersFile')) { $deploy.FallbackCarveSubnetParametersFile = $carveFile }
                     else { $deploy.ParametersFile = $carveFile }
                 }
             }
-            if ($cfg.networkModeSelected -ne 'carve' -and $cfg.createVNetAddressPrefix) {
+            if (Test-NetworkCandidate vnet) {
                 Assert-Required createRunnerSubnetPrefix, approvedSupernet
                 $network = @('param createRunnerVnet = {', "  vnetAddressPrefix: '$($cfg.createVNetAddressPrefix)'", "  runnerSubnetPrefix: '$($cfg.createRunnerSubnetPrefix)'")
                 if ($cfg.dnsServers.Count) { $network += @('  dnsServers: [') + @($cfg.dnsServers | ForEach-Object { "    '$_'" }) + '  ]' }
-                if ($cfg.firewallNextHopIpAddress) { $network += "  firewallNextHopIpAddress: '$($cfg.firewallNextHopIpAddress)'" }
-                $fallback = New-BootstrapParameters vnet ($network + '}')
+                $fallback = New-BootstrapParameters vnet ($network + $egressParameters + '}')
                 if ($deploy.ContainsKey('ParametersFile')) { $deploy.FallbackCreateVNetParametersFile = $fallback }
                 else { $deploy.ParametersFile = $fallback; $deploy.AllowOwnedVNet = $true }
             }

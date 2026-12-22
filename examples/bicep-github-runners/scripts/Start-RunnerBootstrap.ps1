@@ -57,7 +57,9 @@ An existing route table must be in the same subscription and region as the runne
             $label = 'How will runners reach GitHub?'
         }
         if ($name -eq 'existingSubnetEgressConfirmed') {
-            $label = 'Confirm outbound access to GitHub is already in place on the existing subnet (y/n; the wizard does not change it)'
+            $label = if (Test-NewSubnetCandidate) {
+                "If $(Get-RunnerSubnetName) already exists, does it already have outbound access to GitHub? (y/n; answer n if it does not exist yet)"
+            } else { 'Confirm outbound access to GitHub is already in place on the existing subnet (y/n; the wizard does not change it)' }
         }
         if ($name -eq 'firewallNextHopIpAddress' -and -not $default) {
             $nextHop = Find-SpokeNextHop
@@ -86,7 +88,7 @@ An existing route table must be in the same subscription and region as the runne
             Clear-AzureHandoff
         }
         if ($name -eq 'runnerEgressChoice' -and $answer -notin '1', '2', '3') { throw $egressChoiceError }
-        if ($name -eq 'existingSubnetEgressConfirmed' -and -not $answer) { throw $existingEgressError }
+        if ($name -eq 'existingSubnetEgressConfirmed' -and -not $answer -and -not (Test-NewSubnetCandidate)) { throw $existingEgressError }
         if ($name -in 'subscriptionId', 'resourceGroupName', 'location', 'existingSubnetResourceId', 'existingVNetName',
             'existingVNetResourceGroupName', 'existingSubnetName' -and $cfg[$name] -ne $answer) { $cfg.existingSubnetEgressConfirmed = $false }
         $cfg[$name] = $answer
@@ -177,8 +179,16 @@ function Test-NetworkCandidate([string] $Mode) {
         'vnet' { $cfg.networkModeSelected -ne 'carve' -and [bool]$cfg.createVNetAddressPrefix }
     }
 }
+function Test-NewSubnetCandidate { (Test-NetworkCandidate carve) -or (Test-NetworkCandidate vnet) }
+function Get-RunnerSubnetName {
+    if ($cfg.existingSubnetResourceId -match $subnetPattern) { return $Matches[4] }
+    if ($cfg.existingSubnetName) { return $cfg.existingSubnetName }
+    $parts = Get-ResourceGroupParts
+    $tier = if ($parts) { $parts.env } else { $cfg.targetEnvironment }
+    return "snet-runners-$($tier.ToLowerInvariant())"
+}
 function Assert-RunnerEgress {
-    if ((Test-NetworkCandidate carve) -or (Test-NetworkCandidate vnet)) {
+    if (Test-NewSubnetCandidate) {
         switch ($cfg.runnerEgressChoice) {
             '1' {
                 if ($cfg.firewallNextHopIpAddress -notmatch "\A$ipv4Pattern\z") {
@@ -192,8 +202,7 @@ function Assert-RunnerEgress {
             '3' {}
             default { throw $egressChoiceError }
         }
-    }
-    if ((Test-NetworkCandidate existing) -and -not $cfg.existingSubnetEgressConfirmed) { throw $existingEgressError }
+    } elseif ((Test-NetworkCandidate existing) -and -not $cfg.existingSubnetEgressConfirmed) { throw $existingEgressError }
 }
 function Invoke-SyncRunner($Options) {
     $raw = & $SyncRunnerInvoker $Options; if ($raw -is [string] -or $raw -is [object[]]) { return ($raw -join "`n") | ConvertFrom-Json }; return $raw
@@ -664,7 +673,7 @@ if ($smoke) { $fields += 'smokeRepository', 'smokeWorkflowFile', 'smokeAcrName' 
 $needsNetwork = { -not (Test-BootstrapPin) }
 $needsVnetDetails = { (Test-NetworkCandidate vnet) -and -not (Test-BootstrapPin) }
 $needsExistingVnetDetails = { -not $cfg.existingSubnetResourceId -and -not (Test-BootstrapPin) }
-$needsEgressChoice = { ((Test-NetworkCandidate carve) -or (Test-NetworkCandidate vnet)) -and -not (Test-BootstrapPin) }
+$needsEgressChoice = { (Test-NewSubnetCandidate) -and -not (Test-BootstrapPin) }
 $conditions = @{
     organization = { $orgPhase -or $smoke -or $cfg.bootstrapOidc }
     selectedRepositories = { $sync -or ($orgPhase -and $cfg.bootstrapRepositories) -or ($azure -and $cfg.bootstrapOidc) }
@@ -747,7 +756,7 @@ try {
             $null = Invoke-BootstrapCli az @('account', 'set', '--subscription', $cfg.subscriptionId)
         }
     }
-    if ($azure -and -not $pinned -and $cfg.runnerEgressChoice -eq '2' -and ((Test-NetworkCandidate carve) -or (Test-NetworkCandidate vnet))) {
+    if ($azure -and -not $pinned -and $cfg.runnerEgressChoice -eq '2' -and (Test-NewSubnetCandidate)) {
         $table = Invoke-BootstrapCli az @('network', 'route-table', 'show', '--ids', $cfg.routeTableResourceId, '--query', 'location', '-o', 'tsv') -AllowFailure
         if ($table.ExitCode -ne 0 -or -not $table.Output.Trim()) { throw 'Cannot read the existing route table region. Verify the resource ID and Azure read access.' }
         if ($table.Output.Trim() -ne $cfg.location) { throw "The route table region '$($table.Output.Trim())' must match the runner subnet region '$($cfg.location)'." }
@@ -828,13 +837,12 @@ try {
             })
             $id = $cfg.existingSubnetResourceId
             if ($cfg.networkModeSelected -ne 'vnet' -and ($id -or $cfg.existingVNetName)) {
-                $networkRg = $cfg.existingVNetResourceGroupName; $vnet = $cfg.existingVNetName; $subnet = $cfg.existingSubnetName
+                $networkRg = $cfg.existingVNetResourceGroupName; $vnet = $cfg.existingVNetName; $subnet = Get-RunnerSubnetName
                 if ($id -match $subnetPattern) {
                     if ($Matches[1] -ne $cfg.subscriptionId) { throw 'Existing subnet must be in subscriptionId.' }
-                    $networkRg = $Matches[2]; $vnet = $Matches[3]; $subnet = $Matches[4]
+                    $networkRg = $Matches[2]; $vnet = $Matches[3]
                 }
                 if (-not $networkRg) { $networkRg = $cfg.resourceGroupName }
-                if (-not $subnet) { $subnet = "snet-runners-$envName" }
                 if (-not $id) { $id = "/subscriptions/$($cfg.subscriptionId)/resourceGroups/$networkRg/providers/Microsoft.Network/virtualNetworks/$vnet/subnets/$subnet" }
                 $deploy.ExistingVNetResourceGroupName = $networkRg; $deploy.ExistingVNetName = $vnet
                 if (Test-NetworkCandidate existing) {
@@ -859,6 +867,10 @@ try {
                 else { $deploy.ParametersFile = $fallback; $deploy.AllowOwnedVNet = $true }
             }
             if (-not $deploy.ContainsKey('ParametersFile')) { throw 'Provide an existing subnet/VNet or createVNetAddressPrefix.' }
+            if ($deploy.ContainsKey('ExistingSubnetName') -and -not $cfg.existingSubnetEgressConfirmed -and
+                ($deploy.ContainsKey('FallbackCarveSubnetParametersFile') -or $deploy.ContainsKey('FallbackCreateVNetParametersFile'))) {
+                $deploy.RefuseExistingSubnet = $true
+            }
         }
         $invokeStack = if ($null -ne $DeployStackInvoker) { $DeployStackInvoker } else {
             { param($Options) & (Join-Path $PSScriptRoot 'Deploy-GitHubRunnerStack.ps1') @Options }
@@ -879,6 +891,7 @@ try {
             }
             $deploy.Remove('FallbackCreateVNetParametersFile')
             $deploy.Remove('FallbackCarveSubnetParametersFile')
+            $deploy.Remove('RefuseExistingSubnet')
             $deploy.ParametersFile = $effective; $deploy.Apply = $true; $deploy.DenySettingsMode = 'denyDelete'
             $apply = & $invokeStack $deploy
             foreach ($name in 'gitHubId', 'effectiveParametersFile', 'runnerVnetResourceId', 'runnerSubnetResourceId') { $cfg[$name] = $apply.$name }

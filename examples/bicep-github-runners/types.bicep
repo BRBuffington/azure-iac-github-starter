@@ -20,6 +20,7 @@ type CarvedRunnerSubnetSpec = {
   runnerSubnetName: string?
   runnerSubnetPrefix: string
   networkSecurityGroupResourceId: string?
+  firewallNextHopIpAddress: string?
   routeTableResourceId: string?
 }
 @export()

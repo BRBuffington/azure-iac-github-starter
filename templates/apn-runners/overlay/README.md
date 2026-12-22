@@ -9,7 +9,13 @@ gh repo create <org>/<repo> --private --template BRBuffington/apn-runners --clon
 
 Use **PowerShell 7** to run the [runner bootstrap wizard](stacks/github-runners/README.md).
 If you downloaded the ZIP, put the files in a private GitHub repository and clone
-it before using guarded apply or dispatching workflows.
+it before using guarded apply or dispatching workflows. Windows blocks scripts
+from a downloaded ZIP until you unblock them:
+
+```powershell
+Get-ChildItem -Recurse -Filter *.ps1 | Unblock-File
+```
+
 Bicep CD offers only `stacks/github-runners`.
 
 The included `runner-smoke.yml` uses the `dev` Plan environment. Run the wizard's

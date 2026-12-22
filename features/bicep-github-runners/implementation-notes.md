@@ -25,3 +25,14 @@
 ## CI
 
 The `validate-bicep-github-runners` job formats, lints, and compiles Bicep, validates Bash syntax, executes both PowerShell 7 suites, and runs the Python snapshot plus guard/deployment contracts. CI is offline and never authorizes an Azure or GitHub mutation.
+
+## Template repository
+
+[BRBuffington/apn-runners](https://github.com/BRBuffington/apn-runners) is generated
+from this starter. Update the sources or `templates/apn-runners/manifest.json`
+here first (and keep the drift workflow's path filters in sync). From the
+starter root, run `pwsh -File ./scripts/Publish-RunnerTemplate.ps1 -TargetPath ../apn-runners`
+with a dedicated local clone of the template. The script replaces its working
+tree except for `.git`, including deleting unlisted files. Review the diff,
+then commit and push in the template clone. `-Check` compares against its public
+`main` archive without credentials.

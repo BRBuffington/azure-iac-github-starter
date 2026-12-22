@@ -1,0 +1,59 @@
+{
+  "targetRepository": "BRBuffington/apn-runners",
+  "files": [
+    { "source": ".github/scripts/_guard_branch.py", "destination": ".github/scripts/_guard_branch.py" },
+    { "source": ".github/scripts/explain_whatif.py", "destination": ".github/scripts/explain_whatif.py" },
+    { "source": ".github/scripts/secret-posture.py", "destination": ".github/scripts/secret-posture.py" },
+    { "source": ".github/workflows/bicep-cd.yml", "destination": ".github/workflows/bicep-cd.yml" },
+    { "source": "templates/apn-runners/overlay/runner-smoke.yml", "destination": ".github/workflows/runner-smoke.yml" },
+    { "source": ".gitignore", "destination": ".gitignore" },
+    { "source": "templates/apn-runners/overlay/README.md", "destination": "README.md" },
+    { "source": "examples/bicep-github-runners/README.md", "destination": "stacks/github-runners/README.md" },
+    { "source": "examples/bicep-github-runners/bicepconfig.json", "destination": "stacks/github-runners/bicepconfig.json" },
+    { "source": "examples/bicep-github-runners/configs/common.bicepparam", "destination": "stacks/github-runners/configs/common.bicepparam" },
+    { "source": "examples/bicep-github-runners/functions.bicep", "destination": "stacks/github-runners/functions.bicep" },
+    { "source": "examples/bicep-github-runners/main.bicep", "destination": "stacks/github-runners/main.bicep" },
+    { "source": "examples/bicep-github-runners/modules/apn-network-settings.bicep", "destination": "stacks/github-runners/modules/apn-network-settings.bicep" },
+    { "source": "examples/bicep-github-runners/modules/spoke-subnets.bicep", "destination": "stacks/github-runners/modules/spoke-subnets.bicep" },
+    { "source": "examples/bicep-github-runners/resources.bicep", "destination": "stacks/github-runners/resources.bicep" },
+    { "source": "examples/bicep-github-runners/types.bicep", "destination": "stacks/github-runners/types.bicep" },
+    { "source": "examples/bicep-github-runners/scripts/Deploy-GitHubRunnerStack.ps1", "destination": "stacks/github-runners/scripts/Deploy-GitHubRunnerStack.ps1" },
+    { "source": "examples/bicep-github-runners/scripts/Start-RunnerBootstrap.ps1", "destination": "stacks/github-runners/scripts/Start-RunnerBootstrap.ps1" },
+    { "source": "examples/bicep-github-runners/scripts/Sync-GitHubPrivateRunner.ps1", "destination": "stacks/github-runners/scripts/Sync-GitHubPrivateRunner.ps1" },
+    { "source": "examples/bicep-github-runners/scripts/guard_whatif.py", "destination": "stacks/github-runners/scripts/guard_whatif.py" }
+  ],
+  "rewrites": [
+    { "pattern": "examples/bicep-github-runners", "replacement": "stacks/github-runners" },
+    {
+      "destination": ".github/workflows/bicep-cd.yml",
+      "pattern": "(?m)^[ \\t]*- examples/bicep-ai-[a-z0-9-]+[ \\t]*\\n",
+      "replacement": ""
+    },
+    {
+      "destination": ".github/workflows/bicep-cd.yml",
+      "pattern": "(?m)^[ \\t]*\"examples/bicep-ai-[a-z0-9-]+\",[ \\t]*\\n",
+      "replacement": ""
+    },
+    { "pattern": "examples/bicep-ai-([a-z0-9-]+)", "replacement": "stacks/$1" },
+    {
+      "destination": "stacks/github-runners/README.md",
+      "pattern": "\\[`runners-[^`]+`\\]\\(configs/runners-[^)]+\\.bicepparam\\)",
+      "replacement": "[Sample parameters in the starter](../../README.md#source-and-updates)"
+    },
+    {
+      "destination": "stacks/github-runners/README.md",
+      "pattern": "See the \\[RG\\]\\(configs/[^)]+\\) and \\[subscription\\]\\(configs/[^)]+\\) examples\\.",
+      "replacement": "Use the wizard to generate dedicated VNet parameters."
+    },
+    {
+      "destination": "stacks/github-runners/README.md",
+      "pattern": "(?ms)^\\[`scripts/deploy-stack\\.sh`\\].*?(?=^PowerShell 7 users)",
+      "replacement": "For the Bash entrypoint and sample parameters, see the [full starter](../../README.md#source-and-updates).\n\n"
+    },
+    {
+      "destination": "stacks/github-runners/README.md",
+      "pattern": "(?m)^CI installs Bicep CLI.*$",
+      "replacement": "The [starter repository](../../README.md#source-and-updates) runs offline Bicep build, format, contract, and snapshot checks. It does not authenticate or deploy."
+    }
+  ]
+}

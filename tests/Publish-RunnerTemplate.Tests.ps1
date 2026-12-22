@@ -157,6 +157,29 @@ Describe 'APN runner template' {
         Assert-True ($LASTEXITCODE -eq 0 -and $result -eq 'No template changes.') "Template sync is not idempotent: $result"
     }
 
+    It 'syncs and reports exactly one modified or deleted path' {
+        $target = Join-Path $TestDrive 'single-change-clone'
+        $null = git init --quiet $target
+        Assert-True ($LASTEXITCODE -eq 0) 'Could not create local Git fixture.'
+        git -C $target config --local remote.origin.url https://github.com/BRBuffington/apn-runners.git
+        Assert-True ($LASTEXITCODE -eq 0) 'Could not configure local Git fixture.'
+        $null = & pwsh -NoProfile -File $publisher -TargetPath $target
+        Assert-True ($LASTEXITCODE -eq 0) 'Could not populate local Git fixture.'
+
+        $readme = Join-Path $target 'README.md'
+        $expected = Get-Content -LiteralPath $readme -Raw
+        Set-Content -LiteralPath $readme -Value 'old'
+        $result = @(& pwsh -NoProfile -File $publisher -TargetPath $target)
+        Assert-True ($LASTEXITCODE -eq 0 -and $result.Count -eq 1 -and $result[0] -ceq 'M README.md') "Wrong modification report: $result"
+        Assert-True ((Get-Content -LiteralPath $readme -Raw) -ceq $expected) 'README.md was not restored.'
+
+        $extra = Join-Path $target 'stale.txt'
+        Set-Content -LiteralPath $extra -Value 'old'
+        $result = @(& pwsh -NoProfile -File $publisher -TargetPath $target)
+        Assert-True ($LASTEXITCODE -eq 0 -and $result.Count -eq 1 -and $result[0] -ceq 'D stale.txt') "Wrong deletion report: $result"
+        Assert-True (-not (Test-Path -LiteralPath $extra)) 'Stale content survived.'
+    }
+
     It 'fails before writing on missing sources, duplicate destinations, and leftover paths' {
         $fixture = Join-Path $TestDrive 'starter'
         foreach ($relative in @($manifest.files.source) + @($manifestPath, 'scripts/Publish-RunnerTemplate.ps1')) {

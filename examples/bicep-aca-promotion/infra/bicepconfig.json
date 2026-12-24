@@ -1,0 +1,10 @@
+{
+  "analyzers": { "core": { "rules": {
+    "no-hardcoded-env-urls": { "level": "error" },
+    "no-unused-params": { "level": "error" },
+    "no-unused-vars": { "level": "error" },
+    "secure-secrets-in-params": { "level": "error" },
+    "use-safe-access": { "level": "error" },
+    "use-user-defined-types": { "level": "error" }
+  } } }
+}

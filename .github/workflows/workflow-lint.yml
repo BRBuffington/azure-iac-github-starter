@@ -64,5 +64,7 @@ jobs:
           "$python" -m pip install --only-binary=:all: 'PyYAML==6.0.3'
           "$python" .github/scripts/test_bicep_cd_workflow.py
           "$python" .github/scripts/test_aca_app_release_workflow.py
+          "$python" .github/scripts/test_aca_promotion.py
+          "$python" -m unittest discover -s examples/bicep-aca-promotion/app
           "$python" .github/scripts/test_explain_whatif.py
           "$python" .github/scripts/test_secret_posture.py

@@ -1,0 +1,113 @@
+name: ACA promotion
+on:
+  workflow_dispatch:
+    inputs:
+      build_only:
+        description: Build and scan only (use for first-time infrastructure bootstrap)
+        type: boolean
+        default: false
+permissions: { contents: read }
+defaults:
+  run: { shell: bash }
+concurrency:
+  group: aca-promotion
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - run: python3 -m unittest discover -s examples/bicep-aca-promotion/app
+  build:
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
+    environment: build
+    permissions: { contents: read, id-token: write }
+    outputs:
+      image: ${{ steps.image.outputs.ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Build and push once
+        id: image
+        env:
+          ACR_NAME: ${{ vars.ACR_NAME }}
+          ACR_RESOURCE_GROUP: ${{ vars.ACR_RESOURCE_GROUP }}
+          ACR_LOGIN_SERVER: ${{ vars.ACR_LOGIN_SERVER }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/aca-docker.XXXXXXXX")"
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          az acr login --name "${ACR_NAME:?}" --resource-group "${ACR_RESOURCE_GROUP:?}"
+          repo="${ACR_LOGIN_SERVER:?}/aca-promotion"
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --push \
+            --build-arg "APP_VERSION=$GITHUB_SHA" \
+            --tag "$repo:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --metadata-file "$DOCKER_CONFIG/build.json" examples/bicep-aca-promotion/app
+          digest="$(jq -er '."containerimage.digest"' "$DOCKER_CONFIG/build.json")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "ref=$repo@$digest" >> "$GITHUB_OUTPUT"
+      - name: Scan the pushed digest
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: ${{ steps.image.outputs.ref }}
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          cache: 'false'
+      - name: Record the scanned image
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          printf '%s\n' "Scanned image: $IMAGE" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove Docker credentials
+        if: always() && env.DOCKER_CONFIG != ''
+        run: rm -rf -- "$DOCKER_CONFIG"
+  dev:
+    if: ${{ !inputs.build_only }}
+    needs: build
+    runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
+    environment: dev
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Promote digest to dev
+        env:
+          ACA_RESOURCE_GROUP: ${{ vars.ACA_RESOURCE_GROUP }}
+          ACA_APP_NAME: ${{ vars.ACA_APP_NAME }}
+          IMAGE: ${{ needs.build.outputs.image }}
+        run: python3 examples/bicep-aca-promotion/scripts/blue_green.py --image "$IMAGE" --suffix "r$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+  prd:
+    needs: [build, dev]
+    runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
+    environment: prd
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Promote the same digest to prd
+        env:
+          ACA_RESOURCE_GROUP: ${{ vars.ACA_RESOURCE_GROUP }}
+          ACA_APP_NAME: ${{ vars.ACA_APP_NAME }}
+          IMAGE: ${{ needs.build.outputs.image }}
+        run: python3 examples/bicep-aca-promotion/scripts/blue_green.py --image "$IMAGE" --suffix "r$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

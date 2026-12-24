@@ -48,13 +48,14 @@ jobs:
           echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
           az acr login --name "${ACR_NAME:?}" --resource-group "${ACR_RESOURCE_GROUP:?}"
           repo="${ACR_LOGIN_SERVER:?}/aca-promotion"
+          tag="$repo:$GITHUB_RUN_NUMBER"
           docker buildx build --platform linux/amd64 --provenance=false --sbom=false --push \
             --build-arg "APP_VERSION=$GITHUB_SHA" \
-            --tag "$repo:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            --tag "$tag" \
             --metadata-file "$DOCKER_CONFIG/build.json" examples/bicep-aca-promotion/app
           digest="$(jq -er '."containerimage.digest"' "$DOCKER_CONFIG/build.json")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "ref=$repo@$digest" >> "$GITHUB_OUTPUT"
+          echo "ref=$tag@$digest" >> "$GITHUB_OUTPUT"
       - name: Scan the pushed digest
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

@@ -2,16 +2,24 @@
 
 This example tests a tiny Python app, builds and pushes it **once** to Azure
 Container Registry (ACR), and blocks promotion on HIGH or CRITICAL image
-vulnerabilities. The build passes one `registry/repository@sha256:…` reference
-to both deployments. Only a successful dev deployment unlocks `prd`, where an
-independent reviewer must approve. Both workflows are manual in this starter.
+vulnerabilities. The build uses `GITHUB_RUN_NUMBER` as the numeric tag and passes
+one `registry/repository:<run_number>@sha256:…` reference to both deployments.
+Only a successful dev deployment unlocks `prd`, where an independent reviewer
+must approve. Both release workflows are manual in this starter.
 
+Forward promotion compares the numeric tags of the candidate and the revision
+serving 100% of ingress traffic before changing anything. Older runs and images
+without a comparable tag and digest are refused; equal versions allow retries.
+Run numbers restart at 1 if the workflow is renamed or recreated, so plan the
+tag scheme before doing either.
 Each deployment pins live traffic to the current revision, creates a candidate
 with **0% of app-hostname traffic**, and checks `/ready` and `/version` on the
 candidate's revision FQDN. It switches to 100%, then checks that the **app**
 FQDN serves the expected revision. On a failed cutover check it restores the
-previous route and verifies it; on success it deactivates, rather than deletes,
-the old revision. ACA is configured to retain five inactive revisions.
+previous route and verifies it. Before deactivating either revision, the script
+re-reads ingress to verify the intended revision has 100% and the deactivation
+target has 0%, then checks that the target becomes inactive. If ingress drifted,
+it stops without deactivating the target. ACA retains five inactive revisions.
 
 This is a public-HTTPS, synthetic-data example: 0% traffic does **not** make a
 revision URL private. ACR requires Entra authentication, but its endpoint is
@@ -115,10 +123,10 @@ Azure CLI with `az containerapp` commands, Docker with Buildx, and `jq`.
 
 Dispatch **ACA promotion** on `main` with `build_only=true`. Copy the **scanned
 image** reference from the successful build summary into `ACA_BOOTSTRAP_IMAGE`
-for the approved infrastructure run. Use the full reference, not its build tag:
+for the approved infrastructure run. Keep both the numeric tag and the digest:
 
 ```bash
-export ACA_BOOTSTRAP_IMAGE='<acr-login-server>/aca-promotion@sha256:<scanned-digest>'
+export ACA_BOOTSTRAP_IMAGE='<acr-login-server>/aca-promotion:<run_number>@sha256:<scanned-digest>'
 TIER='dev' # Repeat with prd in a separate approved stage after dev passes.
 az deployment group what-if --resource-group "rg-$PREFIX-$TIER" \
   --parameters "infra/app-$TIER.bicepparam"
@@ -142,7 +150,10 @@ and do not run competing writers against revision or traffic configuration.
    scan, digest and dev result before approving the `prd` job.
 2. For a manual rollback, use the retained revision named in a successful
    release log. Dispatch **ACA production rollback** from `main` with its full
-   name (e.g. `example-promotion-prd--r123-1`), then obtain `prd` approval.
+   name (e.g. `example-promotion-prd--r123-1`), the full name of the revision
+   currently serving 100% of ingress traffic, and a reason, then obtain `prd`
+   approval. A stale confirmation stops the workflow before it changes traffic.
+   The run summary records the confirmed live revision, target and reason.
    The workflow activates the target if inactive, smoke-tests it, switches
    traffic, and verifies that it serves. Use an image-retention policy that
    keeps these digests pullable. **Rollback does not undo database changes.**

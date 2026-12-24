@@ -3,6 +3,7 @@ import importlib.util
 import re
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import yaml
@@ -12,7 +13,8 @@ EXAMPLE = ROOT / "examples/bicep-aca-promotion"
 SPEC = importlib.util.spec_from_file_location("blue_green", EXAMPLE / "scripts/blue_green.py")
 BG = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BG)
-IMAGE = "example.azurecr.io/aca-promotion@sha256:" + "a" * 64
+REPO, DIGEST = "example.azurecr.io/aca-promotion", "sha256:" + "a" * 64
+IMAGE = f"{REPO}:10@{DIGEST}"
 OLD, NEW = "example--blue", "example--r1-1"
 
 
@@ -32,6 +34,9 @@ class PromotionTest(unittest.TestCase):
         self.assertEqual(jobs["dev"]["needs"], "build")
         self.assertEqual(set(jobs["prd"]["needs"]), {"build", "dev"})
         self.assertEqual(jobs["build"]["outputs"]["image"], "${{ steps.image.outputs.ref }}")
+        build = next(s["run"] for s in jobs["build"]["steps"] if s.get("id") == "image")
+        for line in ('tag="$repo:$GITHUB_RUN_NUMBER"', '--tag "$tag"', 'ref=$tag@$digest'):
+            self.assertIn(line, build)
         scanner = next(s for s in jobs["build"]["steps"] if "trivy-action@" in s.get("uses", ""))
         self.assertEqual(scanner["with"]["image-ref"], "${{ steps.image.outputs.ref }}")
         self.assertEqual(scanner["with"]["exit-code"], "1")
@@ -42,36 +47,56 @@ class PromotionTest(unittest.TestCase):
             self.assertIn('--image "$IMAGE"', step["run"])
         self.assertEqual(rollback["jobs"]["rollback"]["environment"], "prd")
         self.assertEqual(promote["concurrency"], rollback["concurrency"])
+        inputs = rollback.get("on", rollback.get(True))["workflow_dispatch"]["inputs"]
+        step = rollback["jobs"]["rollback"]["steps"][-1]
+        for name, flag in (("revision", "rollback"), ("confirm_live", "confirm-live"), ("reason", "reason")):
+            self.assertEqual((inputs[name]["type"], inputs[name]["required"]), ("string", True))
+            self.assertEqual(step["env"][name.upper()], "${{ inputs." + name + " }}")
+            self.assertIn(f'--{flag}="${name.upper()}"', step["run"])
 
-    def exercise(self, *, rollback=False, failure=None):
-        serving, events = "latest", []
+    def exercise(self, *, rollback=None, failure=None, drift=None, stuck=False,
+                 image=IMAGE, live_image=IMAGE, error=None, summary="", pinned=False):
+        serving, events = (OLD if pinned else "latest"), []
+        latest = NEW if pinned else OLD
+        active = {OLD: True, NEW: rollback is None}
+        drifted = False
 
         def az(*args):
             nonlocal serving
             if args[0] == "show":
                 weight = {"latestRevision": True} if serving == "latest" else {"revisionName": serving}
-                return {"properties": {"latestRevisionName": OLD, "latestReadyRevisionName": OLD,
+                return {"properties": {"latestRevisionName": latest, "latestReadyRevisionName": latest,
+                        "template": {"containers": [{"name": "app", "image": f"{REPO}:999@{DIGEST}"}]},
                         "configuration": {"activeRevisionsMode": "Multiple", "ingress": {
-                            "fqdn": "app.example", "traffic": [{"weight": 100, **weight}]}}}}
+                            "fqdn": "app.example",
+                            "traffic": drift if drifted else [{"weight": 100, **weight}]}}}}
             if args[:3] == ("ingress", "traffic", "set"):
                 self.assertEqual(args[-1], f"{serving}=0")
                 serving = args[-2].split("=")[0]
                 events.append(("traffic", serving))
             elif args[:2] == ("revision", "show"):
-                return {"properties": {"active": not rollback, "fqdn": "revision.example",
-                        "template": {"containers": [{"name": "app", "image": IMAGE}]}}}
+                name = args[-1]
+                return {"properties": {"active": active[name], "fqdn": "revision.example",
+                        "template": {"containers": [{"name": "app", "image": live_image if name == OLD else image}]}}}
             else:
                 events.append((args[1], serving if args[1] == "copy" else args[-1]))
+                if args[1] == "deactivate" and not stuck:
+                    active[args[-1]] = False
 
         def smoke(host, revision):
+            nonlocal drifted
             events.append(("smoke", host, revision, serving))
             if host == failure and revision == NEW:
                 raise RuntimeError("fixture failure")
+            if drift and host == "app.example":
+                drifted = True
 
-        with patch.object(BG, "az", az), patch.object(BG, "smoke", smoke):
-            kwargs = {"rollback": NEW} if rollback else {"image": IMAGE, "suffix": "r1-1"}
-            if failure:
-                with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+        with (patch.object(BG, "az", az), patch.object(BG, "smoke", smoke),
+              patch.object(BG.time, "sleep"), patch.dict(BG.os.environ, GITHUB_STEP_SUMMARY=summary)):
+            kwargs = ({"rollback": NEW, **rollback} if rollback is not None
+                      else {"image": image, "suffix": "r1-1"})
+            if error or failure:
+                with self.assertRaisesRegex(*(error or (RuntimeError, "fixture failure"))):
                     BG.release("rg-example", "example", **kwargs)
             else:
                 BG.release("rg-example", "example", **kwargs)
@@ -83,11 +108,49 @@ class PromotionTest(unittest.TestCase):
         cutover = [("traffic", NEW), ("smoke", "app.example", NEW, NEW)]
         tail = [*cutover, ("deactivate", OLD)]
         self.assertEqual(self.exercise(), [pin, ("copy", OLD), smoke, *tail])
-        self.assertEqual(self.exercise(rollback=True), [pin, ("activate", NEW), smoke, *tail])
+        with TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+            self.assertEqual(self.exercise(rollback={"confirm_live": OLD, "reason": "Fix <regression>"},
+                                           summary=str(summary)), [pin, ("activate", NEW), smoke, *tail])
+            self.assertIn(f"Serving: {OLD}\nTarget: {NEW}\nReason: Fix &lt;regression&gt;",
+                          summary.read_text(encoding="utf-8"))
         self.assertEqual(self.exercise(failure="revision.example"), [pin, ("copy", OLD), smoke])
         self.assertEqual(self.exercise(failure="app.example"), [pin, ("copy", OLD), smoke,
                          *cutover, ("traffic", OLD), ("smoke", "app.example", OLD, OLD),
                          ("deactivate", NEW)])
+
+    def test_deactivation_refused_on_traffic_drift(self):
+        for failure, target, live in ((None, OLD, NEW), ("app.example", NEW, OLD)):
+            for drift in ([{"revisionName": target, "weight": 1}, {"revisionName": live, "weight": 99}],
+                          [{"revisionName": target, "weight": 100}],
+                          [{"latestRevision": True, "weight": 100}],
+                          [{"revisionName": live, "label": "live", "weight": 100}]):
+                with self.subTest(failure=failure, drift=drift), patch("builtins.print") as log:
+                    events = self.exercise(failure=failure, drift=drift,
+                                           error=(RuntimeError, f"Refusing to deactivate {target}"))
+                    self.assertFalse(any(event[0] == "deactivate" for event in events))
+                    self.assertIn(f"{live}=100%, {target}=0%", log.call_args.args[0])
+
+    def test_deactivation_must_converge(self):
+        self.assertIn(("deactivate", OLD), self.exercise(
+            stuck=True, error=(RuntimeError, "Deactivation .* did not converge")))
+
+    def test_forward_version_guard(self):
+        self.assertEqual(self.exercise(image=f"{REPO}:9@{DIGEST}", pinned=True,
+                                       error=(RuntimeError, "older than serving version")), [])
+        for arg in ("image", "live_image"):
+            for ref in (f"{REPO}@{DIGEST}", f"{REPO}:latest@{DIGEST}"):
+                with self.subTest(arg=arg, ref=ref):
+                    self.assertEqual(self.exercise(**{arg: ref},
+                                                   error=(ValueError, "integer run-number tag")), [])
+        self.assertIn(("deactivate", OLD), self.exercise())  # Equal run number is a valid retry.
+
+    def test_rollback_requires_matching_confirmation_and_reason(self):
+        for inputs in ({}, {"reason": "regression"}, {"confirm_live": OLD, "reason": " "}):
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self.exercise(rollback=inputs, error=(ValueError, "Rollback requires")), [])
+        self.assertEqual(self.exercise(rollback={"confirm_live": NEW, "reason": "regression"},
+                                       error=(RuntimeError, "does not match serving revision")), [])
 
 
 if __name__ == "__main__":

@@ -6,6 +6,14 @@ on:
         description: Full retained production revision name
         type: string
         required: true
+      confirm_live:
+        description: Full production revision name currently serving 100% of traffic
+        type: string
+        required: true
+      reason:
+        description: Reason for rolling back (recorded in the run summary)
+        type: string
+        required: true
 permissions: { contents: read }
 concurrency:
   group: aca-promotion
@@ -30,4 +38,8 @@ jobs:
           ACA_RESOURCE_GROUP: ${{ vars.ACA_RESOURCE_GROUP }}
           ACA_APP_NAME: ${{ vars.ACA_APP_NAME }}
           REVISION: ${{ inputs.revision }}
-        run: python3 examples/bicep-aca-promotion/scripts/blue_green.py --rollback "$REVISION"
+          CONFIRM_LIVE: ${{ inputs.confirm_live }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          python3 examples/bicep-aca-promotion/scripts/blue_green.py \
+            --rollback="$REVISION" --confirm-live="$CONFIRM_LIVE" --reason="$REASON"

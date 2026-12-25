@@ -47,6 +47,17 @@ conventions. (GitHub Copilot reads `.github/copilot-instructions.md` automatical
 - When editing pipelines, keep the flow scan -> init -> validate -> plan -> gated apply,
   and keep the OPA gate steps intact.
 
+## Code review
+
+- Flag correctness bugs and non-idempotent changes, such as a second plan
+  proposing changes after a successful apply with the same inputs.
+- Flag public access left enabled alongside private endpoints and workload RBAC
+  grants with broader permissions or scope than needed.
+- Check CAF/WAF alignment and flag hardcoded deployment regions or subscription
+  IDs in reusable modules or workflows.
+- Flag resource address changes without an explicit state migration, or apply jobs
+  that target a different revision or state than the reviewed plan.
+
 ## What NOT to do
 
 - Do not author anything that runs `apply` outside the pipeline.

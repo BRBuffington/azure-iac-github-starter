@@ -15,6 +15,13 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-25 — Remove the advisory LLM council
+
+This supersedes the 2026-06-26 decision: GitHub Models retired, and the
+fail-soft check stayed green even though it no longer reviewed pull requests.
+We removed the workflow, script, and guide. Native GitHub Copilot code review is
+optional and advisory; adopters configure it, and this starter does not enable it.
+
 ### 2026-12-24 — Pin live traffic before creating an ACA release candidate
 
 The independent `bicep-aca-promotion` example builds and scans once, then passes

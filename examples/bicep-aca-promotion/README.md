@@ -148,16 +148,26 @@ and do not run competing writers against revision or traffic configuration.
 
 1. Dispatch **ACA promotion** from `main` without `build_only`. Review the
    scan, digest and dev result before approving the `prd` job.
-2. For a manual rollback, use the retained revision named in a successful
-   release log. Dispatch **ACA production rollback** from `main` with its full
-   name (e.g. `example-promotion-prd--r123-1`), the full name of the revision
-   currently serving 100% of ingress traffic, and a reason, then obtain `prd`
-   approval. A stale confirmation stops the workflow before it changes traffic.
-   The run summary records the confirmed live revision, target and reason.
-   The workflow activates the target if inactive, smoke-tests it, switches
-   traffic, and verifies that it serves. Use an image-retention policy that
-   keeps these digests pullable. **Rollback does not undo database changes.**
-   Plan backward-compatible migrations and recovery separately.
+2. For a manual rollback, find the serving and retained revision names and
+   numeric run-number tags on the `Serving: … Retained for rollback: …` line
+   in the latest successful production release summary or log. Verify the
+   current route and revision image tags in Azure if the release record is stale
+   or unavailable. Dispatch **ACA production rollback** from `main` with:
+   - `revision` and `target_version`: the full retained revision name and its numeric tag.
+   - `confirm_live` and `live_version`: the full revision name serving 100% of
+     ingress traffic and its numeric tag.
+   - `lost_features`: what users will lose by reverting (enter `none` if nothing).
+   - `reason`: why the rollback is needed.
+
+   The `prd` reviewer opens the run's **Summary** and reviews the exact live and
+   target revisions and versions, lost features, and reason before approving
+   that run. The request summary shows operator-supplied values; after approval
+   the workflow checks them against Azure and stops before any changes if the
+   serving revision or either version differs. Submit a new request if needed.
+   The workflow then activates the target if inactive, smoke-tests it, switches
+   traffic, and verifies that it serves. Keep the retained digests pullable.
+   **Rollback does not undo database changes.** Plan backward-compatible
+   migrations and recovery separately.
 3. If a run is interrupted or automatic recovery fails, inspect the serving
    revision and traffic in Azure before dispatching the reviewed rollback. A
    workflow cannot restore traffic if the runner is lost or Azure rejects the

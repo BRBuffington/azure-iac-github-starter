@@ -41,8 +41,19 @@ def image_version(image, source):
     return int(match[1])
 
 
+def revision_version(props, source):
+    image = next((c.get("image") for c in props["template"]["containers"] if c["name"] == "app"), None)
+    return image_version(image, source)
+
+
+def append_summary(text):
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as stream:
+            stream.write(f"{text}\n\n")
+
+
 def release(resource_group, app, *, image=None, suffix=None, rollback=None,
-            confirm_live=None, reason=None):
+            confirm_live=None, live_version=None, target_version=None, lost_features=None, reason=None):
     scope = ("--resource-group", resource_group, "--name", app)
 
     def show():
@@ -93,24 +104,31 @@ def release(resource_group, app, *, image=None, suffix=None, rollback=None,
             raise ValueError("Expected a unique run-based revision suffix")
     elif not re.fullmatch(re.escape(app) + r"--[a-z0-9-]+", rollback):
         raise ValueError("Expected a full revision name for this app")
-    elif not confirm_live or not reason or not reason.strip():
-        raise ValueError("Rollback requires --confirm-live and a nonblank --reason")
+    elif (not confirm_live or type(live_version) is not int or type(target_version) is not int
+          or not lost_features or not lost_features.strip() or not reason or not reason.strip()):
+        raise ValueError("Rollback requires --confirm-live, integer --live-version and --target-version, "
+                         "and nonblank --lost-features and --reason")
 
     props = show()
     old = route(props, allow_latest=True)
-    if rollback is None:
-        containers = revision("show", old)["properties"]["template"]["containers"]
-        live_image = next((c.get("image") for c in containers if c["name"] == "app"), None)
-        live_version = image_version(live_image, f"Serving revision {old}")
-        if candidate_version < live_version:
-            raise RuntimeError(f"Candidate version {candidate_version} is older than serving version "
-                               f"{live_version}; use the reviewed rollback workflow to revert")
-    elif confirm_live != old:
+    if rollback is not None and confirm_live != old:
         raise RuntimeError(f"Rollback confirmation does not match serving revision {old}; inspect ingress")
-    elif summary := os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(summary, "a", encoding="utf-8") as stream:
-            details = escape(f"Serving: {old}\nTarget: {rollback}\nReason: {reason.strip()}")
-            stream.write(f"### Rollback request\n\n<pre>{details}</pre>\n\n")
+    old_version = revision_version(revision("show", old)["properties"], f"Serving revision {old}")
+    if rollback is None:
+        if candidate_version < old_version:
+            raise RuntimeError(f"Candidate version {candidate_version} is older than serving version "
+                               f"{old_version}; use the reviewed rollback workflow to revert")
+    else:
+        target_props = revision("show", rollback)["properties"]
+        candidate_version = revision_version(target_props, f"Target revision {rollback}")
+        if (old_version, candidate_version) != (live_version, target_version):
+            raise RuntimeError(f"Rollback version confirmation mismatch: serving {old} is version {old_version} "
+                               f"(requested {live_version}); target {rollback} is version {candidate_version} "
+                               f"(requested {target_version}). Submit a new rollback request.")
+        details = escape(f"Serving: {old} (version {old_version})\n"
+                         f"Target: {rollback} (version {candidate_version})\n"
+                         f"Lost features: {lost_features.strip()}\nReason: {reason.strip()}")
+        append_summary(f"### Rollback request (verified versions)\n\n<pre>{details}</pre>")
 
     props = show()
     if route(props, allow_latest=True) != old:
@@ -131,7 +149,7 @@ def release(resource_group, app, *, image=None, suffix=None, rollback=None,
            "--image", image, "--revision-suffix", suffix)
     else:
         candidate = rollback
-        if not revision("show", candidate)["properties"]["active"]:
+        if not target_props["active"]:
             revision("activate", candidate)
     info = revision("show", candidate)["properties"]
     if route(show()) != old:
@@ -152,7 +170,10 @@ def release(resource_group, app, *, image=None, suffix=None, rollback=None,
         deactivate(candidate, old)
         raise
     deactivate(old, candidate)
-    print(f"Serving: {candidate}. Retained for rollback: {old}", flush=True)
+    result = (f"Serving: {candidate} (version {candidate_version}). "
+              f"Retained for rollback: {old} (version {old_version})")
+    print(result, flush=True)
+    append_summary(result)
 
 
 if __name__ == "__main__":
@@ -162,5 +183,8 @@ if __name__ == "__main__":
     mode.add_argument("--rollback")
     parser.add_argument("--suffix")
     parser.add_argument("--confirm-live")
+    parser.add_argument("--live-version", type=int)
+    parser.add_argument("--target-version", type=int)
+    parser.add_argument("--lost-features")
     parser.add_argument("--reason")
     release(os.environ["ACA_RESOURCE_GROUP"], os.environ["ACA_APP_NAME"], **vars(parser.parse_args()))

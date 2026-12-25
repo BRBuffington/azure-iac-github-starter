@@ -16,6 +16,8 @@ SPEC.loader.exec_module(BG)
 REPO, DIGEST = "example.azurecr.io/aca-promotion", "sha256:" + "a" * 64
 IMAGE = f"{REPO}:10@{DIGEST}"
 OLD, NEW = "example--blue", "example--r1-1"
+ROLLBACK = {"confirm_live": OLD, "live_version": 11, "target_version": 10,
+            "lost_features": "New <filter>", "reason": "Fix <regression>"}
 
 
 class PromotionTest(unittest.TestCase):
@@ -45,13 +47,25 @@ class PromotionTest(unittest.TestCase):
             step = jobs[tier]["steps"][-1]
             self.assertEqual(step["env"]["IMAGE"], "${{ needs.build.outputs.image }}")
             self.assertIn('--image "$IMAGE"', step["run"])
-        self.assertEqual(rollback["jobs"]["rollback"]["environment"], "prd")
+        request, deploy = (rollback["jobs"][name] for name in ("request", "rollback"))
+        self.assertNotIn("environment", request)
+        self.assertEqual(request["permissions"], {})
+        self.assertTrue(all("run" in step and "uses" not in step for step in request["steps"]))
+        self.assertEqual((deploy["needs"], deploy["environment"]), ("request", "prd"))
         self.assertEqual(promote["concurrency"], rollback["concurrency"])
         inputs = rollback.get("on", rollback.get(True))["workflow_dispatch"]["inputs"]
-        step = rollback["jobs"]["rollback"]["steps"][-1]
-        for name, flag in (("revision", "rollback"), ("confirm_live", "confirm-live"), ("reason", "reason")):
+        self.assertEqual(set(inputs), {"revision", "confirm_live", "live_version",
+                                      "target_version", "lost_features", "reason"})
+        preview, step = request["steps"][-1], deploy["steps"][-1]
+        self.assertIn("$GITHUB_STEP_SUMMARY", preview["run"])
+        self.assertIn("${{ inputs.live_version }} -> ${{ inputs.target_version }}", rollback["run-name"])
+        for name in inputs:
+            flag = "rollback" if name == "revision" else name.replace("_", "-")
             self.assertEqual((inputs[name]["type"], inputs[name]["required"]), ("string", True))
-            self.assertEqual(step["env"][name.upper()], "${{ inputs." + name + " }}")
+            for job_step in (preview, step):
+                self.assertEqual(job_step["env"][name.upper()], "${{ inputs." + name + " }}")
+                self.assertNotIn("${{", job_step["run"])
+            self.assertIn(f'"${name.upper()}"', preview["run"])
             self.assertIn(f'--{flag}="${name.upper()}"', step["run"])
 
     def exercise(self, *, rollback=None, failure=None, drift=None, stuck=False,
@@ -107,12 +121,17 @@ class PromotionTest(unittest.TestCase):
         smoke = ("smoke", "revision.example", NEW, OLD)
         cutover = [("traffic", NEW), ("smoke", "app.example", NEW, NEW)]
         tail = [*cutover, ("deactivate", OLD)]
-        self.assertEqual(self.exercise(), [pin, ("copy", OLD), smoke, *tail])
         with TemporaryDirectory() as directory:
-            summary = Path(directory) / "summary"
-            self.assertEqual(self.exercise(rollback={"confirm_live": OLD, "reason": "Fix <regression>"},
+            summary = Path(directory) / "promotion"
+            self.assertEqual(self.exercise(live_image=f"{REPO}:9@{DIGEST}", summary=str(summary)),
+                             [pin, ("copy", OLD), smoke, *tail])
+            self.assertIn(f"Serving: {NEW} (version 10). Retained for rollback: {OLD} (version 9)",
+                          summary.read_text(encoding="utf-8"))
+            summary = Path(directory) / "rollback"
+            self.assertEqual(self.exercise(rollback=ROLLBACK, live_image=f"{REPO}:11@{DIGEST}",
                                            summary=str(summary)), [pin, ("activate", NEW), smoke, *tail])
-            self.assertIn(f"Serving: {OLD}\nTarget: {NEW}\nReason: Fix &lt;regression&gt;",
+            self.assertIn(f"Serving: {OLD} (version 11)\nTarget: {NEW} (version 10)\n"
+                          "Lost features: New &lt;filter&gt;\nReason: Fix &lt;regression&gt;",
                           summary.read_text(encoding="utf-8"))
         self.assertEqual(self.exercise(failure="revision.example"), [pin, ("copy", OLD), smoke])
         self.assertEqual(self.exercise(failure="app.example"), [pin, ("copy", OLD), smoke,
@@ -145,12 +164,21 @@ class PromotionTest(unittest.TestCase):
                                                    error=(ValueError, "integer run-number tag")), [])
         self.assertIn(("deactivate", OLD), self.exercise())  # Equal run number is a valid retry.
 
-    def test_rollback_requires_matching_confirmation_and_reason(self):
-        for inputs in ({}, {"reason": "regression"}, {"confirm_live": OLD, "reason": " "}):
-            with self.subTest(inputs=inputs):
-                self.assertEqual(self.exercise(rollback=inputs, error=(ValueError, "Rollback requires")), [])
-        self.assertEqual(self.exercise(rollback={"confirm_live": NEW, "reason": "regression"},
+    def test_rollback_requires_complete_request_and_matching_live_revision(self):
+        for field, value in (("confirm_live", None), ("live_version", None), ("target_version", None),
+                             ("lost_features", " "), ("reason", " ")):
+            with self.subTest(field=field):
+                self.assertEqual(self.exercise(rollback={**ROLLBACK, field: value},
+                                               error=(ValueError, "Rollback requires")), [])
+        self.assertEqual(self.exercise(rollback={**ROLLBACK, "confirm_live": NEW},
                                        error=(RuntimeError, "does not match serving revision")), [])
+
+    def test_rollback_version_mismatches_do_not_mutate(self):
+        for field, value in (("live_version", 12), ("target_version", 9)):
+            with self.subTest(field=field):
+                self.assertEqual(self.exercise(
+                    rollback={**ROLLBACK, field: value}, live_image=f"{REPO}:11@{DIGEST}",
+                    error=(RuntimeError, rf"serving {OLD} is version 11 .*target {NEW} is version 10")), [])
 
 
 if __name__ == "__main__":

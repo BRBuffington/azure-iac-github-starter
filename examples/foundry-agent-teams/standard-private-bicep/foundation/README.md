@@ -499,9 +499,10 @@ Private endpoints ensure secure, internal-only connectivity. Private endpoints a
       - Cosmos DB for NoSQL container: `<${projectWorkspaceId}>-agent-entity-store`
 
 
-  - **Azure Monitor (Application Insights)**
-    - Log Analytics Reader (`73c42c96-874c-492b-b04d-ab87d138a893`) — read the agent trace/telemetry data
-    - Privileged Monitoring Data Reader (`dbc9c667-e97f-4491-aee6-90b9cf960190`) — required to read GenAI prompt/response content
+  - **Azure Monitor (connected Application Insights resource)** — assigned to the project managed identity
+    - Reader (`acdd72a7-3385-48ef-bd42-f606fba81ae7`) — required for [trace-based evaluations](https://learn.microsoft.com/azure/foundry/observability/how-to/evaluation-permissions#add-permissions-for-trace-based-workflows) and [datasets from traces](https://learn.microsoft.com/azure/foundry/observability/how-to/traces-to-dataset#prerequisites).
+    - Log Analytics Reader (`73c42c96-874c-492b-b04d-ab87d138a893`) — retained in the default role list for compatibility.
+    - Privileged Monitoring Data Reader (`dbc9c667-e97f-4491-aee6-90b9cf960190`) — only needed when the workflow reads protected trace tables; retained in the default role list for compatibility.
 
 ---
 

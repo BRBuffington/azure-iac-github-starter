@@ -3,6 +3,7 @@ Application Insights Role Assignment Module
 
   Log Analytics Reader               73c42c96-874c-492b-b04d-ab87d138a893
   Privileged Monitoring Data Reader  dbc9c667-e97f-4491-aee6-90b9cf960190
+  Reader                             acdd72a7-3385-48ef-bd42-f606fba81ae7
 */
 
 @description('Name of the Application Insights component to grant access on.')
@@ -11,10 +12,11 @@ param appInsightsName string
 @description('Principal (object) ID of the project managed identity.')
 param projectPrincipalId string
 
-@description('Built-in role definition GUIDs to assign. Defaults to Log Analytics Reader + Privileged Monitoring Data Reader (the latter is required to query GenAI content).')
+@description('Built-in role definition GUIDs to assign. Reader is required for trace-based evaluations and datasets. Log Analytics Reader and Privileged Monitoring Data Reader remain in the defaults for compatibility; the privileged role is only needed for protected trace tables.')
 param roleDefinitionGuids array = [
   '73c42c96-874c-492b-b04d-ab87d138a893'
   'dbc9c667-e97f-4491-aee6-90b9cf960190'
+  'acdd72a7-3385-48ef-bd42-f606fba81ae7'
 ]
 
 resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {

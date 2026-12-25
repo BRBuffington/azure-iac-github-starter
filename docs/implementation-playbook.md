@@ -166,8 +166,10 @@ Create two small, nonproduction pull requests:
    selection, or standing secret. Deterministic checks must fail, and the AI
    review should independently identify the same defect.
 
-Confirm the reviewer uses instructions from the protected base branch. Record
-the review comments, false positives, missed controls, runtime, and human effort.
+Copilot code review reads instructions from the pull request's head branch, so
+keep both test pull requests from changing instruction files, and require human
+review of any change that does. Record the review comments, false positives,
+missed controls, runtime, and human effort.
 
 **Exit evidence:** both pull requests, deterministic results, AI review output,
 and a short scorecard of correct findings, misses, and noise.

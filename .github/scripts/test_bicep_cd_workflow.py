@@ -261,10 +261,13 @@ class BicepCdContract(unittest.TestCase):
             ".github/scripts/explain_whatif.py",
             ".github/scripts/test_explain_whatif.py",
             "examples/*/scripts/guard_whatif.py",
+            ".github/scripts/test_aca_promotion.py",
+            "examples/bicep-aca-promotion/**",
         }
         self.assertEqual(set(lint["on"]["pull_request"]["paths"]), expected)
         step = next(s for s in lint["jobs"]["actionlint"]["steps"] if "Test Bicep CD" in s.get("name", ""))
         self.assertIn(".github/scripts/test_bicep_cd_workflow.py", step["run"])
+        self.assertIn(".github/scripts/test_aca_promotion.py", step["run"])
         self.assertIn(".github/scripts/test_explain_whatif.py", step["run"])
         self.assertIn(".github/scripts/test_secret_posture.py", step["run"])
 

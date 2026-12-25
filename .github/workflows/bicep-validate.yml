@@ -9,6 +9,7 @@ on:
       - "examples/bicep-ai-foundry-hub/**"
       - "examples/bicep-ai-workload-stamp/**"
       - "examples/bicep-aca-app-release/**"
+      - "examples/bicep-aca-promotion/infra/**"
       - "examples/bicep-github-runners/**"
       - ".github/scripts/test_foundry_agent_teams_bicep.py"
       - ".github/scripts/test_foundry_agent_teams_bicep.ps1"
@@ -362,6 +363,26 @@ jobs:
 
       - name: Validate offline snapshots and test Plane 2 guardrails
         run: python3 .github/scripts/test_bicep_aca_app_release.py
+
+  validate-bicep-aca-promotion:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - run: az bicep install --version v0.49.2
+      - name: Format, lint, and build promotion infrastructure
+        working-directory: examples/bicep-aca-promotion/infra
+        run: |
+          set -euo pipefail
+          bicep="$HOME/.azure/bin/bicep"
+          for f in ./*.bicep ./*.bicepparam; do
+            "$bicep" format "$f" --newline-kind LF
+            "$bicep" lint "$f"
+            command=build
+            if [[ "$f" == *.bicepparam ]]; then command=build-params; fi
+            "$bicep" "$command" "$f" --stdout >/dev/null
+          done
+          git --no-pager diff --exit-code -- .
 
   validate-bicep-github-runners:
     name: validate-bicep-github-runners

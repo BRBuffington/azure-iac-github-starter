@@ -15,6 +15,13 @@ accumulating decisions and the gotchas you hit along the way.
 Newest first. One entry per decision: `### YYYY-MM-DD — summary`, then 1–3
 sentences of *why*.
 
+### 2026-12-24 — Pin live traffic before creating an ACA release candidate
+
+The independent `bicep-aca-promotion` example builds and scans once, then passes
+the same digest through dev and reviewer-gated `prd`. Pinning traffic to a named
+revision prevents ACA's `latest` routing from moving traffic before the candidate
+passes its smoke test; retain the previous revision for recovery.
+
 ### 2026-12-16 — Separate runner workflow identities from runner execution
 
 Bicep CD federates and reconciles Plan trust only; the wizard verifies `<tier>-apply` reviewers. `carveRunnerSubnetPrefix` owns only the delegated subnet.

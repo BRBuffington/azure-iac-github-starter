@@ -1,0 +1,92 @@
+name: ACA production rollback
+run-name: "ACA production rollback: ${{ inputs.live_version }} -> ${{ inputs.target_version }}"
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full retained production revision name
+        type: string
+        required: true
+      confirm_live:
+        description: Full production revision name currently serving 100% of traffic
+        type: string
+        required: true
+      live_version:
+        description: Numeric run-number tag of the serving revision
+        type: string
+        required: true
+      target_version:
+        description: Numeric run-number tag of the target revision
+        type: string
+        required: true
+      lost_features:
+        description: What users lose by going back (type none if nothing)
+        type: string
+        required: true
+      reason:
+        description: Reason for rolling back (recorded in the run summary)
+        type: string
+        required: true
+permissions: { contents: read }
+concurrency:
+  group: aca-promotion
+  cancel-in-progress: false
+jobs:
+  request:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
+    permissions: {}
+    steps:
+      - name: Record the rollback request for review
+        shell: bash
+        env:
+          REVISION: ${{ inputs.revision }}
+          CONFIRM_LIVE: ${{ inputs.confirm_live }}
+          LIVE_VERSION: ${{ inputs.live_version }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          LOST_FEATURES: ${{ inputs.lost_features }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          if ! [[ "$LIVE_VERSION" =~ ^[0-9]{1,128}$ && "$TARGET_VERSION" =~ ^[0-9]{1,128}$ ]]; then
+            echo "live_version and target_version must be integer run-number tags (1–128 digits)." >&2
+            exit 1
+          fi
+          if ! [[ "$LOST_FEATURES" =~ [^[:space:]] && "$REASON" =~ [^[:space:]] ]]; then
+            echo "lost_features and reason must not be blank (use none for no lost features)." >&2
+            exit 1
+          fi
+          {
+            printf '### Rollback request (operator-supplied)\n\n'
+            printf 'Serving: %s (version %s)\nTarget: %s (version %s)\nLost features: %s\nReason: %s\n' \
+              "$CONFIRM_LIVE" "$LIVE_VERSION" "$REVISION" "$TARGET_VERSION" "$LOST_FEATURES" "$REASON" |
+              tr -d '\r' | sed 's/^/    /'
+          } >> "$GITHUB_STEP_SUMMARY"
+  rollback:
+    needs: request
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.RUNNER_LABELS && fromJSON(vars.RUNNER_LABELS) || 'ubuntu-latest' }}
+    environment: prd
+    permissions: { contents: read, id-token: write }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CD_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Restore a retained revision
+        shell: bash
+        env:
+          ACA_RESOURCE_GROUP: ${{ vars.ACA_RESOURCE_GROUP }}
+          ACA_APP_NAME: ${{ vars.ACA_APP_NAME }}
+          REVISION: ${{ inputs.revision }}
+          CONFIRM_LIVE: ${{ inputs.confirm_live }}
+          LIVE_VERSION: ${{ inputs.live_version }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+          LOST_FEATURES: ${{ inputs.lost_features }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          python3 examples/bicep-aca-promotion/scripts/blue_green.py \
+            --rollback="$REVISION" --confirm-live="$CONFIRM_LIVE" --live-version="$LIVE_VERSION" \
+            --target-version="$TARGET_VERSION" --lost-features="$LOST_FEATURES" --reason="$REASON"

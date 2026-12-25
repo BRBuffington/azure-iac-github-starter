@@ -29,8 +29,6 @@ is recorded and its rollback has been exercised.
 | Read-only MCP release fixture | [`examples/read-only-guardrails-mcp/guardrails.json`](../examples/read-only-guardrails-mcp/guardrails.json) |
 | MCP contract tests | [`examples/read-only-guardrails-mcp/tests/test_contract.py`](../examples/read-only-guardrails-mcp/tests/test_contract.py) |
 | MCP CI contract | [`.github/workflows/read-only-mcp-test.yml`](../.github/workflows/read-only-mcp-test.yml) |
-| Optional multi-model review | [`.github/workflows/llm-council.yml`](../.github/workflows/llm-council.yml) |
-| Council implementation and controls | [`docs/llm-council.md`](llm-council.md) |
 | Private runner decision guide | [`runners/README.md`](../runners/README.md) |
 | GitHub-hosted APN runner template | [`runners/github-hosted-azure-private-networking/`](../runners/github-hosted-azure-private-networking/) |
 
@@ -249,18 +247,41 @@ telemetry, measured latency, and one release rollback.
 **Rollback:** remove the client registration and redeploy the prior artifact.
 Do not weaken networking or grant write access to recover service.
 
-## Phase 4 - Integrate native Copilot code review
+## Phase 4 - Optional Copilot code review
 
-Enable Copilot code review for a nonproduction repository and configure the
-approved MCP client to reach the sanitized service. GitHub's current remote code
-review client does not support OAuth-authenticated remote MCP servers, so the
-production-oriented pattern is an OIDC-authenticated local bridge on the
+Native GitHub Copilot code review is optional, is not enabled by this starter,
+and is not a like-for-like replacement for a multi-model panel.
+
+- **Enable automatic reviews:** In a repository branch ruleset, select
+  **Automatically request Copilot code review** for the target branches. Personal
+  automatic-review settings are not available to managed user accounts. See
+  [GitHub's setup guide](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-code-review).
+- **Check access and costs:** Reviews require Copilot licenses or organization
+  policies that allow reviews without one and bill that usage to the organization.
+  Each review consumes AI credits, plus GitHub Actions minutes for agentic
+  features on hosted runners. Balanced effort averages about USD 1.50 in AI
+  credits per review; this is an estimate, not a fixed price or cap. See
+  [GitHub's code review overview](https://docs.github.com/en/copilot/concepts/agent-capabilities/agent-powered-workflows-and-operations/code-review).
+- **Keep review advisory:** Leave **Allow Copilot approvals to count toward merge
+  requirements** off. Keep human and `CODEOWNERS` review requirements in your
+  branch ruleset; neither the starter nor Copilot enforces them.
+- **Treat instructions as guidance:** Copilot reads repository instruction files
+  from the pull request's head branch, so a PR can change its own review guidance.
+  Instruction files are not enforced policy or proof of security compliance. See
+  [GitHub's review customization guide](https://docs.github.com/en/copilot/tutorials/customize-code-review).
+
+### Optional MCP pilot
+
+If piloting MCP with Copilot code review, use a nonproduction repository and
+configure the approved MCP client to reach the sanitized service. GitHub's current
+remote code review client does not support OAuth-authenticated remote MCP servers,
+so the production-oriented pattern is an OIDC-authenticated local bridge on the
 ephemeral in-VNet runner. A rotating function key is only a time-bounded sandbox
 fallback for formally sanitized content.
 
 For each test pull request, capture:
 
-- base-branch instruction and skill version;
+- head-branch instruction and skill version;
 - MCP release, artifact hash, and exact invoked tools;
 - deterministic check results;
 - review findings, false positives, misses, and elapsed time;
@@ -275,31 +296,7 @@ representative reviews, outage drill, and security-owner approval.
 
 **Rollback:** remove the MCP client configuration and retain Git-native review.
 
-## Phase 5 - Validate the optional multi-model workflow
-
-The [multi-model council](llm-council.md) is a portability demonstration and
-advisory second opinion, not an architecture success criterion.
-
-Before enabling the default GitHub Models provider:
-
-1. confirm an enterprise owner has enabled or delegated GitHub Models;
-2. confirm the organization and repository expose the Models policy surface;
-3. verify current identifiers for two or three approved, distinct publishers;
-4. approve data-processing terms, budget, and repository classification;
-5. open a same-repository, non-draft pull request with a small reviewable diff.
-
-A green fail-soft job is not a successful smoke test. Require genuine independent
-model findings, one consolidated comment, and clean authorization logs. If the
-organization does not expose GitHub Models, record the feature as unavailable
-and continue with native Copilot, deterministic checks, and human review.
-
-**Exit evidence:** entitlement approval, model IDs and publishers, per-model
-responses, consolidated comment, cost record, and failure-mode test.
-
-**Rollback:** disable the workflow or leave it advisory. Never relax primary
-checks to compensate for an unavailable model provider.
-
-## Phase 6 - Production hardening and promotion
+## Phase 5 - Production hardening and promotion
 
 Run at least two nonproduction changes and one failure drill through the complete
 flow. Define promotion thresholds before measuring them:
@@ -358,7 +355,5 @@ residual_risks:
 - GitHub to Azure OIDC: https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect
 - Ephemeral Container Apps job runners: https://learn.microsoft.com/azure/container-apps/tutorial-ci-cd-runners-jobs
 - Azure Functions MCP servers: https://learn.microsoft.com/azure/azure-functions/self-hosted-mcp-servers
-- GitHub Copilot code review: https://docs.github.com/en/copilot/concepts/agents/code-review
 - Configure MCP for Copilot code review: https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/configure-mcp-servers
 - Copilot custom instructions: https://docs.github.com/en/copilot/tutorials/use-custom-instructions
-- GitHub Models governance: https://docs.github.com/en/github-models/github-models-at-scale/manage-models-at-scale
